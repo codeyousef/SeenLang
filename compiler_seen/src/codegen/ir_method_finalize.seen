@@ -27,6 +27,7 @@ import str.string.{StringBuilder}
 import codegen.ir_generic_aggregate.{genericAggregateNativeCollectionBaseImpl}
 import codegen.ir_module_function_identity.{g_moduleFunctionOwner}
 import codegen.ir_codegen_state.{codegenRegBox}
+import codegen.ir_string_layout.{emitStringPanicImpl}
 
 fun stripMethodGenericSuffixImpl(typeName: String) r: String {
     var ltIdx = -1
@@ -322,14 +323,7 @@ fun emitResultAggregatePayloadLoadImpl(output: StringBuilder,
         ", label %" + validLabel + "\n")
     output.append(invalidLabel + ":\n")
     if methodName == "expect" and argRegs.length() > 0 {
-        let messageLengthReg = getNextRegFn(codegenRegBox())
-        output.append("  " + messageLengthReg +
-            " = extractvalue %SeenString " + argRegs[0] + ", 0\n")
-        let messageDataReg = getNextRegFn(codegenRegBox())
-        output.append("  " + messageDataReg +
-            " = extractvalue %SeenString " + argRegs[0] + ", 1\n")
-        output.append("  call void @__panic(i64 " + messageLengthReg +
-            ", ptr " + messageDataReg + ") noreturn\n")
+        emitStringPanicImpl(output, argRegs[0])
     } else {
         output.append("  call void @__panic(i64 0, ptr null) noreturn\n")
     }

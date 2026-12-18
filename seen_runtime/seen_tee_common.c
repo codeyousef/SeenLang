@@ -614,16 +614,16 @@ static int extract_json_string_field(const char* json, const char* key, char* ou
 }
 
 SeenString __seen_seal_string(SeenString plaintext, SeenString additional_data, int64_t policy) {
-    if (!plaintext.data) {
+    if (!seen_str_ptr(&plaintext)) {
         return seen_cstr_to_str("");
     }
 
-    const uint8_t* aad = additional_data.data ? (const uint8_t*)additional_data.data : NULL;
-    size_t aad_len = additional_data.data ? (size_t)additional_data.len : 0;
+    const uint8_t* aad = seen_str_ptr(&additional_data) ? (const uint8_t*)seen_str_ptr(&additional_data) : NULL;
+    size_t aad_len = seen_str_ptr(&additional_data) ? (size_t)seen_str_len(additional_data) : 0;
 
     SeenSealedData sealed;
     SeenTEEStatus status = __seen_seal_data(
-        (const uint8_t*)plaintext.data, (size_t)plaintext.len,
+        (const uint8_t*)seen_str_ptr(&plaintext), (size_t)seen_str_len(plaintext),
         aad, aad_len,
         (SeenSealPolicy)policy,
         &sealed
@@ -644,7 +644,7 @@ SeenString __seen_seal_string(SeenString plaintext, SeenString additional_data, 
 }
 
 SeenString __seen_unseal_string_ex(SeenString sealed_hex, SeenString additional_data, int64_t tee_type, int64_t policy) {
-    if (!sealed_hex.data || sealed_hex.len == 0) {
+    if (!seen_str_ptr(&sealed_hex) || seen_str_len(sealed_hex) == 0) {
         return seen_cstr_to_str("");
     }
 
@@ -661,10 +661,10 @@ SeenString __seen_unseal_string_ex(SeenString sealed_hex, SeenString additional_
     sealed.tee_type = (SeenTEEType)tee_type;
     sealed.policy = (SeenSealPolicy)policy;
 
-    if (additional_data.data && additional_data.len > 0) {
-        size_t aad_len = (size_t)additional_data.len;
+    if (seen_str_ptr(&additional_data) && seen_str_len(additional_data) > 0) {
+        size_t aad_len = (size_t)seen_str_len(additional_data);
         if (aad_len > 256) aad_len = 256;
-        memcpy(sealed.additional_data, additional_data.data, aad_len);
+        memcpy(sealed.additional_data, seen_str_ptr(&additional_data), aad_len);
         sealed.additional_size = aad_len;
     }
 
@@ -696,8 +696,8 @@ SeenString __seen_unseal_string(SeenString sealed_hex, SeenString additional_dat
 SeenString __seen_get_attestation_json(SeenString report_data, int64_t attest_type) {
     SeenAttestationReport report;
     SeenTEEStatus status = __seen_get_attestation_report(
-        report_data.data ? (const uint8_t*)report_data.data : NULL,
-        report_data.data ? (size_t)report_data.len : 0,
+        seen_str_ptr(&report_data) ? (const uint8_t*)seen_str_ptr(&report_data) : NULL,
+        seen_str_ptr(&report_data) ? (size_t)seen_str_len(report_data) : 0,
         (SeenAttestationType)attest_type,
         &report
     );
@@ -740,7 +740,7 @@ SeenString __seen_get_attestation_json(SeenString report_data, int64_t attest_ty
 }
 
 SeenString __seen_attestation_measurement_json(SeenString report_json) {
-    if (!report_json.data) {
+    if (!seen_str_ptr(&report_json)) {
         return seen_cstr_to_str("");
     }
 
@@ -760,7 +760,7 @@ SeenString __seen_attestation_measurement_json(SeenString report_json) {
 }
 
 int64_t __seen_verify_attestation_json(SeenString report_json, SeenString expected_measurement) {
-    if (!report_json.data) {
+    if (!seen_str_ptr(&report_json)) {
         return 0;
     }
 
@@ -770,7 +770,7 @@ int64_t __seen_verify_attestation_json(SeenString report_json, SeenString expect
     }
 
     char* expected_measurement_cstr = NULL;
-    if (expected_measurement.data) {
+    if (seen_str_ptr(&expected_measurement)) {
         expected_measurement_cstr = seen_str_to_cstr(expected_measurement);
         if (!expected_measurement_cstr) {
             free(report_json_cstr);

@@ -34,6 +34,7 @@ import codegen.ir_autofree_state.{dropNullableElvisFreshState, dropNullableElvis
 import codegen.ir_when_arm_gen.{prepareBranchResultValueState}
 import codegen.ir_when_expression_driver.{isAssignmentArmExpressionImpl, lowerAssignmentArmStatementState}
 import codegen.ir_stmt_gen.{emitConditionToI1Impl, normalizeIfConditionTypeImpl, emitIfExpressionBranchValueImpl, emitPhiMergeValueImpl}
+import codegen.ir_string_layout.{emitStringPanicImpl}
 
 fun emitIfExpressionSideEffectsState(ctx: CodegenLoweringContext,
     expr: ParserExpressionNode, startIdx: Int, stopOnSentinel: Bool)
@@ -823,14 +824,7 @@ fun generateSafeChainUnwrapState(ctx: CodegenLoweringContext,
     cseClear()
     if expr.callee == "expect" and expr.arguments.length() == 1 {
         let message = lowerExpression(ctx, expr.arguments[0])
-        let length = getNextRegFn(getFeatureRegBoxImpl())
-        getSharedCodegenState().output.append("  " + length + " = extractvalue %SeenString " +
-            message + ", 0\n")
-        let data = getNextRegFn(getFeatureRegBoxImpl())
-        getSharedCodegenState().output.append("  " + data + " = extractvalue %SeenString " +
-            message + ", 1\n")
-        getSharedCodegenState().output.append("  call void @__panic(i64 " + length + ", ptr " +
-            data + ") noreturn ; expect on a null ?. chain\n")
+        emitStringPanicImpl(getSharedCodegenState().output, message)
     } else {
         let failed = getNextRegFn(getFeatureRegBoxImpl())
         getSharedCodegenState().output.append("  " + failed +

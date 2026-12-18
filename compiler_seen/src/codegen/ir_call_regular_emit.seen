@@ -8,8 +8,9 @@ import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl, getFeatureFloatPa
 import codegen.ir_decl_registry.{LateUserDeclareState, recordLateUserDeclareIntoStateImpl}
 import codegen.ir_decl_state_driver.{captureLateUserDeclareState, applyLateUserDeclareState}
 import codegen.ir_method_receiver.{quoteIdentIfNeededImpl}
-import codegen.ir_codegen_target_state.{findForeignScalarAbiImpl, foreignScalarReturnPrefixImpl, foreignScalarParameterSuffixImpl}
+import codegen.ir_codegen_target_state.{foreignCallTakesTextImpl, findForeignScalarAbiImpl, foreignScalarReturnPrefixImpl, foreignScalarParameterSuffixImpl}
 import json.builder.{seen_string_release_owned}
+import codegen.ir_string_layout.{stringCCallTargetImpl}
 
 fun promoteRegularCallFloatArgsIfNeededState(output: StringBuilder,
     regBox: Array<Int>, funcName: String, argRegs: Array<String>,
@@ -59,9 +60,12 @@ fun emitPreparedRegularFunctionCallState(output: StringBuilder,
     let returnPrefix = foreignScalarReturnPrefixImpl(funcName)
     var decoratedReturn = llvmReturnType
     if returnPrefix != "" { decoratedReturn = returnPrefix + llvmReturnType }
-    let result = emitUserFunctionCallImpl(output,
-        quoteIdentIfNeededImpl(funcName), decoratedReturn, argRegs,
-        abiArgTypes, tailFlag)
+    var callee = quoteIdentIfNeededImpl(funcName)
+    if foreignCallTakesTextImpl(funcName) {
+        callee = stringCCallTargetImpl(callee, decoratedReturn, abiArgTypes)
+    }
+    let result = emitUserFunctionCallImpl(output, callee, decoratedReturn,
+        argRegs, abiArgTypes, tailFlag)
     abiIdx = 0
     while abiIdx < abiArgTypes.length() {
         if foreignScalarParameterSuffixImpl(funcName, abiIdx) != "" {

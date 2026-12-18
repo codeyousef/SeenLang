@@ -1,5 +1,5 @@
 import codegen.ir_codegen_state.{getSharedCodegenState}
-import codegen.ir_module_function_identity.{moduleRefParameterUsesInoutSlotImpl}
+import codegen.ir_module_function_identity.{moduleNameIsProgramFunctionImpl, moduleRefParameterUsesInoutSlotImpl}
 import codegen.ir_function_param_meta.{mapFunctionParameterStorageTypeImpl}
 import codegen.ir_value_coercion.{coerceValueForLlvmTargetImpl}
 import codegen.ir_codegen_global_state.{getGlobalStructNamesImpl}
@@ -249,6 +249,11 @@ fun tryGenerateLowLevelBuiltinCallState(ctx: CodegenLoweringContext,
         isSimdBuiltinCallImpl(funcName, isSimdValueTypeImpl(funcName)),
         getSharedCodegenState().varNames, activeVarCount, enumVariantCount, lowIsVariantCall,
         lowVariantFieldCount)
+    // The program's own `split` or `barrier` is an ordinary call.
+    if (lowPlan.action == 2 or (lowPlan.action >= 4 and lowPlan.action <= 8) or
+        lowPlan.action == 10) and moduleNameIsProgramFunctionImpl(funcName) {
+        lowPlan.action = 0
+    }
     if lowPlan.action == 0 and
         stripGenericCalleeNameImpl(funcName).endsWith(".__default") and
         genericAggregateMetaBuiltinAllowedImpl(funcName, getSharedCodegenState().varNames, activeVarCount) {

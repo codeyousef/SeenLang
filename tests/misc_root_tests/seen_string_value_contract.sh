@@ -205,7 +205,7 @@ done
 IR="$WORK_DIR/release.ll"
 find "$WORK_DIR/ir-memory-release" -type f -name '*.ll' -print0 |
     sort -z | xargs -0 cat >"$IR"
-grep -Fq 'call void @seen_string_rc_enable()' "$IR" ||
+grep -Fq 'call void @seen_string_inline_enable()' "$IR" ||
     fail "the program does not switch the runtime to headered strings"
 grep -Eq '^@[^ ]+ = private unnamed_addr constant <.* <\{ i64 -9223372036854775808, ' "$IR" ||
     fail "string literals carry no static header"

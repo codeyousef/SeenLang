@@ -10,6 +10,7 @@ import codegen.ir_type_info.{charToCodeStr}
 import codegen.ir_string_collect.{hexToDecimalImpl, cacheStringConstUnchecked}
 import codegen.ir_string_emit.{findStringConstantIndexImpl}
 import typechecker.safety_mode.{dropModeEnabled}
+import codegen.ir_string_layout.{stringLiteralIsInlineImpl, emitInlineStringLiteralImpl}
 
 ///
 ==========================================================================
@@ -108,20 +109,24 @@ fun generateLiteralFree(expr: ParserExpressionNode) r: String {
         }
 
         // Convert to SeenString
+        if stringLiteralIsInlineImpl(expr.literalValue) {
+            return emitInlineStringLiteralImpl(getSharedCodegenState().output,
+                expr.literalValue)
+        }
         let ptrReg = csGetNextReg(getSharedCodegenState())
         let strLen = expr.literalValue.length() + 1
         getSharedCodegenState().output.append("  " + ptrReg + " = getelementptr [" + strLen.toString() + " x i8], ptr @.str." + codegenStringConstantPrefix() + idx.toString() + ", i64 0, i64 0\n")
 
-        // Small string optimization (9.11b): strings <= 15 bytes inline insertvalue (skip strlen call)
-        // With automatic drop every literal is built inline: its bytes carry
-        // a static header (ergonomics E6) and strlen is not needed.
+        // The length of a short literal, and with automatic drop of every
+        // literal, is known here: no strlen call. With automatic drop its
+        // bytes carry a static header (ergonomics E6).
         if expr.literalValue.length() <= 15 or dropModeEnabled() {
-            let ssoLen = expr.literalValue.length()
-            let ssoR1 = csGetNextReg(getSharedCodegenState())
-            getSharedCodegenState().output.append("  " + ssoR1 + " = insertvalue %SeenString undef, i64 " + ssoLen.toString() + ", 0 ; SSO inline: len=" + ssoLen.toString() + "\n")
-            let ssoR2 = csGetNextReg(getSharedCodegenState())
-            getSharedCodegenState().output.append("  " + ssoR2 + " = insertvalue %SeenString " + ssoR1 + ", ptr " + ptrReg + ", 1\n")
-            return ssoR2
+            let literalLength = expr.literalValue.length()
+            let lengthReg = csGetNextReg(getSharedCodegenState())
+            getSharedCodegenState().output.append("  " + lengthReg + " = insertvalue %SeenString undef, i64 " + literalLength.toString() + ", 0\n")
+            let textReg = csGetNextReg(getSharedCodegenState())
+            getSharedCodegenState().output.append("  " + textReg + " = insertvalue %SeenString " + lengthReg + ", ptr " + ptrReg + ", 1\n")
+            return textReg
         }
 
         let strReg = csGetNextReg(getSharedCodegenState())

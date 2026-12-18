@@ -1,0 +1,124 @@
+// Texts of 1 to 14 bytes are held in the String value itself, longer ones on
+// the heap. Every operation must treat the two alike at every length.
+extern "C" fun seen_memory_used_bytes() r: Int64
+extern "C" fun text_sum(text: String) r: Int64
+extern "C" fun text_many(a: String, k: Int8, b: String, c: String, d: Float, e: String) r: Int64
+extern "C" fun text_note(text: String) r: Void
+extern "C" fun text_total() r: Int64
+
+class Card {
+    var name: String
+    var tags: Array<String>
+}
+
+data struct Label {
+    let text: String
+    let id: Int
+}
+
+let ALPHABET = "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijkl"
+
+fun used() r: Int {
+    unsafe { return seen_memory_used_bytes() as Int }
+}
+
+fun require(ok: Bool, what: String, length: Int) {
+    if not ok { println("FAIL: " + what + " at length " + length.toString()) }
+}
+
+fun made(length: Int) r: String {
+    return ALPHABET.substring(0, length)
+}
+
+fun built(length: Int) r: String {
+    let builder = StringBuilder.new()
+    var i = 0
+    while i < length {
+        builder.append(ALPHABET.substring(i, i + 1))
+        i = i + 1
+    }
+    return builder.toString()
+}
+
+fun atLength(n: Int) {
+    let a = made(n)
+    let b = built(n)
+    let c = made(n / 2) + ALPHABET.substring(n / 2, n)
+    require(a.length() == n and b.length() == n and c.length() == n, "length", n)
+    require(a == b and b == c and not (a != c), "equality", n)
+    require(a + "!" != b and (a + "!").length() == n + 1, "append", n)
+    require(a < a + "a" and not (a < b), "order", n)
+    var sum = 0
+    var i = 0
+    while i < a.length() {
+        sum = sum + a.byteAt(i)
+        i = i + 1
+    }
+    var chars = 0
+    for ch in b { chars = chars + (ch as Int) }
+    require(sum == chars, "bytes and characters", n)
+    unsafe { require(text_sum(a) as Int == sum, "C reads the text", n) }
+    require(a.toUpperCase().toLowerCase() == a, "case", n)
+    require(a.reverse().reverse() == a, "reverse", n)
+    require(("  " + a + " ").trim() == a, "trim", n)
+    require((a + "," + b + "," + c).split(",").length() == 3, "split", n)
+    require(a.startsWith(made(n / 2)) and a.endsWith(a.substring(n / 2, n)) and a.contains(b), "parts", n)
+    require("<{a}>" == "<" + b + ">", "interpolation", n)
+
+    let map = HashMap<String, String>()
+    map.insert(a, b + "?")
+    map.insert(built(n) + "x", "other")
+    require(map.get(c) ?: "" == a + "?", "map", n)
+
+    let card = Card { name: a, tags: Array<String>() }
+    card.tags.push(a)
+    card.tags.push(c + "y")
+    card.tags[0] = card.tags[1]
+    card.name = card.tags[0]
+    require(card.name == b + "y" and card.tags[0] == card.name, "fields and elements", n)
+    let labels = Array<Label>()
+    labels.push(Label { text: a, id: n })
+    labels.push(labels[0])
+    require(labels[1].text == b, "data struct field", n)
+
+    let found: String? = b
+    require((found ?: "none") == a, "nullable", n)
+    let join: () -> String = { a + b }
+    require(join().length() == 2 * n, "closure", n)
+}
+
+fun literals() {
+    let seven = built(7)
+    let fourteen = built(14)
+    let fifteen = built(15)
+    require(seven == "abcdefg" and "abcdefg" == seven and seven != "abcdefh", "literal", 7)
+    require(fourteen == "abcdefghijklmn" and fourteen != "abcdefghijklmm", "literal", 14)
+    require(fifteen == "abcdefghijklmno" and fifteen != "abcdefghijklmnn" and fifteen != "abcdefghijklmn", "literal", 15)
+    require(seven != "" and built(0) == "", "empty literal", 0)
+    // Bytes past 127, and a text whose eighth byte sets the sign of a word.
+    let word = "éé" + "ééé"
+    require(word == "ééééé" and word.length() == 10, "two-byte characters", 10)
+    let view = StringBuilder.new()
+    view.append("abcdefg")
+    require(view.view() == "abcdefg" and "abcdefg" == view.view(), "view", 7)
+    unsafe {
+        println("c " + text_many("abc", 5 as Int8, seven, fifteen, 2.0, "").toString() + " " +
+            text_sum("literal").toString())
+        var i = 0
+        while i < 1000 { text_note("ab"); text_note(seven); i = i + 1 }
+    }
+    println((-9223372036854775807).toString() + " " + (1234567).toString() + " " + true.toString() + " " + (0.5).toString())
+}
+
+fun round() {
+    for n in [0, 1, 7, 8, 13, 14, 15, 16, 17, 64] { atLength(n) }
+    literals()
+}
+
+fun main() {
+    round()
+    unsafe { println("noted " + text_total().toString()) }
+    let before = used()
+    round()
+    println("kept " + (used() - before).toString())
+}

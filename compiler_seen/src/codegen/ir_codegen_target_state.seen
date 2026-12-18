@@ -118,6 +118,7 @@ fun getCodegenTargetTripleImpl() r: String {
 }
 // C scalar extension attributes belong to the target ABI, not Seen's internal
 // calling convention. Snapshot only declaration metadata: streamed ASTs expire.
+let FOREIGN_TEXT_PARAMETER = "text"
 var g_foreignScalarNames: Array<String> = Array<String>()
 var g_foreignScalarParams: Array<String> = Array<String>()
 var g_foreignScalarReturns: Array<String> = Array<String>()
@@ -215,8 +216,11 @@ fun registerForeignScalarAbiImpl(name: String, isExtern: Bool,
         let builder = StringBuilder.new()
         while i < parameters.length() {
             let concrete = foreignScalarAliasImpl(parameters[i], aliases, targets, aliasCount)
-            let attr = foreignScalarExtensionImpl(concrete, llvmParameters[i], triple)
+            var attr = foreignScalarExtensionImpl(concrete, llvmParameters[i], triple)
             unsafe { seen_string_release_owned(concrete) }
+            // Not an attribute: the call goes through a thunk that gives C
+            // the length and address of the text (ir_string_layout.seen).
+            if llvmParameters[i] == "%SeenString" { attr = FOREIGN_TEXT_PARAMETER }
             if attr != "" { hasAttributes = true }
             builder.append(attr); builder.append("|")
             i = i + 1
@@ -259,6 +263,12 @@ fun registerForeignScalarAbiImpl(name: String, isExtern: Bool,
     }
 }
 
+// Whether an `extern` function has a String parameter.
+fun foreignCallTakesTextImpl(name: String) r: Bool {
+    let index = findForeignScalarAbiImpl(name)
+    return index >= 0 and g_foreignScalarParams[index].contains(FOREIGN_TEXT_PARAMETER)
+}
+
 fun foreignScalarReturnPrefixImpl(name: String) r: String {
     let index = findForeignScalarAbiImpl(name)
     if index < 0 or g_foreignScalarReturns[index] == "" { return "" }
@@ -272,7 +282,9 @@ fun foreignScalarParameterSuffixImpl(name: String, parameter: Int) r: String {
     let attr = pipeGet(g_foreignScalarParams[index], parameter)
     if attr == "" { return "" }
     let signed = attr == "signext"
+    let text = attr == FOREIGN_TEXT_PARAMETER
     unsafe { seen_string_release_owned(attr) }
+    if text { return "" }
     if signed { return " signext" }
     return " zeroext"
 }

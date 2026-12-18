@@ -185,6 +185,21 @@ typedef struct {
 } SeenString;
 ```
 
+On 64-bit little-endian targets a text of 1 to 14 bytes may be held in these
+two words themselves, with the top bit of the second one set. The same text can
+come in either form.
+
+- The `String` arguments of an `extern` function always arrive as length and
+  address, so C code reads `len` and `data` as before. The address is valid
+  for the duration of the call; copy the bytes to keep them.
+- Every other `String` that C code receives (an element of an array, a field of
+  a struct, the result of an exported Seen function, an argument of a callback)
+  is read with `seen_str_len(s)` and `seen_str_ptr(&s)` from `seen_runtime.h`.
+  For a short text the address points into the variable `s` itself and is
+  valid only as long as `s` is.
+- C code makes a `String` with `seen_str_make(bytes, length)`, which keeps the
+  address.
+
 ### SeenArray layout
 
 ```c

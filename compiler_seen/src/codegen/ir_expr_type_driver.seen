@@ -2,7 +2,7 @@ import codegen.ir_codegen_state.{CodegenState, getSharedCodegenState}
 import codegen.ir_when_expr_plan.{currentWhenSubjectTypeImpl}
 import codegen.ir_codegen_target_state.{foreignScalarAliasImpl}
 import typechecker.type_ref.{parseTypeRef}
-import codegen.ir_module_function_identity.{moduleNameShadowsPreludeConstructorImpl, moduleRenamedImportTypeRowImpl, moduleSourceOptionIdentityImpl}
+import codegen.ir_module_function_identity.{moduleNameIsProgramFunctionImpl, moduleNameShadowsPreludeConstructorImpl, moduleRenamedImportTypeRowImpl, moduleSourceOptionIdentityImpl}
 import codegen.ir_type_mapping.{normalizeSeenTypeNameImpl, isTopLevelNullableTypeImpl}
 import codegen.ir_module_function_identity.{moduleMethodReceiverAliasImpl, moduleFunctionValueExpressionSignatureImpl, moduleTransparentAliasImpl}
 import codegen.ir_generic_aggregate.{genericAggregateTypedResultArgumentImpl, genericAggregateLoweredResultTypeImpl, genericAggregateSpecializedResultArgumentImpl, genericAggregateNativeReceiverSpellingImpl}
@@ -470,6 +470,10 @@ fun tryInferBuiltinCallExprTypeState(expr: ParserExpressionNode,
     if enumVariantCount > 0 {
         isVariantCall = isEnumVariantWithFeatureStateImpl(expr.callee)
     }
+    // The program's own function wins over a builtin of the same name.
+    if not isVariantCall and moduleNameIsProgramFunctionImpl(expr.callee) and
+        getFunctionReturnTypeWithGlobalStateImpl(
+            resolveModuleFreeFunctionSymbolImpl(expr.callee)) != "" { return "" }
     let builtinPlan = planBuiltinCallInferenceImpl(expr.callee,
         expr.arguments.length(), enumVariantCount, isVariantCall)
     var selectedArgType: String = ""

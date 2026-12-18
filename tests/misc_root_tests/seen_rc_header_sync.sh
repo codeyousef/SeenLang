@@ -10,6 +10,7 @@ ROOT="$(cd -P -- "${BASH_SOURCE[0]%/*}/../.." && pwd -P)"
 HEADER="$ROOT/seen_runtime/seen_runtime.h"
 DROP_GLUE="$ROOT/compiler_seen/src/codegen/ir_drop_glue.seen"
 STRING_EMIT="$ROOT/compiler_seen/src/codegen/ir_string_emit.seen"
+STRING_LAYOUT="$ROOT/compiler_seen/src/codegen/ir_string_layout.seen"
 fail() { echo "FAIL: rc header sync: $*" >&2; exit 1; }
 
 # INT64_MIN + k as a decimal LLVM literal. Bash arithmetic overflows at 2^63,
@@ -38,6 +39,11 @@ grep -Fq "icmp eq i64 %h, $region_literal" "$DROP_GLUE" ||
     fail "ir_drop_glue.seen does not test the region header $region_literal"
 grep -Fq "<{ i64 $static_literal, " "$STRING_EMIT" ||
     fail "ir_string_emit.seen does not emit the static header $static_literal"
+grep -Fq "store i64 $view_literal, ptr %slot" "$STRING_LAYOUT" ||
+    fail "ir_string_layout.seen does not mark a spilled string as a view"
+inline_max="$(sed -n 's/^#define SEEN_STRING_INLINE_MAX //p' "$HEADER")"
+grep -Fxq "let STRING_INLINE_MAX = $inline_max" "$STRING_LAYOUT" ||
+    fail "ir_string_layout.seen and seen_runtime.h disagree on the inline limit"
 
 # The runtime has one definition: no second #define, no raw header literals.
 defs="$(grep -rhoE '^#define SEEN_RC_HEADER_[A-Z]+' "$ROOT/seen_runtime" | sort | uniq -d)"

@@ -1,3 +1,4 @@
+import codegen.native_symbol_names.{nativeSymbolNameIsTakenImpl}
 import typechecker.ownership_rules.{conventionForParameter, conventionForResult, conventionTableWord, functionResultHasBorrowedNullablePayload}
 import typechecker.safety_mode.{moduleOnUnmigratedList}
 import typechecker.semantic_registry.{semanticResolveClosedTypeArgument, semanticFutureType}
@@ -284,14 +285,36 @@ fun registerModuleFreeFunctionDeclarationImpl(fn: FunctionNode) r: Void {
     if g_moduleFunctionNamespace != "" {
         registerModuleFreeFunctionNativeSymbolImpl(fn.name,
             moduleOwnedGeneratedFunctionSymbolImpl(fn.name))
-    } else if moduleFreeFunctionShadowsStdlibImpl(fn.name) {
+    } else if moduleFreeFunctionShadowsStdlibImpl(fn.name) or
+        moduleFreeFunctionShadowsNativeLibraryImpl(fn.name) {
         // A program function named like a standard-library function (a
-        // user `round` beside math.round) would emit the same native
-        // symbol: the program's own one takes a module-owned name.
+        // user `round` beside math.round) or one of the C library (a user
+        // `write`) would emit the same native symbol: the program's own
+        // one takes a module-owned name.
         let collision = moduleFunctionNamespaceImpl("hosted/collision/" +
             g_moduleFunctionOwner)
         recordModuleFreeFunctionNativeSymbolImpl(fn.name, collision + fn.name)
     }
+}
+
+fun moduleFreeFunctionShadowsNativeLibraryImpl(name: String) r: Bool {
+    return g_moduleFunctionOwner != "" and
+        not g_moduleFunctionOwner.startsWith("seen_std.") and
+        nativeSymbolNameIsTakenImpl(name)
+}
+
+// Whether `name` in the current module is a function the program itself
+// defines. It then wins over a compiler builtin of that name.
+fun moduleNameIsProgramFunctionImpl(name: String) r: Bool {
+    if g_moduleFunctionBindingsActive == 0 { return false }
+    let index = g_moduleFunctionBindingRegistry.lookupIndex(
+        g_moduleFunctionOwner, name)
+    if index < 0 or g_moduleFunctionBindingRegistry.kinds[index] != "Function" or
+        g_moduleFunctionBindingRegistry.canonicalNames[index].contains("seen_std.") {
+        return false
+    }
+    let detail = g_moduleFunctionBindingRegistry.declarationDetails[index]
+    return detail != "#extern" and detail != "#safe_extern"
 }
 
 // Whether `name`, declared by the current non-stdlib module, is also an

@@ -1,7 +1,8 @@
 # gdb pretty-printers for programs built by `seen compile ... -g`.
 #
 # Load with `source tools/gdb/seen.py` (or run scripts/seen-gdb). The Seen
-# compiler describes String as a {len, data} structure named "String", an
+# compiler describes String as a {len, data} structure named "String" (a short
+# text sits in those 16 bytes themselves, see seen_runtime.h), an
 # Array<T> as a pointer to a {len, cap, element_size, data} header named
 # "Array<T>", and a class value as a pointer to an opaque structure named
 # after the class.
@@ -24,6 +25,10 @@ class StringPrinter:
     def to_string(self):
         length = int(self.value["len"])
         data = self.value["data"]
+        if int(data) >> 63 & 1:
+            words = [length & 0xFFFFFFFFFFFFFFFF, int(data) & 0xFFFFFFFFFFFFFFFF]
+            raw = b"".join(word.to_bytes(8, "little") for word in words)
+            return self.quote(raw[:raw[15] & 0x7F])
         if length < 0:
             return "<invalid String: len %d>" % length
         if length == 0:
@@ -35,9 +40,13 @@ class StringPrinter:
             raw = gdb.selected_inferior().read_memory(int(data), shown).tobytes()
         except gdb.MemoryError:
             return "<unreadable String at 0x%x, len %d>" % (int(data), length)
-        text = raw.decode("utf-8", errors="replace")
         suffix = "" if shown == length else "... (%d bytes)" % length
-        return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"' + suffix
+        return self.quote(raw) + suffix
+
+    @staticmethod
+    def quote(raw):
+        text = raw.decode("utf-8", errors="replace")
+        return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
     def display_hint(self):
         return None

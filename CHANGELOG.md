@@ -37,6 +37,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Results keep every bit and a failing index still stops at its own line.
 - Arrays of a `data struct` write and read their elements in place: filling
   and reading 10 million 24-byte records takes a quarter of the time.
+- Texts of 1 to 14 bytes are held in the `String` value and allocate nothing.
+  `extern` functions still receive length and address; C code that reads a
+  `String` from an array, a struct or a callback uses `seen_str_len` and
+  `seen_str_ptr` (docs/ffi.md).
 - Inside a class, `name(args)` means the class's own method also when a
   function of that name exists. It called the function before, even a private
   one of a file that was never imported.
@@ -53,6 +57,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   element read eight bytes per element: wrong values or a crash.
 - `for x in` over a class with `iter()` works for every item type, not only
   `Int`, and drops each item.
+- `for x in` over an array that only the loop holds (`[1, 2, n]`, `split()`,
+  a call) frees it when the loop ends.
+- A program function named like one of the C library or the runtime (`write`,
+  `malloc`, `time`, `trim`, `split`, `print`) no longer replaces it for the
+  whole program, and its calls reach it and not the builtin.
+- `String.trim()` removes the same characters as `str.string`'s `isWhitespace`.
 - Two loops in one function may reuse a variable name for different types.
 - `Array<T>(0)`, an empty filled array, and negative or huge sizes corrupted
   the heap when pushed to. Empty arrays grow; impossible sizes stop.

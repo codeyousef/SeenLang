@@ -1202,9 +1202,9 @@ SeenString seen_deterministic_environment_view(SeenString name,
     SeenString empty = {0, ""};
     if (!out_status) return empty;
     *out_status = -1;
-    if (seen_deterministic_runtime_status() != 1 || name.len <= 0 ||
-        name.len > SEEN_DETERMINISTIC_MAX_ENV_NAME_BYTES || !name.data ||
-        !seen_deterministic_env_name_valid(name.data, (size_t)name.len)) {
+    if (seen_deterministic_runtime_status() != 1 || seen_str_len(name) <= 0 ||
+        seen_str_len(name) > SEEN_DETERMINISTIC_MAX_ENV_NAME_BYTES || !seen_str_ptr(&name) ||
+        !seen_deterministic_env_name_valid(seen_str_ptr(&name), (size_t)seen_str_len(name))) {
         return empty;
     }
     for (int index = 0; index < g_seen_deterministic_inputs.env_count;
@@ -1215,8 +1215,8 @@ SeenString seen_deterministic_environment_view(SeenString name,
                 SEEN_DETERMINISTIC_MAX_ENV_NAME_BYTES, &name_length)) {
             return empty;
         }
-        if (name_length != (size_t)name.len ||
-            memcmp(name.data, g_seen_deterministic_inputs.env_names[index],
+        if (name_length != (size_t)seen_str_len(name) ||
+            memcmp(seen_str_ptr(&name), g_seen_deterministic_inputs.env_names[index],
                 name_length) != 0) continue;
         size_t value_length = 0;
         char *value = g_seen_deterministic_inputs.env_values[index];
@@ -2093,9 +2093,10 @@ static char* seen_runtime_alloc_chars(int64_t len, const char* context) {
 // ============================================================================
 // Value-semantics strings (docs/design/safety-ergonomics.md E6, item I6)
 // ============================================================================
-// A program built with automatic drop defines seen_string_rc_mode = 1 as a
-// strong symbol; every other program links this weak zero and keeps the old
-// string layout, so nothing below changes its behaviour. In rc mode the
+// The main function of a program built with automatic drop sets
+// seen_string_rc_mode: 1 for counted strings, 2 for counted strings whose
+// short texts are held inline (seen_runtime.h). Every other program keeps
+// zero and the old string layout, so nothing below changes its behaviour. In rc mode the
 // word in front of a string's data is its header (SEEN_RC_HEADER_* in
 // seen_runtime.h, or a heap reference count >= 1).
 // A heap string is one pool block of exactly len + 9 bytes (header, bytes,
@@ -2155,6 +2156,35 @@ static char* seen_string_rc_alloc(int64_t len, const char* context) {
     return block + 8;
 }
 
+// Whether a new string of `len` bytes is held inline. Only programs with
+// automatic drop do: elsewhere C and Seen code may free a string's bytes.
+static inline bool seen_string_fits_inline(int64_t len) {
+#ifdef SEEN_STRING_INLINE
+    return len > 0 && len <= SEEN_STRING_INLINE_MAX && seen_string_rc_mode == 2;
+#else
+    (void)len;
+    return false;
+#endif
+}
+
+// Scratch words of a string being produced. A producer opens a buffer of
+// exactly `len` bytes, writes them and a NUL, and closes it: a short string
+// is written here and becomes inline, any other gets its own allocation.
+typedef union {
+    char bytes[16];
+    SeenStringWords words;
+} SeenStringShort;
+
+static inline SeenString seen_string_close(SeenStringShort* small, char* data,
+    int64_t len) {
+    if (data != small->bytes) return seen_str_make(data, len);
+    SeenStringWords words = small->words;
+    words.last |= (uint64_t)(0x80 | len) << 56;
+    SeenString result;
+    memcpy(&result, &words, sizeof(result));
+    return result;
+}
+
 // Give back the buffer of a string whose last copy was dropped.
 void seen_str_free_buffer(char* data, int64_t len) {
     if (!data || len <= 0) return;
@@ -2165,8 +2195,9 @@ void seen_str_free_buffer(char* data, int64_t len) {
 
 // Copy: one relaxed increment; static and region strings are free.
 void seen_str_retain(SeenString s) {
-    if (s.len <= 0 || !s.data) return;
-    int64_t* header = (int64_t*)(void*)(s.data - 8);
+    if (seen_str_is_inline(s)) return;
+    if (seen_str_len(s) <= 0 || !seen_str_ptr(&s)) return;
+    int64_t* header = (int64_t*)(void*)(seen_str_ptr(&s) - 8);
     if (__atomic_load_n(header, __ATOMIC_RELAXED) > 0) {
         __atomic_fetch_add(header, 1, __ATOMIC_RELAXED);
     }
@@ -2175,25 +2206,29 @@ void seen_str_retain(SeenString s) {
 // Drop: a count of 1 is the only copy, so no other thread can touch the
 // header and the free needs no atomic update.
 void seen_str_release(SeenString s) {
-    if (s.len <= 0 || !s.data) return;
-    int64_t* header = (int64_t*)(void*)(s.data - 8);
+    if (seen_str_is_inline(s)) return;
+    if (seen_str_len(s) <= 0 || !seen_str_ptr(&s)) return;
+    int64_t* header = (int64_t*)(void*)(seen_str_ptr(&s) - 8);
     int64_t count = __atomic_load_n(header, __ATOMIC_ACQUIRE);
     if (count == 1 ||
         (count > 1 && __atomic_fetch_sub(header, 1, __ATOMIC_ACQ_REL) == 1)) {
-        seen_pool_free(header, s.len + 9);
+        seen_pool_free(header, seen_str_len(s) + 9);
     }
 }
 
 // The owned copy a consumer stores in place of a view (count 1).
 SeenString seen_str_own_view(SeenString s) {
-    if (s.len <= 0 || !s.data) {
+    if (seen_str_is_inline(s)) return s;
+    if (seen_str_len(s) <= 0 || !seen_str_ptr(&s)) {
         SeenString empty = { 0, seen_string_empty_storage.data };
         return empty;
     }
-    char* data = seen_string_rc_alloc(s.len, "seen_str_own_view");
-    memcpy(data, s.data, (size_t)s.len);
-    data[s.len] = 0;
-    SeenString owned = { s.len, data };
+    if (seen_string_fits_inline(seen_str_len(s)))
+        return seen_str_make_inline(seen_str_ptr(&s), seen_str_len(s));
+    char* data = seen_string_rc_alloc(seen_str_len(s), "seen_str_own_view");
+    memcpy(data, seen_str_ptr(&s), (size_t)seen_str_len(s));
+    data[seen_str_len(s)] = 0;
+    SeenString owned = { seen_str_len(s), data };
     return owned;
 }
 
@@ -2207,8 +2242,8 @@ void seen_str_mark_view_buffer(char* data) {
 
 // Copy for a consumer that keeps a string: a retain, or a copy of a view.
 SeenString seen_str_take(SeenString s) {
-    if (s.len <= 0 || !s.data) return s;
-    int64_t header = __atomic_load_n((int64_t*)(void*)(s.data - 8),
+    if (seen_str_is_inline(s) || seen_str_len(s) <= 0 || !seen_str_ptr(&s)) return s;
+    int64_t header = __atomic_load_n((int64_t*)(void*)(seen_str_ptr(&s) - 8),
         __ATOMIC_RELAXED);
     if (header == SEEN_RC_HEADER_VIEW || header == SEEN_RC_HEADER_REGION)
         return seen_str_own_view(s);
@@ -2219,8 +2254,8 @@ SeenString seen_str_take(SeenString s) {
 /* Transfer one existing count; promote only a borrowed view or an explicit
  * regional String capability whose storage cannot follow that count. */
 SeenString seen_str_transfer_owned(SeenString s) {
-    if (s.len <= 0 || !s.data) return s;
-    int64_t header = __atomic_load_n((int64_t*)(void*)(s.data - 8), __ATOMIC_RELAXED);
+    if (seen_str_is_inline(s) || seen_str_len(s) <= 0 || !seen_str_ptr(&s)) return s;
+    int64_t header = __atomic_load_n((int64_t*)(void*)(seen_str_ptr(&s) - 8), __ATOMIC_RELAXED);
     if (header == SEEN_RC_HEADER_VIEW || header == SEEN_RC_HEADER_REGION)
         return seen_str_own_view(s);
     return s;
@@ -2230,37 +2265,49 @@ static bool seen_container_try_keep_string(const void* owner, SeenString input,
     SeenString* output, int64_t* requested) {
     (void)owner;
     *output = input;
-    if (!seen_string_rc_active() || input.len <= 0 || !input.data) return true;
-    int64_t header = __atomic_load_n((int64_t*)(void*)(input.data - 8),
+    if (!seen_string_rc_active() || seen_str_is_inline(input) ||
+        seen_str_len(input) <= 0 || !seen_str_ptr(&input)) return true;
+    int64_t header = __atomic_load_n((int64_t*)(void*)(seen_str_ptr(&input) - 8),
         __ATOMIC_RELAXED);
     if (header != SEEN_RC_HEADER_VIEW && header != SEEN_RC_HEADER_REGION) {
         seen_str_retain(input);
         return true;
     }
-    if (input.len > INT64_MAX - 9) { *requested = INT64_MAX; return false; }
-    *requested = input.len + 9;
+    if (seen_string_fits_inline(seen_str_len(input))) {
+        *output = seen_str_make_inline(seen_str_ptr(&input), seen_str_len(input));
+        return true;
+    }
+    if (seen_str_len(input) > INT64_MAX - 9) { *requested = INT64_MAX; return false; }
+    *requested = seen_str_len(input) + 9;
     char* block = (char*)seen_try_malloc(*requested);
     if (!block) return false;
     /* Re-reported as a counted String (kind 3), as seen_string_rc_alloc. */
     seen_allocation_observe(1, 0, block, *requested, 3);
     *(int64_t*)block = 1;
-    memcpy(block + 8, input.data, (size_t)input.len);
-    block[input.len + 8] = 0;
-    output->data = block + 8;
+    memcpy(block + 8, seen_str_ptr(&input), (size_t)seen_str_len(input));
+    block[seen_str_len(input) + 8] = 0;
+    *output = seen_str_make(block + 8, seen_str_len(input));
     return true;
 }
 
-// Header word of a string, for tests: 0 for an empty string. A sequentially
+// Header word of a string, for tests: 0 for an empty string, the header of
+// an uncounted string for one held inline. A sequentially
 // consistent atomic read, so an optimizer can never reuse an earlier read
 // across a retain or release.
 __attribute__((noinline)) int64_t seen_str_header(SeenString s) {
-    if (s.len <= 0 || !s.data) return 0;
-    return __atomic_load_n((int64_t*)(void*)(s.data - 8), __ATOMIC_SEQ_CST);
+    if (seen_str_is_inline(s)) return SEEN_RC_HEADER_STATIC;
+    if (seen_str_len(s) <= 0 || !seen_str_ptr(&s)) return 0;
+    return __atomic_load_n((int64_t*)(void*)(seen_str_ptr(&s) - 8), __ATOMIC_SEQ_CST);
 }
 
 // Called first in main by a program built with automatic drop.
 void seen_string_rc_enable(void) {
     seen_string_rc_mode = 1;
+}
+
+// The same for a program whose code reads inline strings.
+void seen_string_inline_enable(void) {
+    seen_string_rc_mode = 2;
 }
 
 int32_t seen_str_rc_mode_active(void) {
@@ -2411,13 +2458,13 @@ void seen_value_track_global(void* slot, void (*drop_slot)(int64_t),
 
 static char* seen_runtime_cstring(SeenString s, const char* context) {
     /* Short-lived native adapter: always on the heap, never region-routed. */
-    if (s.len < 0 || s.len >= INT64_MAX) seen_oom_abort(context, s.len);
-    char* data = (char*)seen_try_malloc(s.len + 1);
-    if (!data) seen_oom_abort(context, s.len + 1);
-    if (s.len > 0) {
-        memcpy(data, s.data, (size_t)s.len);
+    if (seen_str_len(s) < 0 || seen_str_len(s) >= INT64_MAX) seen_oom_abort(context, seen_str_len(s));
+    char* data = (char*)seen_try_malloc(seen_str_len(s) + 1);
+    if (!data) seen_oom_abort(context, seen_str_len(s) + 1);
+    if (seen_str_len(s) > 0) {
+        memcpy(data, seen_str_ptr(&s), (size_t)seen_str_len(s));
     }
-    data[s.len] = 0;
+    data[seen_str_len(s)] = 0;
     return data;
 }
 
@@ -2427,16 +2474,28 @@ static char* seen_runtime_cstring(SeenString s, const char* context) {
 // reserve behind after otherwise allocation-neutral runtime calls.
 static void seen_runtime_cstring_free(char* value, SeenString source) {
     if (!value) return;
-    if (source.len < 0 || source.len >= INT64_MAX) {
+    if (seen_str_len(source) < 0 || seen_str_len(source) >= INT64_MAX) {
         fprintf(stderr, "seen_runtime_cstring_free: invalid source length\n");
         abort();
     }
-    seen_runtime_free_budgeted(value, source.len + 1);
+    seen_runtime_free_budgeted(value, seen_str_len(source) + 1);
 }
 
 static char* seen_string_alloc_chars(int64_t len, const char* context) {
     if (seen_string_rc_active()) return seen_string_rc_alloc(len, context);
     return seen_runtime_alloc_chars(len, context);
+}
+
+static inline char* seen_string_open(SeenStringShort* small, int64_t len,
+    const char* context) {
+    if (seen_string_fits_inline(len)) return small->bytes;
+    return seen_string_alloc_chars(len, context);
+}
+
+static inline char* seen_string_open_pool(SeenStringShort* small, int64_t len,
+    const char* context) {
+    if (seen_string_fits_inline(len)) return small->bytes;
+    return seen_runtime_alloc_pool_chars(len, context);
 }
 
 // A producer allocated `allocated` bytes and wrote `len`: in rc mode a heap
@@ -2445,6 +2504,11 @@ static char* seen_string_alloc_chars(int64_t len, const char* context) {
 static SeenString seen_string_owned_result(char* data, int64_t allocated,
     int64_t len, const char* context) {
     SeenString result = { len, data };
+    if (seen_string_fits_inline(len)) {
+        result = seen_str_make_inline(data, len);
+        seen_str_free_buffer(data, allocated);
+        return result;
+    }
     if (!seen_string_rc_active() || len == allocated || allocated <= 0) {
         return result;
     }
@@ -2452,19 +2516,19 @@ static SeenString seen_string_owned_result(char* data, int64_t allocated,
     if (len > 0) memcpy(exact, data, (size_t)len);
     exact[len] = 0;
     seen_str_free_buffer(data, allocated);
-    result.data = exact;
+    result = seen_str_make(exact, len);
     return result;
 }
 
 static SeenString seen_runtime_copy_string_slice(const char* src, int64_t len,
     const char* context) {
-    char* data = seen_string_alloc_chars(len, context);
+    SeenStringShort small = { { 0 } };
+    char* data = seen_string_open(&small, len, context);
     if (len > 0) {
         memcpy(data, src, (size_t)len);
     }
     data[len] = 0;
-    SeenString result = { len, data };
-    return result;
+    return seen_string_close(&small, data, len);
 }
 
 // A copy of C memory handed to Seen code as an owned String: with string
@@ -2623,7 +2687,7 @@ int64_t __WriteFile(int64_t fd, SeenString content) {
     FILE* f = (FILE*)(intptr_t)fd;
     if (!f) return -1;
 
-    size_t written = fwrite(content.data, 1, content.len, f);
+    size_t written = fwrite(seen_str_ptr(&content), 1, seen_str_len(content), f);
     return (int64_t)written;
 }
 
@@ -2775,10 +2839,10 @@ static int64_t seen_execute_program_request_wide(const wchar_t* path,
 // destination, so both platforms perform a single same-filesystem rename.
 bool seen_replace_file(SeenString source, SeenString destination) {
 #ifdef _WIN32
-    wchar_t* wide_source = seen_win32_utf8_to_wide(source.data,
-        (size_t)source.len, "seen_replace_file source");
-    wchar_t* wide_destination = seen_win32_utf8_to_wide(destination.data,
-        (size_t)destination.len, "seen_replace_file destination");
+    wchar_t* wide_source = seen_win32_utf8_to_wide(seen_str_ptr(&source),
+        (size_t)seen_str_len(source), "seen_replace_file source");
+    wchar_t* wide_destination = seen_win32_utf8_to_wide(seen_str_ptr(&destination),
+        (size_t)seen_str_len(destination), "seen_replace_file destination");
     if (!wide_source || !wide_destination) {
         seen_win32_wide_free(wide_source);
         seen_win32_wide_free(wide_destination);
@@ -2852,10 +2916,10 @@ int64_t __ExecuteProgram(SeenString path) {
 // POSIX shell.
 int64_t __ExecuteProgramRequest(SeenString path, SeenString request_path) {
 #ifdef _WIN32
-    wchar_t* wide_path = seen_win32_utf8_to_wide(path.data, (size_t)path.len,
+    wchar_t* wide_path = seen_win32_utf8_to_wide(seen_str_ptr(&path), (size_t)seen_str_len(path),
         "__ExecuteProgramRequest path");
-    wchar_t* wide_request = seen_win32_utf8_to_wide(request_path.data,
-        (size_t)request_path.len, "__ExecuteProgramRequest request path");
+    wchar_t* wide_request = seen_win32_utf8_to_wide(seen_str_ptr(&request_path),
+        (size_t)seen_str_len(request_path), "__ExecuteProgramRequest request path");
     if (!wide_path || !wide_request) {
         seen_win32_wide_free(wide_path);
         seen_win32_wide_free(wide_request);
@@ -3368,18 +3432,18 @@ static bool seen_atomic_io_force_collision(unsigned char* output,
 
 #ifdef _WIN32
 static wchar_t* seen_atomic_utf8_to_full_path(SeenString path) {
-    if (path.len <= 0 || path.len > INT_MAX || !path.data ||
-        memchr(path.data, '\0', (size_t)path.len) != NULL) {
+    if (seen_str_len(path) <= 0 || seen_str_len(path) > INT_MAX || !seen_str_ptr(&path) ||
+        memchr(seen_str_ptr(&path), '\0', (size_t)seen_str_len(path)) != NULL) {
         return NULL;
     }
     int wide_length = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS,
-        path.data, (int)path.len, NULL, 0);
+        seen_str_ptr(&path), (int)seen_str_len(path), NULL, 0);
     if (wide_length <= 0) return NULL;
     wchar_t* wide = (wchar_t*)malloc(
         ((size_t)wide_length + 1U) * sizeof(wchar_t));
     if (!wide) return NULL;
-    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path.data,
-            (int)path.len, wide, wide_length) != wide_length) {
+    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, seen_str_ptr(&path),
+            (int)seen_str_len(path), wide, wide_length) != wide_length) {
         free(wide);
         return NULL;
     }
@@ -3536,15 +3600,15 @@ static bool seen_write_text_atomic_platform(SeenString path,
     }
 
     if (seen_atomic_io_should_fail(SEEN_ATOMIC_IO_FAIL_WRITE)) {
-        size_t prefix = (size_t)content.len / 2U;
+        size_t prefix = (size_t)seen_str_len(content) / 2U;
         if (prefix > 0) {
             (void)seen_win32_atomic_write_all(temporary_handle,
-                content.data, prefix);
+                seen_str_ptr(&content), prefix);
         }
         goto cleanup;
     }
-    if (!seen_win32_atomic_write_all(temporary_handle, content.data,
-            (size_t)content.len) ||
+    if (!seen_win32_atomic_write_all(temporary_handle, seen_str_ptr(&content),
+            (size_t)seen_str_len(content)) ||
         seen_atomic_io_should_fail(SEEN_ATOMIC_IO_FAIL_SYNC) ||
         !FlushFileBuffers(temporary_handle)) {
         goto cleanup;
@@ -3594,22 +3658,22 @@ static void seen_atomic_path_release(SeenAtomicPath* path) {
 
 static bool seen_atomic_path_split(SeenString source, SeenAtomicPath* result) {
     memset(result, 0, sizeof(*result));
-    if (source.len <= 0 || !source.data ||
-        (uint64_t)source.len > (uint64_t)SIZE_MAX - 1U ||
-        memchr(source.data, '\0', (size_t)source.len) != NULL) {
+    if (seen_str_len(source) <= 0 || !seen_str_ptr(&source) ||
+        (uint64_t)seen_str_len(source) > (uint64_t)SIZE_MAX - 1U ||
+        memchr(seen_str_ptr(&source), '\0', (size_t)seen_str_len(source)) != NULL) {
         return false;
     }
-    size_t length = (size_t)source.len;
+    size_t length = (size_t)seen_str_len(source);
     size_t slash = SIZE_MAX;
     for (size_t i = 0; i < length; i++) {
-        if (source.data[i] == '/') slash = i;
+        if (seen_str_ptr(&source)[i] == '/') slash = i;
     }
     size_t leaf_start = slash == SIZE_MAX ? 0U : slash + 1U;
     size_t leaf_length = length - leaf_start;
     if (leaf_length == 0 ||
-        (leaf_length == 1 && source.data[leaf_start] == '.') ||
-        (leaf_length == 2 && source.data[leaf_start] == '.' &&
-            source.data[leaf_start + 1U] == '.')) {
+        (leaf_length == 1 && seen_str_ptr(&source)[leaf_start] == '.') ||
+        (leaf_length == 2 && seen_str_ptr(&source)[leaf_start] == '.' &&
+            seen_str_ptr(&source)[leaf_start + 1U] == '.')) {
         return false;
     }
 
@@ -3619,7 +3683,7 @@ static bool seen_atomic_path_split(SeenString source, SeenAtomicPath* result) {
         directory_source = "/";
         directory_length = 1;
     } else if (slash != SIZE_MAX) {
-        directory_source = source.data;
+        directory_source = seen_str_ptr(&source);
         directory_length = slash;
     } else {
         directory_length = 1;
@@ -3632,7 +3696,7 @@ static bool seen_atomic_path_split(SeenString source, SeenAtomicPath* result) {
     }
     memcpy(result->directory, directory_source, directory_length);
     result->directory[directory_length] = '\0';
-    memcpy(result->leaf, source.data + leaf_start, leaf_length);
+    memcpy(result->leaf, seen_str_ptr(&source) + leaf_start, leaf_length);
     result->leaf[leaf_length] = '\0';
     return true;
 }
@@ -3797,14 +3861,14 @@ static bool seen_write_text_atomic_platform(SeenString path,
     }
 
     if (seen_atomic_io_should_fail(SEEN_ATOMIC_IO_FAIL_WRITE)) {
-        size_t partial = (size_t)content.len / 2U;
+        size_t partial = (size_t)seen_str_len(content) / 2U;
         if (partial > 0) {
-            (void)seen_write_all_fd(temporary_fd, content.data, partial);
+            (void)seen_write_all_fd(temporary_fd, seen_str_ptr(&content), partial);
         }
         goto cleanup;
     }
-    if (!seen_write_all_fd(temporary_fd, content.data,
-            (size_t)content.len) ||
+    if (!seen_write_all_fd(temporary_fd, seen_str_ptr(&content),
+            (size_t)seen_str_len(content)) ||
         seen_atomic_io_should_fail(SEEN_ATOMIC_IO_FAIL_SYNC) ||
         !seen_posix_atomic_sync_file(temporary_fd)) {
         goto cleanup;
@@ -3852,9 +3916,9 @@ cleanup:
 #endif
 
 bool seen_write_text_atomic(SeenString path, SeenString content) {
-    if (content.len < 0 ||
-        ((uint64_t)content.len > (uint64_t)SIZE_MAX) ||
-        (content.len > 0 && !content.data)) {
+    if (seen_str_len(content) < 0 ||
+        ((uint64_t)seen_str_len(content) > (uint64_t)SIZE_MAX) ||
+        (seen_str_len(content) > 0 && !seen_str_ptr(&content))) {
         return false;
     }
     return seen_write_text_atomic_platform(path, content);
@@ -3883,12 +3947,12 @@ static char* seen_package_helper_path(const char* explicit_path,
     }
 
     SeenString executable = __CurrentExecutablePath();
-    if (executable.len <= 0 || executable.data == NULL) return NULL;
-    size_t length = (size_t)executable.len;
+    if (seen_str_len(executable) <= 0 || seen_str_ptr(&executable) == NULL) return NULL;
+    size_t length = (size_t)seen_str_len(executable);
     size_t directory_length = length;
     while (directory_length > 0 &&
-        executable.data[directory_length - 1] != '/' &&
-        executable.data[directory_length - 1] != '\\') {
+        seen_str_ptr(&executable)[directory_length - 1] != '/' &&
+        seen_str_ptr(&executable)[directory_length - 1] != '\\') {
         directory_length--;
     }
 #ifdef _WIN32
@@ -3901,7 +3965,7 @@ static char* seen_package_helper_path(const char* explicit_path,
         (int64_t)(directory_length + helper_length + 1));
     if (!result) seen_oom_abort("seen package helper sibling",
         (int64_t)(directory_length + helper_length + 1));
-    memcpy(result, executable.data, directory_length);
+    memcpy(result, seen_str_ptr(&executable), directory_length);
     memcpy(result + directory_length, helper_name, helper_length + 1);
     seen_string_release_owned(executable);
     return result;
@@ -3918,32 +3982,32 @@ static int64_t seen_execute_exact_request_frame(SeenString frame,
     static const char prefix[] = "SEEN_EXACT_REQUEST_V1\n";
     const size_t prefix_length = sizeof(prefix) - 1;
     *handled = false;
-    if (frame.len < (int64_t)prefix_length || frame.data == NULL ||
-        memcmp(frame.data, prefix, prefix_length) != 0) {
+    if (seen_str_len(frame) < (int64_t)prefix_length || seen_str_ptr(&frame) == NULL ||
+        memcmp(seen_str_ptr(&frame), prefix, prefix_length) != 0) {
         return 0;
     }
     *handled = true;
 
-    size_t length = (size_t)frame.len;
+    size_t length = (size_t)seen_str_len(frame);
     size_t cursor = prefix_length;
     size_t path_length = 0;
     size_t digits = 0;
-    while (cursor < length && frame.data[cursor] != '\n') {
-        unsigned char ch = (unsigned char)frame.data[cursor];
+    while (cursor < length && seen_str_ptr(&frame)[cursor] != '\n') {
+        unsigned char ch = (unsigned char)seen_str_ptr(&frame)[cursor];
         if (ch < '0' || ch > '9' || digits >= 10) return 126;
         if (path_length > (32768U - (size_t)(ch - '0')) / 10U) return 126;
         path_length = path_length * 10U + (size_t)(ch - '0');
         cursor++;
         digits++;
     }
-    if (digits == 0 || cursor >= length || frame.data[cursor] != '\n') {
+    if (digits == 0 || cursor >= length || seen_str_ptr(&frame)[cursor] != '\n') {
         return 126;
     }
     cursor++;
     if (path_length > length - cursor) return 126;
-    const char* explicit_path = frame.data + cursor;
+    const char* explicit_path = seen_str_ptr(&frame) + cursor;
     cursor += path_length;
-    const char* request_content = frame.data + cursor;
+    const char* request_content = seen_str_ptr(&frame) + cursor;
     size_t request_length = length - cursor;
     if (request_length == 0 || request_length > 8U * 1024U * 1024U) {
         return 126;
@@ -4169,23 +4233,23 @@ static bool seen_execute_native_command_frame(SeenString command,
     SeenCommandResult* result) {
     static const char current_directory_frame[] =
         "SEEN_CURRENT_DIRECTORY_V1";
-    if (command.len == (int64_t)(sizeof(current_directory_frame) - 1) &&
-        memcmp(command.data, current_directory_frame,
+    if (seen_str_len(command) == (int64_t)(sizeof(current_directory_frame) - 1) &&
+        memcmp(seen_str_ptr(&command), current_directory_frame,
             sizeof(current_directory_frame) - 1) == 0) {
         result->output = __CurrentWorkingDirectory();
-        result->success = result->output.len > 0;
+        result->success = seen_str_len(result->output) > 0;
         return true;
     }
 
     static const char canonical_path_prefix[] =
         "SEEN_CANONICAL_PATH_V1_";
     const size_t prefix_length = sizeof(canonical_path_prefix) - 1;
-    if (command.len <= (int64_t)prefix_length ||
-        memcmp(command.data, canonical_path_prefix, prefix_length) != 0) {
+    if (seen_str_len(command) <= (int64_t)prefix_length ||
+        memcmp(seen_str_ptr(&command), canonical_path_prefix, prefix_length) != 0) {
         return false;
     }
 
-    const size_t hex_length = (size_t)command.len - prefix_length;
+    const size_t hex_length = (size_t)seen_str_len(command) - prefix_length;
     if ((hex_length & 1u) != 0 || hex_length / 2 > 1024 * 1024) {
         return true;
     }
@@ -4195,9 +4259,9 @@ static bool seen_execute_native_command_frame(SeenString command,
         seen_oom_abort("Seen canonical path frame", (int64_t)path_length + 1);
     }
     for (size_t index = 0; index < path_length; index++) {
-        int high = seen_hex_nibble((unsigned char)command.data[
+        int high = seen_hex_nibble((unsigned char)seen_str_ptr(&command)[
             prefix_length + index * 2]);
-        int low = seen_hex_nibble((unsigned char)command.data[
+        int low = seen_hex_nibble((unsigned char)seen_str_ptr(&command)[
             prefix_length + index * 2 + 1]);
         if (high < 0 || low < 0 || (high == 0 && low == 0)) {
             seen_runtime_free_budgeted(raw_path, (int64_t)path_length + 1);
@@ -4217,7 +4281,7 @@ static bool seen_execute_native_command_frame(SeenString command,
     }
 #endif
     seen_runtime_free_budgeted(raw_path, (int64_t)path_length + 1);
-    result->success = result->output.len > 0;
+    result->success = seen_str_len(result->output) > 0;
     return true;
 }
 
@@ -4229,8 +4293,7 @@ SeenCommandResult* __ExecuteCommand(SeenString cmd) {
         (SeenCommandResult*)seen_try_malloc((int64_t)sizeof(SeenCommandResult));
     if (!result) seen_oom_abort("__ExecuteCommand result", sizeof(SeenCommandResult));
     result->success = false;
-    result->output.len = 0;
-    result->output.data = "";
+    result->output = seen_str_make("", 0);
 
     if (seen_execute_native_command_frame(cmd, result)) {
         return result;
@@ -4490,12 +4553,12 @@ bool __RemoveEnv(SeenString name) {
 
 #ifdef _WIN32
     // On Windows, _putenv with "NAME=" removes the variable
-    char* buf = seen_runtime_alloc_chars(name.len + 1, "__RemoveEnv buffer");
-    memcpy(buf, cname, name.len);
-    buf[name.len] = '=';
-    buf[name.len + 1] = 0;
+    char* buf = seen_runtime_alloc_chars(seen_str_len(name) + 1, "__RemoveEnv buffer");
+    memcpy(buf, cname, seen_str_len(name));
+    buf[seen_str_len(name)] = '=';
+    buf[seen_str_len(name) + 1] = 0;
     int result = _putenv(buf);
-    seen_runtime_free_budgeted(buf, name.len + 2);
+    seen_runtime_free_budgeted(buf, seen_str_len(name) + 2);
 #else
     int result = unsetenv(cname);
 #endif
@@ -4528,14 +4591,14 @@ static int64_t seen_utf8_offset_for_index(SeenString s, int64_t index) {
         return 0;
     }
 
-    const unsigned char* data = (const unsigned char*)s.data;
+    const unsigned char* data = (const unsigned char*)seen_str_ptr(&s);
     int64_t byte_idx = 0;
     int64_t codepoint_idx = 0;
 
-    while (byte_idx < s.len && codepoint_idx < index) {
+    while (byte_idx < seen_str_len(s) && codepoint_idx < index) {
         byte_idx += seen_utf8_char_len(data[byte_idx]);
-        if (byte_idx > s.len) {
-            byte_idx = s.len;
+        if (byte_idx > seen_str_len(s)) {
+            byte_idx = seen_str_len(s);
         }
         codepoint_idx++;
     }
@@ -4544,14 +4607,14 @@ static int64_t seen_utf8_offset_for_index(SeenString s, int64_t index) {
 }
 
 static int64_t seen_utf8_codepoint_count(SeenString s) {
-    const unsigned char* data = (const unsigned char*)s.data;
+    const unsigned char* data = (const unsigned char*)seen_str_ptr(&s);
     int64_t codepoint_count = 0;
     int64_t byte_idx = 0;
 
-    while (byte_idx < s.len) {
+    while (byte_idx < seen_str_len(s)) {
         byte_idx += seen_utf8_char_len(data[byte_idx]);
-        if (byte_idx > s.len) {
-            byte_idx = s.len;
+        if (byte_idx > seen_str_len(s)) {
+            byte_idx = seen_str_len(s);
         }
         codepoint_count++;
     }
@@ -4562,17 +4625,17 @@ static int64_t seen_utf8_codepoint_count(SeenString s) {
 SeenArray split(SeenString text, SeenString delimiter) {
     SeenArray result = seen_arr_new_str();
 
-    if (delimiter.len == 0) {
+    if (seen_str_len(delimiter) == 0) {
         // Split into characters
         int64_t byte_idx = 0;
-        while (byte_idx < text.len) {
-            int64_t next_byte_idx = byte_idx + seen_utf8_char_len((unsigned char)text.data[byte_idx]);
-            if (next_byte_idx > text.len) {
-                next_byte_idx = text.len;
+        while (byte_idx < seen_str_len(text)) {
+            int64_t next_byte_idx = byte_idx + seen_utf8_char_len((unsigned char)seen_str_ptr(&text)[byte_idx]);
+            if (next_byte_idx > seen_str_len(text)) {
+                next_byte_idx = seen_str_len(text);
             }
             int64_t ch_len = next_byte_idx - byte_idx;
             SeenString s = seen_runtime_copy_string_slice(
-                text.data + byte_idx, ch_len, "split character");
+                seen_str_ptr(&text) + byte_idx, ch_len, "split character");
             seen_arr_push_str(&result, s);
             if (seen_string_rc_active()) seen_str_release(s);
             byte_idx = next_byte_idx;
@@ -4581,22 +4644,22 @@ SeenArray split(SeenString text, SeenString delimiter) {
     }
 
     int64_t start = 0;
-    for (int64_t i = 0; i <= text.len - delimiter.len; i++) {
-        if (memcmp(text.data + i, delimiter.data, delimiter.len) == 0) {
+    for (int64_t i = 0; i <= seen_str_len(text) - seen_str_len(delimiter); i++) {
+        if (memcmp(seen_str_ptr(&text) + i, seen_str_ptr(&delimiter), seen_str_len(delimiter)) == 0) {
             // Found delimiter
             int64_t len = i - start;
-            SeenString s = seen_runtime_copy_string_slice(text.data + start,
+            SeenString s = seen_runtime_copy_string_slice(seen_str_ptr(&text) + start,
                 len, "split segment");
             seen_arr_push_str(&result, s);
             if (seen_string_rc_active()) seen_str_release(s);
-            start = i + delimiter.len;
+            start = i + seen_str_len(delimiter);
             i = start - 1; // Will be incremented by loop
         }
     }
 
     // Add remaining part
-    int64_t len = text.len - start;
-    SeenString s = seen_runtime_copy_string_slice(text.data + start, len,
+    int64_t len = seen_str_len(text) - start;
+    SeenString s = seen_runtime_copy_string_slice(seen_str_ptr(&text) + start, len,
         "split segment");
     seen_arr_push_str(&result, s);
     if (seen_string_rc_active()) seen_str_release(s);
@@ -4604,29 +4667,42 @@ SeenArray split(SeenString text, SeenString delimiter) {
     return result;
 }
 
-static inline bool is_whitespace(char c) {
-    return c == ' ' || c == '\t' || c == '\n' || c == '\r';
+/* Bytes of the white space character at `at`, 0 if it is none: the set of
+ * str.string's isWhitespace, with the no-break space as its two bytes. */
+static inline int64_t seen_whitespace_bytes(const char* data, int64_t at,
+    int64_t end) {
+    const unsigned char byte = (unsigned char)data[at];
+    if (byte == ' ' || (byte >= '\t' && byte <= '\r')) return 1;
+    return byte == 0xC2 && at + 1 < end &&
+        (unsigned char)data[at + 1] == 0xA0 ? 2 : 0;
 }
 
-SEEN_WEAK SeenString trim(SeenString text) {
+SeenString seen_text_trim(SeenString text) {
+    const char* data = seen_str_ptr(&text);
     int64_t start = 0;
-    int64_t end = text.len;
+    int64_t end = seen_str_len(text);
+    int64_t space;
 
-    while (start < end && is_whitespace(text.data[start])) {
-        start++;
+    while (start < end &&
+        (space = seen_whitespace_bytes(data, start, end)) > 0) start += space;
+    while (end > start) {
+        if (seen_whitespace_bytes(data, end - 1, end) == 1) end--;
+        else if (end - 2 >= start &&
+            seen_whitespace_bytes(data, end - 2, end) == 2) end -= 2;
+        else break;
     }
 
-    while (end > start && is_whitespace(text.data[end - 1])) {
-        end--;
-    }
-
-    if (start == 0 && end == text.len) {
+    if (start == 0 && end == seen_str_len(text)) {
         return seen_string_return_input(text);
     }
 
     int64_t len = end - start;
-    return seen_runtime_copy_string_slice(text.data + start, len, "trim");
+    return seen_runtime_copy_string_slice(seen_str_ptr(&text) + start, len, "trim");
 }
+
+/* String methods call the seen_text_ functions. The same functions without
+ * the prefix serve str.string's free functions and older compilers. */
+SEEN_WEAK SeenString trim(SeenString text) { return seen_text_trim(text); }
 
 // ============================================================================
 // Array Functions (implementations for LLVM backend linking)
@@ -4709,10 +4785,10 @@ SeenString seen_arr_get_str(SeenArray a, int64_t idx) {
     }
     SeenString result = ((SeenString*)a.data)[idx];
     // Validate the result string
-    if (result.len < 0 || result.len > 100000000) {
-        fprintf(stderr, "seen_arr_get_str: result has invalid len=%ld at count=%ld idx=%ld\n", (long)result.len, g_arr_get_str_count, (long)idx);
+    if (seen_str_len(result) < 0 || seen_str_len(result) > 100000000) {
+        fprintf(stderr, "seen_arr_get_str: result has invalid len=%ld at count=%ld idx=%ld\n", (long)seen_str_len(result), g_arr_get_str_count, (long)idx);
         fprintf(stderr, "  arr.len=%ld arr.cap=%ld arr.element_size=%ld arr.data=%p\n", (long)a.len, (long)a.cap, (long)a.element_size, a.data);
-        fprintf(stderr, "  result.data=%p\n", (void*)result.data);
+        fprintf(stderr, "  result.data=%p\n", (void*)seen_str_ptr(&result));
         // Dump raw bytes to see what's actually stored
         fprintf(stderr, "  Raw bytes at idx 0: ");
         for (int i = 0; i < 24 && i < a.element_size; i++) {
@@ -4721,8 +4797,8 @@ SeenString seen_arr_get_str(SeenArray a, int64_t idx) {
         fprintf(stderr, "\n");
         abort();
     }
-    if (result.len > 0 && result.data == NULL) {
-        fprintf(stderr, "seen_arr_get_str: result has NULL data with len=%ld at count=%ld idx=%ld\n", (long)result.len, g_arr_get_str_count, (long)idx);
+    if (seen_str_len(result) > 0 && seen_str_ptr(&result) == NULL) {
+        fprintf(stderr, "seen_arr_get_str: result has NULL data with len=%ld at count=%ld idx=%ld\n", (long)seen_str_len(result), g_arr_get_str_count, (long)idx);
         abort();
     }
     return result;
@@ -4828,12 +4904,12 @@ SeenArray* seen_arr_new_with_size_ptr(int64_t element_size) {
 
 void seen_arr_push_str(SeenArray* arr, SeenString s) {
     // Validate input string
-    if (s.len < 0 || s.len > 100000000) {
-        fprintf(stderr, "seen_arr_push_str: invalid input string len=%ld\n", (long)s.len);
+    if (seen_str_len(s) < 0 || seen_str_len(s) > 100000000) {
+        fprintf(stderr, "seen_arr_push_str: invalid input string len=%ld\n", (long)seen_str_len(s));
         abort();
     }
-    if (s.len > 0 && s.data == NULL) {
-        fprintf(stderr, "seen_arr_push_str: NULL data with len=%ld\n", (long)s.len);
+    if (seen_str_len(s) > 0 && seen_str_ptr(&s) == NULL) {
+        fprintf(stderr, "seen_arr_push_str: NULL data with len=%ld\n", (long)seen_str_len(s));
         abort();
     }
     // Auto-correct element_size: codegen may set 8 (ptr size) for String arrays
@@ -5334,8 +5410,7 @@ void seen_arr_drop_range(SeenArray* arr, int64_t from,
         SeenString* data = (SeenString*)arr->data;
         for (int64_t i = from; i < arr->len; i++) {
             SeenString s = data[i];
-            data[i].len = 0;
-            data[i].data = NULL;
+            data[i] = seen_str_make(NULL, 0);
             seen_str_release(s);
         }
     }
@@ -6369,18 +6444,18 @@ SeenString seen_cstr_to_str(const char* s) {
     SeenString result = { strlen(s), (char*)s };
     // A view of C memory has no header: in rc mode it becomes a copy.
     if (seen_string_rc_active()) {
-        return seen_runtime_copy_string_slice(s, result.len, "seen_cstr_to_str");
+        return seen_runtime_copy_string_slice(s, seen_str_len(result), "seen_cstr_to_str");
     }
     return result;
 }
 
 // Convert SeenString to null-terminated C string (malloc'd copy)
 char* seen_str_to_cstr(SeenString s) {
-    char* buf = (char*)malloc(s.len + 1);
+    char* buf = (char*)malloc(seen_str_len(s) + 1);
     if (buf) {
-        seen_allocation_observe(1, 0, buf, s.len + 1, 2);
-        memcpy(buf, s.data, s.len);
-        buf[s.len] = '\0';
+        seen_allocation_observe(1, 0, buf, seen_str_len(s) + 1, 2);
+        memcpy(buf, seen_str_ptr(&s), seen_str_len(s));
+        buf[seen_str_len(s)] = '\0';
     }
     return buf;
 }
@@ -6390,14 +6465,14 @@ void seen_cstr_free(void* value) {
 }
 
 int64_t seen_str_length(SeenString s) {
-    return s.len;
+    return seen_str_len(s);
 }
 
 int64_t seen_length(SeenString s) {
 #ifdef SEEN_RUNTIME_DEBUG_COUNTERS
     g_length_count++;
 #endif
-    return s.len;
+    return seen_str_len(s);
 }
 
 SeenString seen_substring(SeenString s, int64_t start, int64_t end) {
@@ -6408,47 +6483,47 @@ SeenString seen_substring(SeenString s, int64_t start, int64_t end) {
     }
 #endif
     // Validate input string
-    if (s.len < 0 || s.len > 100000000) {
-        fprintf(stderr, "[RUNTIME ERROR] seen_substring: invalid string len=%ld\n", (long)s.len);
-        fprintf(stderr, "  s.data=%p start=%ld end=%ld\n", (void*)s.data, (long)start, (long)end);
+    if (seen_str_len(s) < 0 || seen_str_len(s) > 100000000) {
+        fprintf(stderr, "[RUNTIME ERROR] seen_substring: invalid string len=%ld\n", (long)seen_str_len(s));
+        fprintf(stderr, "  s.data=%p start=%ld end=%ld\n", (void*)seen_str_ptr(&s), (long)start, (long)end);
         abort();
     }
-    if (s.len > 0 && s.data == NULL) {
-        fprintf(stderr, "[RUNTIME ERROR] seen_substring: NULL data with len=%ld\n", (long)s.len);
+    if (seen_str_len(s) > 0 && seen_str_ptr(&s) == NULL) {
+        fprintf(stderr, "[RUNTIME ERROR] seen_substring: NULL data with len=%ld\n", (long)seen_str_len(s));
         abort();
     }
-    seen_bounds_range_check("String.substring", start, end, s.len);
+    seen_bounds_range_check("String.substring", start, end, seen_str_len(s));
     if (start < 0) start = 0;
-    if (end > s.len) end = s.len;
+    if (end > seen_str_len(s)) end = seen_str_len(s);
     if (start >= end) {
         SeenString empty = { 0, "" };
         return empty;
     }
     int64_t newlen = end - start;
-    char* newdata = seen_runtime_alloc_pool_chars(newlen, "seen_substring");
-    memcpy(newdata, s.data + start, newlen);
+    SeenStringShort small = { { 0 } };
+    char* newdata = seen_string_open_pool(&small, newlen, "seen_substring");
+    memcpy(newdata, seen_str_ptr(&s) + start, newlen);
     newdata[newlen] = 0;
-    SeenString result = { newlen, newdata };
-    return result;
+    return seen_string_close(&small, newdata, newlen);
 }
 
 SeenString seen_str_concat_ss(SeenString a, SeenString b) {
     // Handle zero-initialized strings (NULL data with len=0 is a valid empty string)
-    if (a.data == NULL && a.len == 0 && b.data == NULL && b.len == 0) {
+    if (seen_str_ptr(&a) == NULL && seen_str_len(a) == 0 && seen_str_ptr(&b) == NULL && seen_str_len(b) == 0) {
         SeenString result = { 0, (char*)"" };
         return result;
     }
-    if (a.data == NULL && a.len == 0) {
+    if (seen_str_ptr(&a) == NULL && seen_str_len(a) == 0) {
         return seen_string_return_input(b);
     }
-    if (b.data == NULL && b.len == 0) {
+    if (seen_str_ptr(&b) == NULL && seen_str_len(b) == 0) {
         return seen_string_return_input(a);
     }
     // Non-zero length with NULL data is a real error
-    if (a.data == NULL || b.data == NULL) {
+    if (seen_str_ptr(&a) == NULL || seen_str_ptr(&b) == NULL) {
         fprintf(stderr, "[RUNTIME ERROR] seen_str_concat_ss: NULL data pointer with non-zero length!\n");
-        fprintf(stderr, "  a.len=%" PRId64 ", a.data=%p\n", a.len, a.data);
-        fprintf(stderr, "  b.len=%" PRId64 ", b.data=%p\n", b.len, b.data);
+        fprintf(stderr, "  a.len=%" PRId64 ", a.data=%p\n", seen_str_len(a), seen_str_ptr(&a));
+        fprintf(stderr, "  b.len=%" PRId64 ", b.data=%p\n", seen_str_len(b), seen_str_ptr(&b));
         fflush(stderr);
 #if !defined(_WIN32) && !defined(__ANDROID__)
         seen_runtime_release_backtrace_reserve();
@@ -6458,16 +6533,18 @@ SeenString seen_str_concat_ss(SeenString a, SeenString b) {
 #endif
         abort();
     }
-    if (a.len < 0 || b.len < 0 || a.len > INT64_MAX - b.len - 1) {
+    const int64_t left = seen_str_len(a);
+    const int64_t right = seen_str_len(b);
+    if (left < 0 || right < 0 || left > INT64_MAX - right - 1) {
         seen_oom_abort("seen_str_concat_ss length overflow", INT64_MAX);
     }
-    char* newdata = seen_runtime_alloc_pool_chars(a.len + b.len,
+    SeenStringShort small = { { 0 } };
+    char* newdata = seen_string_open_pool(&small, left + right,
         "seen_str_concat_ss");
-    memcpy(newdata, a.data, a.len);
-    memcpy(newdata + a.len, b.data, b.len);
-    newdata[a.len + b.len] = 0;
-    SeenString result = { a.len + b.len, newdata };
-    return result;
+    memcpy(newdata, seen_str_ptr(&a), (size_t)left);
+    memcpy(newdata + left, seen_str_ptr(&b), (size_t)right);
+    newdata[left + right] = 0;
+    return seen_string_close(&small, newdata, left + right);
 }
 
 /* Two digits per division through a 200-byte pair table (defined with the
@@ -6478,10 +6555,10 @@ SeenString seen_int_to_string(int64_t n) {
     char local[32];
     int length = seen_sb_format_i64(local, n);
     local[length] = '\0';
-    char* buf = seen_runtime_alloc_pool_chars(length, "seen_int_to_string");
+    SeenStringShort small = { { 0 } };
+    char* buf = seen_string_open_pool(&small, length, "seen_int_to_string");
     memcpy(buf, local, (size_t)length + 1);
-    SeenString result = { length, buf };
-    return result;
+    return seen_string_close(&small, buf, length);
 }
 
 SeenString seen_float_to_string(double f) {
@@ -6490,10 +6567,10 @@ SeenString seen_float_to_string(double f) {
     if (length < 0 || length >= (int)sizeof(local)) {
         seen_oom_abort("seen_float_to_string formatting", length);
     }
-    char* buf = seen_runtime_alloc_pool_chars(length, "seen_float_to_string");
+    SeenStringShort small = { { 0 } };
+    char* buf = seen_string_open_pool(&small, length, "seen_float_to_string");
     memcpy(buf, local, (size_t)length + 1);
-    SeenString result = { length, buf };
-    return result;
+    return seen_string_close(&small, buf, length);
 }
 
 SeenString seen_bool_to_string(bool b) {
@@ -6539,12 +6616,12 @@ static SeenString seen_char_to_str_with_allocator(int64_t c, bool pool_owned) {
         len = 4;
     }
     buf[len] = '\0';
+    SeenStringShort small = { { 0 } };
     char* owned = pool_owned
-        ? seen_runtime_alloc_pool_chars(len, "seen_char_to_owned_string")
-        : seen_string_alloc_chars(len, "seen_char_to_str");
+        ? seen_string_open_pool(&small, len, "seen_char_to_owned_string")
+        : seen_string_open(&small, len, "seen_char_to_str");
     memcpy(owned, local, (size_t)len + 1);
-    SeenString result = { len, owned };
-    return result;
+    return seen_string_close(&small, owned, len);
 }
 
 SeenString seen_uint_to_string(uint64_t n) {
@@ -6553,10 +6630,10 @@ SeenString seen_uint_to_string(uint64_t n) {
     if (length < 0 || length >= (int)sizeof(local)) {
         seen_oom_abort("seen_uint_to_string formatting", length);
     }
-    char* buf = seen_runtime_alloc_pool_chars(length, "seen_uint_to_string");
+    SeenStringShort small = { { 0 } };
+    char* buf = seen_string_open_pool(&small, length, "seen_uint_to_string");
     memcpy(buf, local, (size_t)length + 1);
-    SeenString result = { length, buf };
-    return result;
+    return seen_string_close(&small, buf, length);
 }
 
 SeenString seen_char_to_str(int64_t c) {
@@ -6573,12 +6650,12 @@ int64_t seen_char_at(SeenString s, int64_t index) {
         return 0;
     }
 
-    const unsigned char* data = (const unsigned char*)s.data;
+    const unsigned char* data = (const unsigned char*)seen_str_ptr(&s);
     int64_t codepoint_idx = 0;
     int64_t byte_idx = 0;
 
     // ASCII bytes are one code point each: skip whole words of them at once.
-    while (codepoint_idx + 8 <= index && byte_idx + 8 <= s.len) {
+    while (codepoint_idx + 8 <= index && byte_idx + 8 <= seen_str_len(s)) {
         uint64_t word;
         memcpy(&word, data + byte_idx, sizeof(word));
         if (word & 0x8080808080808080ull) break;
@@ -6587,7 +6664,7 @@ int64_t seen_char_at(SeenString s, int64_t index) {
     }
 
     // Iterate through UTF-8 codepoints until we reach the desired index
-    while (byte_idx < s.len && codepoint_idx < index) {
+    while (byte_idx < seen_str_len(s) && codepoint_idx < index) {
         unsigned char c = data[byte_idx];
 
         // Determine byte length of this UTF-8 character
@@ -6606,7 +6683,7 @@ int64_t seen_char_at(SeenString s, int64_t index) {
         codepoint_idx++;
     }
 
-    if (byte_idx >= s.len) {
+    if (byte_idx >= seen_str_len(s)) {
         return 0;  // Out of bounds
     }
 
@@ -6616,17 +6693,17 @@ int64_t seen_char_at(SeenString s, int64_t index) {
     if ((c & 0x80) == 0) {
         // 1-byte ASCII
         return (int64_t)c;
-    } else if ((c & 0xE0) == 0xC0 && byte_idx + 1 < s.len) {
+    } else if ((c & 0xE0) == 0xC0 && byte_idx + 1 < seen_str_len(s)) {
         // 2-byte
         int64_t cp = ((c & 0x1F) << 6) | (data[byte_idx + 1] & 0x3F);
         return cp;
-    } else if ((c & 0xF0) == 0xE0 && byte_idx + 2 < s.len) {
+    } else if ((c & 0xF0) == 0xE0 && byte_idx + 2 < seen_str_len(s)) {
         // 3-byte
         int64_t cp = ((c & 0x0F) << 12) |
                      ((data[byte_idx + 1] & 0x3F) << 6) |
                      (data[byte_idx + 2] & 0x3F);
         return cp;
-    } else if ((c & 0xF8) == 0xF0 && byte_idx + 3 < s.len) {
+    } else if ((c & 0xF8) == 0xF0 && byte_idx + 3 < seen_str_len(s)) {
         // 4-byte
         int64_t cp = ((c & 0x07) << 18) |
                      ((data[byte_idx + 1] & 0x3F) << 12) |
@@ -6641,20 +6718,20 @@ int64_t seen_char_at(SeenString s, int64_t index) {
 
 // Get the raw byte at a specific byte index (used by lexer for byte-level scanning)
 int64_t seen_byte_at(SeenString s, int64_t byte_idx) {
-    if (byte_idx < 0 || byte_idx >= s.len) {
+    if (byte_idx < 0 || byte_idx >= seen_str_len(s)) {
         return 0;
     }
-    return (int64_t)(unsigned char)s.data[byte_idx];
+    return (int64_t)(unsigned char)seen_str_ptr(&s)[byte_idx];
 }
 
 // Checked String.charAt(): index counts code points. Fails when the index is
 // negative or not below the string's code point count.
 int64_t seen_char_at_checked(SeenString s, int64_t index, const char* file, int64_t line) {
-    const unsigned char* data = (const unsigned char*)s.data;
+    const unsigned char* data = (const unsigned char*)seen_str_ptr(&s);
     int64_t codepoint_idx = 0;
     int64_t byte_idx = 0;
     if (index >= 0) {
-        while (byte_idx < s.len && codepoint_idx < index) {
+        while (byte_idx < seen_str_len(s) && codepoint_idx < index) {
             unsigned char c = data[byte_idx];
             if ((c & 0x80) == 0) byte_idx += 1;
             else if ((c & 0xE0) == 0xC0) byte_idx += 2;
@@ -6664,7 +6741,7 @@ int64_t seen_char_at_checked(SeenString s, int64_t index, const char* file, int6
             codepoint_idx++;
         }
     }
-    if (index < 0 || byte_idx >= s.len) {
+    if (index < 0 || byte_idx >= seen_str_len(s)) {
         seen_bounds_fail(index, seen_utf8_codepoint_count(s), file, line);
     }
     return seen_char_at(s, index);
@@ -6736,35 +6813,35 @@ int64_t Char_toLowerCase(int64_t c) {
 // ============================================================================
 
 SeenString String_toUpperCase(SeenString s) {
-    if (s.len == 0) return s;
-    char* buf = seen_string_alloc_chars(s.len, "String_toUpperCase");
-    for (int64_t i = 0; i < s.len; i++) {
-        unsigned char c = (unsigned char)s.data[i];
+    if (seen_str_len(s) == 0) return s;
+    SeenStringShort small = { { 0 } };
+    char* buf = seen_string_open(&small, seen_str_len(s), "String_toUpperCase");
+    for (int64_t i = 0; i < seen_str_len(s); i++) {
+        unsigned char c = (unsigned char)seen_str_ptr(&s)[i];
         buf[i] = (c >= 'a' && c <= 'z') ? (char)(c - 32) : (char)c;
     }
-    buf[s.len] = '\0';
-    SeenString result = { s.len, buf };
-    return result;
+    buf[seen_str_len(s)] = '\0';
+    return seen_string_close(&small, buf, seen_str_len(s));
 }
 
 SeenString String_toLowerCase(SeenString s) {
-    if (s.len == 0) return s;
-    char* buf = seen_string_alloc_chars(s.len, "String_toLowerCase");
-    for (int64_t i = 0; i < s.len; i++) {
-        unsigned char c = (unsigned char)s.data[i];
+    if (seen_str_len(s) == 0) return s;
+    SeenStringShort small = { { 0 } };
+    char* buf = seen_string_open(&small, seen_str_len(s), "String_toLowerCase");
+    for (int64_t i = 0; i < seen_str_len(s); i++) {
+        unsigned char c = (unsigned char)seen_str_ptr(&s)[i];
         buf[i] = (c >= 'A' && c <= 'Z') ? (char)(c + 32) : (char)c;
     }
-    buf[s.len] = '\0';
-    SeenString result = { s.len, buf };
-    return result;
+    buf[seen_str_len(s)] = '\0';
+    return seen_string_close(&small, buf, seen_str_len(s));
 }
 
 int64_t String_toInt(SeenString s) {
-    if (s.len == 0 || !s.data) return 0;
+    if (seen_str_len(s) == 0 || !seen_str_ptr(&s)) return 0;
     // Null-terminate for strtoll
     char buf[32];
-    int64_t copylen = s.len < 31 ? s.len : 31;
-    memcpy(buf, s.data, copylen);
+    int64_t copylen = seen_str_len(s) < 31 ? seen_str_len(s) : 31;
+    memcpy(buf, seen_str_ptr(&s), copylen);
     buf[copylen] = '\0';
     char* end;
     long long val = strtoll(buf, &end, 10);
@@ -6773,10 +6850,10 @@ int64_t String_toInt(SeenString s) {
 }
 
 double String_toFloat(SeenString s) {
-    if (s.len == 0 || !s.data) return 0.0;
+    if (seen_str_len(s) == 0 || !seen_str_ptr(&s)) return 0.0;
     char buf[64];
-    int64_t copylen = s.len < 63 ? s.len : 63;
-    memcpy(buf, s.data, copylen);
+    int64_t copylen = seen_str_len(s) < 63 ? seen_str_len(s) : 63;
+    memcpy(buf, seen_str_ptr(&s), copylen);
     buf[copylen] = '\0';
     char* end;
     double val = strtod(buf, &end);
@@ -6785,94 +6862,94 @@ double String_toFloat(SeenString s) {
 }
 
 SeenString String_reverse(SeenString s) {
-    if (s.len <= 1) return seen_string_return_input(s);
+    if (seen_str_len(s) <= 1) return seen_string_return_input(s);
     // Reverse code points, not bytes: each UTF-8 sequence keeps its order.
-    char* buf = seen_string_alloc_chars(s.len, "String_reverse");
+    SeenStringShort small = { { 0 } };
+    char* buf = seen_string_open(&small, seen_str_len(s), "String_reverse");
     int64_t byte_idx = 0;
-    while (byte_idx < s.len) {
-        int64_t ch_len = seen_utf8_char_len((unsigned char)s.data[byte_idx]);
-        if (ch_len > s.len - byte_idx) ch_len = s.len - byte_idx;
-        memcpy(buf + (s.len - byte_idx - ch_len), s.data + byte_idx, (size_t)ch_len);
+    while (byte_idx < seen_str_len(s)) {
+        int64_t ch_len = seen_utf8_char_len((unsigned char)seen_str_ptr(&s)[byte_idx]);
+        if (ch_len > seen_str_len(s) - byte_idx) ch_len = seen_str_len(s) - byte_idx;
+        memcpy(buf + (seen_str_len(s) - byte_idx - ch_len), seen_str_ptr(&s) + byte_idx, (size_t)ch_len);
         byte_idx += ch_len;
     }
-    buf[s.len] = '\0';
-    SeenString result = { s.len, buf };
-    return result;
+    buf[seen_str_len(s)] = '\0';
+    return seen_string_close(&small, buf, seen_str_len(s));
 }
 
 int64_t String_isEmpty(SeenString s) {
-    return (s.len == 0) ? 1 : 0;
+    return (seen_str_len(s) == 0) ? 1 : 0;
 }
 
 int64_t String_count(SeenString s, SeenString needle) {
-    if (needle.len == 0 || needle.len > s.len) return 0;
+    if (seen_str_len(needle) == 0 || seen_str_len(needle) > seen_str_len(s)) return 0;
     int64_t count = 0;
-    for (int64_t i = 0; i <= s.len - needle.len; i++) {
-        if (memcmp(s.data + i, needle.data, needle.len) == 0) {
+    for (int64_t i = 0; i <= seen_str_len(s) - seen_str_len(needle); i++) {
+        if (memcmp(seen_str_ptr(&s) + i, seen_str_ptr(&needle), seen_str_len(needle)) == 0) {
             count++;
-            i += needle.len - 1; // non-overlapping
+            i += seen_str_len(needle) - 1; // non-overlapping
         }
     }
     return count;
 }
 
 SeenString String_replace(SeenString s, SeenString old, SeenString replacement) {
-    if (old.len == 0 || s.len == 0) {
-        char* copy = seen_string_alloc_chars(s.len, "String_replace copy");
-        if (s.len > 0) memcpy(copy, s.data, s.len);
-        copy[s.len] = '\0';
-        SeenString result = { s.len, copy };
-        return result;
+    if (seen_str_len(old) == 0 || seen_str_len(s) == 0) {
+        SeenStringShort small = { { 0 } };
+        char* copy = seen_string_open(&small, seen_str_len(s), "String_replace copy");
+        if (seen_str_len(s) > 0) memcpy(copy, seen_str_ptr(&s), seen_str_len(s));
+        copy[seen_str_len(s)] = '\0';
+        return seen_string_close(&small, copy, seen_str_len(s));
     }
     // Count occurrences first to allocate exact size
     int64_t count = 0;
-    for (int64_t i = 0; i <= s.len - old.len; i++) {
-        if (memcmp(s.data + i, old.data, old.len) == 0) {
+    for (int64_t i = 0; i <= seen_str_len(s) - seen_str_len(old); i++) {
+        if (memcmp(seen_str_ptr(&s) + i, seen_str_ptr(&old), seen_str_len(old)) == 0) {
             count++;
-            i += old.len - 1;
+            i += seen_str_len(old) - 1;
         }
     }
-    int64_t delta = replacement.len - old.len;
-    if (count != 0 && (delta > 0 && count > (INT64_MAX - s.len) / delta)) {
-        seen_oom_abort("String_replace size overflow", s.len);
+    int64_t delta = seen_str_len(replacement) - seen_str_len(old);
+    if (count != 0 && (delta > 0 && count > (INT64_MAX - seen_str_len(s)) / delta)) {
+        seen_oom_abort("String_replace size overflow", seen_str_len(s));
     }
-    int64_t newLen = s.len + count * delta;
+    int64_t newLen = seen_str_len(s) + count * delta;
     if (newLen < 0) seen_oom_abort("String_replace size overflow", newLen);
-    char* buf = seen_string_alloc_chars(newLen, "String_replace");
+    SeenStringShort small = { { 0 } };
+    char* buf = seen_string_open(&small, newLen, "String_replace");
     int64_t pos = 0;
-    for (int64_t i = 0; i < s.len; ) {
-        if (i <= s.len - old.len && memcmp(s.data + i, old.data, old.len) == 0) {
-            if (replacement.len > 0) memcpy(buf + pos, replacement.data, replacement.len);
-            pos += replacement.len;
-            i += old.len;
+    for (int64_t i = 0; i < seen_str_len(s); ) {
+        if (i <= seen_str_len(s) - seen_str_len(old) && memcmp(seen_str_ptr(&s) + i, seen_str_ptr(&old), seen_str_len(old)) == 0) {
+            if (seen_str_len(replacement) > 0) memcpy(buf + pos, seen_str_ptr(&replacement), seen_str_len(replacement));
+            pos += seen_str_len(replacement);
+            i += seen_str_len(old);
         } else {
-            buf[pos++] = s.data[i++];
+            buf[pos++] = seen_str_ptr(&s)[i++];
         }
     }
     buf[newLen] = '\0';
-    SeenString result = { newLen, buf };
-    return result;
+    return seen_string_close(&small, buf, newLen);
 }
 
 /* text.repeat(times): `times` copies of text; times <= 0 gives "". */
 SeenString seen_str_repeat(SeenString text, int64_t times) {
-    if (times <= 0 || text.len <= 0) {
-        char* empty = seen_string_alloc_chars(0, "String.repeat");
+    if (times <= 0 || seen_str_len(text) <= 0) {
+        SeenStringShort small = { { 0 } };
+        char* empty = seen_string_open(&small, 0, "String.repeat");
         empty[0] = '\0';
-        SeenString result = { 0, empty };
-        return result;
+        return seen_string_close(&small, empty, 0);
     }
-    if (times > INT64_MAX / text.len) {
+    if (times > INT64_MAX / seen_str_len(text)) {
         seen_oom_abort("String.repeat size overflow", times);
     }
-    int64_t newLen = text.len * times;
-    char* buf = seen_string_alloc_chars(newLen, "String.repeat");
+    int64_t newLen = seen_str_len(text) * times;
+    SeenStringShort small = { { 0 } };
+    char* buf = seen_string_open(&small, newLen, "String.repeat");
     for (int64_t i = 0; i < times; i++) {
-        memcpy(buf + i * text.len, text.data, (size_t)text.len);
+        memcpy(buf + i * seen_str_len(text), seen_str_ptr(&text), (size_t)seen_str_len(text));
     }
     buf[newLen] = '\0';
-    SeenString result = { newLen, buf };
-    return result;
+    return seen_string_close(&small, buf, newLen);
 }
 
 int64_t Int_unwrap(int64_t val) {
@@ -6998,30 +7075,30 @@ SeenString String_unwrap(int64_t nullable_str) {
 
 static int64_t seen_string_index_of_bytes(SeenString text, SeenString needle, int64_t start) {
     if (start < 0) start = 0;
-    if (needle.len == 0) {
-        if (start > text.len) return text.len;
+    if (seen_str_len(needle) == 0) {
+        if (start > seen_str_len(text)) return seen_str_len(text);
         return start;
     }
-    if (!text.data || !needle.data || text.len < 0 || needle.len < 0) return -1;
-    if (needle.len > text.len || start > text.len - needle.len) return -1;
+    if (!seen_str_ptr(&text) || !seen_str_ptr(&needle) || seen_str_len(text) < 0 || seen_str_len(needle) < 0) return -1;
+    if (seen_str_len(needle) > seen_str_len(text) || start > seen_str_len(text) - seen_str_len(needle)) return -1;
 
-    if (needle.len == 1) {
-        const void* found = memchr(text.data + start, needle.data[0],
-            (size_t)(text.len - start));
+    if (seen_str_len(needle) == 1) {
+        const void* found = memchr(seen_str_ptr(&text) + start, seen_str_ptr(&needle)[0],
+            (size_t)(seen_str_len(text) - start));
         if (!found) return -1;
-        return (int64_t)((const char*)found - text.data);
+        return (int64_t)((const char*)found - seen_str_ptr(&text));
     }
 
-    const char first = needle.data[0];
+    const char first = seen_str_ptr(&needle)[0];
     int64_t scan = start;
-    int64_t last = text.len - needle.len;
+    int64_t last = seen_str_len(text) - seen_str_len(needle);
     while (scan <= last) {
-        const void* found = memchr(text.data + scan, first,
+        const void* found = memchr(seen_str_ptr(&text) + scan, first,
             (size_t)(last - scan + 1));
         if (!found) return -1;
-        scan = (int64_t)((const char*)found - text.data);
-        if (memcmp(text.data + scan + 1, needle.data + 1,
-                   (size_t)(needle.len - 1)) == 0) {
+        scan = (int64_t)((const char*)found - seen_str_ptr(&text));
+        if (memcmp(seen_str_ptr(&text) + scan + 1, seen_str_ptr(&needle) + 1,
+                   (size_t)(seen_str_len(needle) - 1)) == 0) {
             return scan;
         }
         scan++;
@@ -7030,15 +7107,15 @@ static int64_t seen_string_index_of_bytes(SeenString text, SeenString needle, in
 }
 
 bool seen_string_starts_with_fast(SeenString text, SeenString prefix) {
-    if (prefix.len > text.len) return false;
-    if (prefix.len < 0 || text.len < 0 || !text.data || !prefix.data) return false;
-    return memcmp(text.data, prefix.data, prefix.len) == 0;
+    if (seen_str_len(prefix) > seen_str_len(text)) return false;
+    if (seen_str_len(prefix) < 0 || seen_str_len(text) < 0 || !seen_str_ptr(&text) || !seen_str_ptr(&prefix)) return false;
+    return memcmp(seen_str_ptr(&text), seen_str_ptr(&prefix), seen_str_len(prefix)) == 0;
 }
 
 bool seen_string_ends_with_fast(SeenString text, SeenString suffix) {
-    if (suffix.len > text.len) return false;
-    if (suffix.len < 0 || text.len < 0 || !text.data || !suffix.data) return false;
-    return memcmp(text.data + text.len - suffix.len, suffix.data, suffix.len) == 0;
+    if (seen_str_len(suffix) > seen_str_len(text)) return false;
+    if (seen_str_len(suffix) < 0 || seen_str_len(text) < 0 || !seen_str_ptr(&text) || !seen_str_ptr(&suffix)) return false;
+    return memcmp(seen_str_ptr(&text) + seen_str_len(text) - seen_str_len(suffix), seen_str_ptr(&suffix), seen_str_len(suffix)) == 0;
 }
 
 int64_t seen_string_index_of_fast(SeenString text, SeenString needle, int64_t start) {
@@ -7046,22 +7123,22 @@ int64_t seen_string_index_of_fast(SeenString text, SeenString needle, int64_t st
 }
 
 int64_t seen_string_last_index_of_fast(SeenString text, SeenString needle) {
-    if (needle.len == 0) return text.len;
-    if (!text.data || !needle.data || text.len < 0 || needle.len < 0) return -1;
-    if (needle.len > text.len) return -1;
+    if (seen_str_len(needle) == 0) return seen_str_len(text);
+    if (!seen_str_ptr(&text) || !seen_str_ptr(&needle) || seen_str_len(text) < 0 || seen_str_len(needle) < 0) return -1;
+    if (seen_str_len(needle) > seen_str_len(text)) return -1;
 
-    if (needle.len == 1) {
-        for (int64_t i = text.len - 1; i >= 0; i--) {
-            if (text.data[i] == needle.data[0]) return i;
+    if (seen_str_len(needle) == 1) {
+        for (int64_t i = seen_str_len(text) - 1; i >= 0; i--) {
+            if (seen_str_ptr(&text)[i] == seen_str_ptr(&needle)[0]) return i;
         }
         return -1;
     }
 
-    int64_t index = text.len - needle.len;
+    int64_t index = seen_str_len(text) - seen_str_len(needle);
     while (index >= 0) {
-        if (text.data[index] == needle.data[0] &&
-            memcmp(text.data + index + 1, needle.data + 1,
-                   (size_t)(needle.len - 1)) == 0) {
+        if (seen_str_ptr(&text)[index] == seen_str_ptr(&needle)[0] &&
+            memcmp(seen_str_ptr(&text) + index + 1, seen_str_ptr(&needle) + 1,
+                   (size_t)(seen_str_len(needle) - 1)) == 0) {
             return index;
         }
         index--;
@@ -7073,22 +7150,39 @@ bool seen_string_contains_fast(SeenString text, SeenString needle) {
     return seen_string_index_of_bytes(text, needle, 0) >= 0;
 }
 
-bool startsWith(SeenString text, SeenString prefix) {
+bool seen_text_startsWith(SeenString text, SeenString prefix) {
     return seen_string_starts_with_fast(text, prefix);
 }
 
-bool endsWith(SeenString text, SeenString suffix) {
+bool seen_text_endsWith(SeenString text, SeenString suffix) {
     return seen_string_ends_with_fast(text, suffix);
 }
 
-bool contains(SeenString text, SeenString needle) {
+bool seen_text_contains(SeenString text, SeenString needle) {
     return seen_string_contains_fast(text, needle);
 }
 
+bool startsWith(SeenString text, SeenString prefix) {
+    return seen_text_startsWith(text, prefix);
+}
+
+bool endsWith(SeenString text, SeenString suffix) {
+    return seen_text_endsWith(text, suffix);
+}
+
+bool contains(SeenString text, SeenString needle) {
+    return seen_text_contains(text, needle);
+}
+
 bool seen_str_eq_ss(SeenString a, SeenString b) {
-    if (a.len != b.len) return false;
-    if (a.len == 0) return true;
-    return memcmp(a.data, b.data, a.len) == 0;
+    const SeenStringWords left = seen_str_words(a);
+    const SeenStringWords right = seen_str_words(b);
+    if (left.first == right.first && left.last == right.last) return true;
+    if ((int64_t)(left.last & right.last) < 0) return false;
+    const int64_t length = seen_str_len(a);
+    if (length != seen_str_len(b)) return false;
+    if (length == 0) return true;
+    return memcmp(seen_str_ptr(&a), seen_str_ptr(&b), (size_t)length) == 0;
 }
 
 bool seen_str_ne_ss(SeenString a, SeenString b) {
@@ -7098,13 +7192,13 @@ bool seen_str_ne_ss(SeenString a, SeenString b) {
 // Byte-wise lexicographic order: negative, zero or positive. A proper prefix
 // orders before the longer string.
 int64_t seen_str_compare(SeenString a, SeenString b) {
-    int64_t shorter = a.len < b.len ? a.len : b.len;
+    int64_t shorter = seen_str_len(a) < seen_str_len(b) ? seen_str_len(a) : seen_str_len(b);
     if (shorter > 0) {
-        int order = memcmp(a.data, b.data, (size_t)shorter);
+        int order = memcmp(seen_str_ptr(&a), seen_str_ptr(&b), (size_t)shorter);
         if (order != 0) return order < 0 ? -1 : 1;
     }
-    if (a.len == b.len) return 0;
-    return a.len < b.len ? -1 : 1;
+    if (seen_str_len(a) == seen_str_len(b)) return 0;
+    return seen_str_len(a) < seen_str_len(b) ? -1 : 1;
 }
 
 bool seen_arr_contains_str(SeenArray* arr, SeenString needle) {
@@ -7193,10 +7287,10 @@ static int seen_arr_compare_f64(const void* left, const void* right) {
 static int seen_arr_compare_str(const void* left, const void* right) {
     const SeenString* a = (const SeenString*)left;
     const SeenString* b = (const SeenString*)right;
-    int64_t shorter = a->len < b->len ? a->len : b->len;
-    int order = shorter > 0 ? memcmp(a->data, b->data, (size_t)shorter) : 0;
+    int64_t shorter = seen_str_len(*a) < seen_str_len(*b) ? seen_str_len(*a) : seen_str_len(*b);
+    int order = shorter > 0 ? memcmp(seen_str_ptr(a), seen_str_ptr(b), (size_t)shorter) : 0;
     if (order != 0) return order;
-    return (a->len > b->len) - (a->len < b->len);
+    return (seen_str_len(*a) > seen_str_len(*b)) - (seen_str_len(*a) < seen_str_len(*b));
 }
 
 void seen_arr_sort_i64(SeenArray* arr) {
@@ -7227,16 +7321,16 @@ void println_cstr(const char* s) {
 }
 
 void println_str(SeenString s) {
-    printf("%.*s\n", (int)s.len, s.data);
+    printf("%.*s\n", (int)seen_str_len(s), seen_str_ptr(&s));
 }
 
 void println(SeenString s) {
-    printf("%.*s\n", (int)s.len, s.data);
+    printf("%.*s\n", (int)seen_str_len(s), seen_str_ptr(&s));
     fflush(stdout);
 }
 
 void print(SeenString s) {
-    printf("%.*s", (int)s.len, s.data);
+    printf("%.*s", (int)seen_str_len(s), seen_str_ptr(&s));
     fflush(stdout);
 }
 
@@ -7330,12 +7424,12 @@ static SeenArray* seen_sb_adopt_parts(SeenArray* buf) {
     int64_t count = parts && buf->len > 0 ? buf->len : 0;
     int64_t total = 0;
     for (int64_t i = 0; i < count; i++) {
-        if (parts[i].len <= 0) continue;
-        if (!parts[i].data || INT64_MAX - 1 - total < parts[i].len) {
+        if (seen_str_len(parts[i]) <= 0) continue;
+        if (!seen_str_ptr(&parts[i]) || INT64_MAX - 1 - total < seen_str_len(parts[i])) {
             fprintf(stderr, "StringBuilder: invalid string part\n");
             abort();
         }
-        total += parts[i].len;
+        total += seen_str_len(parts[i]);
     }
     int64_t old_bytes = 0;
     if (buf->cap > 0 && buf->element_size > 0 &&
@@ -7351,9 +7445,9 @@ static SeenArray* seen_sb_adopt_parts(SeenArray* buf) {
         seen_str_mark_view_buffer(data + SEEN_SB_PREFIX);
         char* write = data + SEEN_SB_PREFIX;
         for (int64_t i = 0; i < count; i++) {
-            if (parts[i].len <= 0) continue;
-            memcpy(write, parts[i].data, (size_t)parts[i].len);
-            write += parts[i].len;
+            if (seen_str_len(parts[i]) <= 0) continue;
+            memcpy(write, seen_str_ptr(&parts[i]), (size_t)seen_str_len(parts[i]));
+            write += seen_str_len(parts[i]);
         }
     }
     // An old String parts array owns its stored counts in RC programs.
@@ -7476,8 +7570,7 @@ static void seen_sb_free_body(int64_t handle) {
             SeenString* strings = (SeenString*)parts->data;
             while (parts->len > 0) {
                 SeenString item = strings[--parts->len];
-                strings[parts->len].len = 0;
-                strings[parts->len].data = NULL;
+                strings[parts->len] = seen_str_make(NULL, 0);
                 seen_str_release(item);
             }
         }
@@ -7509,8 +7602,8 @@ void* StringBuilder_new_with_capacity(int64_t cap) {
 // Append text to StringBuilder, returns 0 for LLVM compatibility
 int64_t StringBuilder_append(void* s, SeenString str) {
     StringBuilder* sb = (StringBuilder*)s;
-    if (__builtin_expect(!sb || str.len <= 0 || !str.data, 0)) return 0;
-    sb->totalLength = seen_sb_append_bytes(seen_sb_buffer(sb), str.data, str.len);
+    if (__builtin_expect(!sb || seen_str_len(str) <= 0 || !seen_str_ptr(&str), 0)) return 0;
+    sb->totalLength = seen_sb_append_bytes(seen_sb_buffer(sb), seen_str_ptr(&str), seen_str_len(str));
     return 0;
 }
 
@@ -7531,11 +7624,11 @@ SeenString StringBuilder_toString(void* s) {
     StringBuilder* sb = (StringBuilder*)s;
     SeenArray* buf = seen_sb_buffer(sb);
     int64_t len = buf->len > 0 ? buf->len : 0;
-    char* data = seen_runtime_alloc_pool_chars(len, "StringBuilder_toString");
+    SeenStringShort small = { { 0 } };
+    char* data = seen_string_open_pool(&small, len, "StringBuilder_toString");
     if (len > 0) memcpy(data, seen_sb_data(buf), (size_t)len);
     data[len] = 0;
-    SeenString result = { len, data };
-    return result;
+    return seen_string_close(&small, data, len);
 }
 
 /* Legacy part arrays (16-byte string elements) are still accepted by the
@@ -7546,13 +7639,13 @@ static int64_t seen_sb_parts_total(SeenArray* parts, const char* context) {
     if (parts->element_size == 1) return parts->len > 0 ? parts->len : 0;
     for (int64_t i = 0; i < parts->len; i++) {
         SeenString part = ((SeenString*)parts->data)[i];
-        if (part.len <= 0) continue;
-        if (!part.data) {
+        if (seen_str_len(part) <= 0) continue;
+        if (!seen_str_ptr(&part)) {
             fprintf(stderr, "%s: invalid part\n", context);
             abort();
         }
-        if (INT64_MAX - 1 - total < part.len) seen_oom_abort(context, INT64_MAX);
-        total += part.len;
+        if (INT64_MAX - 1 - total < seen_str_len(part)) seen_oom_abort(context, INT64_MAX);
+        total += seen_str_len(part);
     }
     return total;
 }
@@ -7565,9 +7658,9 @@ static void seen_sb_parts_copy(SeenArray* parts, char* write) {
     }
     for (int64_t i = 0; i < parts->len; i++) {
         SeenString part = ((SeenString*)parts->data)[i];
-        if (part.len <= 0) continue;
-        memcpy(write, part.data, (size_t)part.len);
-        write += part.len;
+        if (seen_str_len(part) <= 0) continue;
+        memcpy(write, seen_str_ptr(&part), (size_t)seen_str_len(part));
+        write += seen_str_len(part);
     }
 }
 
@@ -7577,11 +7670,11 @@ SeenString seen_string_builder_flatten(SeenArray* parts, int64_t totalLength) {
     if (total <= 0) return seen_cstr_to_str("");
     /* Seen code owns the result: headered in rc mode (a bare malloc made
      * the count read land before the buffer, as __FileError's did). */
-    char* data = seen_string_alloc_chars(total, "StringBuilder flatten");
+    SeenStringShort small = { { 0 } };
+    char* data = seen_string_open(&small, total, "StringBuilder flatten");
     seen_sb_parts_copy(parts, data);
     data[total] = 0;
-    SeenString result = { total, data };
-    return result;
+    return seen_string_close(&small, data, total);
 }
 
 // Build JSON-owned string storage. This always returns a distinct pool-owned
@@ -7591,27 +7684,27 @@ SeenString seen_string_builder_flatten_owned(SeenArray* parts, int64_t totalLeng
     (void)totalLength;
     int64_t total = seen_sb_parts_total(parts,
         "seen_string_builder_flatten_owned");
-    char* data = seen_runtime_alloc_pool_chars(total,
+    SeenStringShort small = { { 0 } };
+    char* data = seen_string_open_pool(&small, total,
         "owned StringBuilder flatten");
     seen_sb_parts_copy(parts, data);
     data[total] = 0;
-    SeenString result = { total, data };
-    return result;
+    return seen_string_close(&small, data, total);
 }
 
 SeenString seen_string_clone_owned(SeenString value) {
-    if (value.len < 0 || (value.len > 0 && !value.data)) {
+    if (seen_str_len(value) < 0 || (seen_str_len(value) > 0 && !seen_str_ptr(&value))) {
         fprintf(stderr, "seen_string_clone_owned: invalid source string\n");
         abort();
     }
-    char* data = seen_runtime_alloc_pool_chars(value.len,
+    SeenStringShort small = { { 0 } };
+    char* data = seen_string_open_pool(&small, seen_str_len(value),
         "owned string clone");
-    if (value.len > 0) {
-        memcpy(data, value.data, (size_t)value.len);
+    if (seen_str_len(value) > 0) {
+        memcpy(data, seen_str_ptr(&value), (size_t)seen_str_len(value));
     }
-    data[value.len] = 0;
-    SeenString result = { value.len, data };
-    return result;
+    data[seen_str_len(value)] = 0;
+    return seen_string_close(&small, data, seen_str_len(value));
 }
 
 SeenString seen_string_view_bytes(const uint8_t* data, int64_t length) {
@@ -7619,8 +7712,7 @@ SeenString seen_string_view_bytes(const uint8_t* data, int64_t length) {
     if (length < 0 || (length > 0 && data == NULL)) {
         return result;
     }
-    result.len = length;
-    result.data = (char*)(uintptr_t)data;
+    result = seen_str_make((const char*)data, length);
     // Views are copies in rc mode: the copy owns its own count, so it can
     // never outlive the buffer it was read from.
     if (seen_string_rc_active()) {
@@ -7631,7 +7723,7 @@ SeenString seen_string_view_bytes(const uint8_t* data, int64_t length) {
 }
 
 void seen_string_release_owned(SeenString value) {
-    if (value.len < 0 || value.len == INT64_MAX || !value.data) {
+    if (seen_str_len(value) < 0 || seen_str_len(value) == INT64_MAX || !seen_str_ptr(&value)) {
         fprintf(stderr, "seen_string_release_owned: invalid owned string\n");
         abort();
     }
@@ -7639,21 +7731,21 @@ void seen_string_release_owned(SeenString value) {
         seen_str_release(value);
         return;
     }
-    seen_pool_free(value.data, value.len + 1);
+    seen_pool_free(seen_str_ptr(&value), seen_str_len(value) + 1);
 }
 
 bool StringBuilder_writeToFile_impl(void* s, SeenString path) {
     StringBuilder* sb = (StringBuilder*)s;
-    if (!sb || path.len < 0 || !path.data) return false;
+    if (!sb || seen_str_len(path) < 0 || !seen_str_ptr(&path)) return false;
     SeenArray* buf = seen_sb_buffer(sb);
 
-    char* cpath = (char*)seen_try_malloc(path.len + 1);
+    char* cpath = (char*)seen_try_malloc(seen_str_len(path) + 1);
     if (!cpath) return false;
-    memcpy(cpath, path.data, (size_t)path.len);
-    cpath[path.len] = 0;
+    memcpy(cpath, seen_str_ptr(&path), (size_t)seen_str_len(path));
+    cpath[seen_str_len(path)] = 0;
 
     FILE* f = fopen(cpath, "w");
-    seen_runtime_free_budgeted(cpath, path.len + 1);
+    seen_runtime_free_budgeted(cpath, seen_str_len(path) + 1);
     if (!f) return false;
 
     if (buf->len > 0 &&
@@ -7830,9 +7922,7 @@ SeenString seen_sb_view(SeenArray* bytes) {
     if (buf->len <= 0) return result;
     char* tail = seen_sb_tail(buf, 0);
     *tail = 0;
-    result.len = buf->len;
-    result.data = seen_sb_data(buf);
-    return result;
+    return seen_str_make(seen_sb_data(buf), buf->len);
 }
 
 int64_t seen_sb_capacity(SeenArray* bytes) {
@@ -7879,11 +7969,11 @@ int64_t seen_sb_append_byte(SeenArray* bytes, int64_t value) {
 int64_t seen_sb_append_slice(SeenArray* bytes, SeenString text, int64_t start,
                              int64_t end) {
     SeenArray* buf = seen_sb_bytes(bytes);
-    if (!text.data) return buf->len;
+    if (!seen_str_ptr(&text)) return buf->len;
     if (start < 0) start = 0;
-    if (end > text.len) end = text.len;
+    if (end > seen_str_len(text)) end = seen_str_len(text);
     if (end <= start) return buf->len;
-    return seen_sb_append_bytes(buf, text.data + start, end - start);
+    return seen_sb_append_bytes(buf, seen_str_ptr(&text) + start, end - start);
 }
 
 /* Shorten the contents to `length` bytes; the capacity is kept. */
@@ -7913,11 +8003,11 @@ void seen_sb_shrink(SeenArray* bytes) {
 static int64_t seen_sb_find(SeenString text, SeenString needle, int64_t start) {
 #if !defined(_WIN32)
     if (start < 0) start = 0;
-    if (needle.len > 1 && text.data && needle.data && text.len >= needle.len &&
-        start <= text.len - needle.len) {
-        const char* found = (const char*)memmem(text.data + start,
-            (size_t)(text.len - start), needle.data, (size_t)needle.len);
-        return found ? (int64_t)(found - text.data) : -1;
+    if (seen_str_len(needle) > 1 && seen_str_ptr(&text) && seen_str_ptr(&needle) && seen_str_len(text) >= seen_str_len(needle) &&
+        start <= seen_str_len(text) - seen_str_len(needle)) {
+        const char* found = (const char*)memmem(seen_str_ptr(&text) + start,
+            (size_t)(seen_str_len(text) - start), seen_str_ptr(&needle), (size_t)seen_str_len(needle));
+        return found ? (int64_t)(found - seen_str_ptr(&text)) : -1;
     }
 #endif
     return seen_string_index_of_bytes(text, needle, start);
@@ -7925,14 +8015,14 @@ static int64_t seen_sb_find(SeenString text, SeenString needle, int64_t start) {
 
 bool seen_sb_contains(SeenArray* bytes, SeenString needle) {
     SeenArray* buf = seen_sb_bytes(bytes);
-    if (!buf->data) return needle.len == 0;
+    if (!buf->data) return seen_str_len(needle) == 0;
     SeenString text = { buf->len, seen_sb_data(buf) };
     return seen_sb_find(text, needle, 0) >= 0;
 }
 
 int64_t seen_sb_index_of(SeenArray* bytes, SeenString needle, int64_t start) {
     SeenArray* buf = seen_sb_bytes(bytes);
-    if (!buf->data) return needle.len == 0 && start <= 0 ? 0 : -1;
+    if (!buf->data) return seen_str_len(needle) == 0 && start <= 0 ? 0 : -1;
     SeenString text = { buf->len, seen_sb_data(buf) };
     return seen_sb_find(text, needle, start);
 }
@@ -7944,7 +8034,7 @@ int64_t seen_sb_index_of(SeenArray* bytes, SeenString needle, int64_t start) {
 bool seen_sb_line_contains(SeenArray* bytes, SeenString needle,
                            SeenString alternatives) {
     SeenArray* buf = seen_sb_bytes(bytes);
-    if (needle.len <= 0 || alternatives.len <= 0 || !alternatives.data) {
+    if (seen_str_len(needle) <= 0 || seen_str_len(alternatives) <= 0 || !seen_str_ptr(&alternatives)) {
         return false;
     }
     if (!buf->data) return false;
@@ -7962,14 +8052,14 @@ bool seen_sb_line_contains(SeenArray* bytes, SeenString needle,
         int64_t line_end = newline ? (int64_t)(newline - data) : len;
         SeenString line = { line_end - line_start, (char*)data + line_start };
         int64_t option_start = 0;
-        while (option_start <= alternatives.len) {
+        while (option_start <= seen_str_len(alternatives)) {
             const char* option_end = (const char*)memchr(
-                alternatives.data + option_start, '\n',
-                (size_t)(alternatives.len - option_start));
+                seen_str_ptr(&alternatives) + option_start, '\n',
+                (size_t)(seen_str_len(alternatives) - option_start));
             int64_t option_len = option_end
-                ? (int64_t)(option_end - alternatives.data) - option_start
-                : alternatives.len - option_start;
-            SeenString option = { option_len, alternatives.data + option_start };
+                ? (int64_t)(option_end - seen_str_ptr(&alternatives)) - option_start
+                : seen_str_len(alternatives) - option_start;
+            SeenString option = { option_len, seen_str_ptr(&alternatives) + option_start };
             if (option_len > 0 && seen_sb_find(line, option, 0) >= 0) return true;
             option_start += option_len + 1;
         }
@@ -8047,11 +8137,11 @@ static inline uint64_t seen_fnv1a_bytes(const void* bytes, int64_t len) {
 }
 
 static inline bool seen_string_bytes_equal(SeenString a, SeenString b) {
-    return a.len == b.len && (a.len == 0 || memcmp(a.data, b.data, a.len) == 0);
+    return seen_str_len(a) == seen_str_len(b) && (seen_str_len(a) == 0 || memcmp(seen_str_ptr(&a), seen_str_ptr(&b), seen_str_len(a)) == 0);
 }
 
 static uint64_t Map_hash_key(SeenString key) {
-    return seen_fnv1a_bytes(key.data, key.len);
+    return seen_fnv1a_bytes(seen_str_ptr(&key), seen_str_len(key));
 }
 
 static void Map_check(SeenMap* map, const char* fn) {
@@ -8185,19 +8275,18 @@ SEEN_WEAK int64_t Map_put(void* m, SeenString key, int64_t value) {
         slot = Map_index_find(map, key, &found);
     }
 
-    if (key.len < 0 || key.len == INT64_MAX) {
+    if (seen_str_len(key) < 0 || seen_str_len(key) == INT64_MAX) {
         seen_oom_abort("Map_put key", INT64_MAX);
     }
-    int64_t key_bytes = Map_checked_bytes(key.len + 1, 1, "Map_put key");
+    int64_t key_bytes = Map_checked_bytes(seen_str_len(key) + 1, 1, "Map_put key");
     char* key_copy = (char*)seen_container_try_alloc(map, key_bytes);
     if (!key_copy) seen_oom_abort("Map_put key", key_bytes);
-    if (key.len > 0) {
-        memcpy(key_copy, key.data, key.len);
+    if (seen_str_len(key) > 0) {
+        memcpy(key_copy, seen_str_ptr(&key), seen_str_len(key));
     }
-    key_copy[key.len] = 0;
+    key_copy[seen_str_len(key)] = 0;
 
-    map->keys[map->size].len = key.len;
-    map->keys[map->size].data = key_copy;
+    map->keys[map->size] = seen_str_make(key_copy, seen_str_len(key));
     map->values[map->size] = value;
     map->index_entries[slot] = map->size;
     map->index_states[slot] = 1;
@@ -8213,7 +8302,7 @@ SEEN_WEAK void Map_free(void* m) {
     if (!map || seen_container_in_region(map)) return;
     Map_check(map, "Map_free");
     for (int64_t i = 0; i < map->size; i++) {
-        seen_runtime_free_budgeted(map->keys[i].data, map->keys[i].len + 1);
+        seen_runtime_free_budgeted(seen_str_ptr(&map->keys[i]), seen_str_len(map->keys[i]) + 1);
     }
     seen_runtime_free_budgeted(map->keys, map->capacity * (int64_t)sizeof(SeenString));
     seen_runtime_free_budgeted(map->values, map->capacity * (int64_t)sizeof(int64_t));
@@ -8523,32 +8612,40 @@ SEEN_WEAK void* ImportSymbolNode_new(void) {
 // String/StringBuilder Stubs
 // ============================================================================
 
-int64_t indexOf(SeenString text, SeenString needle, int64_t start) {
+int64_t seen_text_indexOf(SeenString text, SeenString needle, int64_t start) {
     return seen_string_index_of_fast(text, needle, start);
 }
 
-int64_t lastIndexOf(SeenString text, SeenString needle, int64_t start) {
-    if (needle.len == 0) {
-        if (start < 0 || start > text.len) return text.len;
+int64_t seen_text_lastIndexOf(SeenString text, SeenString needle, int64_t start) {
+    if (seen_str_len(needle) == 0) {
+        if (start < 0 || start > seen_str_len(text)) return seen_str_len(text);
         return start;
     }
-    if (start < 0 || start >= text.len) {
+    if (start < 0 || start >= seen_str_len(text)) {
         return seen_string_last_index_of_fast(text, needle);
     }
-    if (!text.data || !needle.data || text.len < 0 || needle.len < 0) return -1;
-    if (needle.len > text.len) return -1;
-    int64_t max_start = text.len - needle.len;
+    if (!seen_str_ptr(&text) || !seen_str_ptr(&needle) || seen_str_len(text) < 0 || seen_str_len(needle) < 0) return -1;
+    if (seen_str_len(needle) > seen_str_len(text)) return -1;
+    int64_t max_start = seen_str_len(text) - seen_str_len(needle);
     if (start > max_start) start = max_start;
     while (start >= 0) {
-        if (text.data[start] == needle.data[0] &&
-            (needle.len == 1 ||
-             memcmp(text.data + start + 1, needle.data + 1,
-                    (size_t)(needle.len - 1)) == 0)) {
+        if (seen_str_ptr(&text)[start] == seen_str_ptr(&needle)[0] &&
+            (seen_str_len(needle) == 1 ||
+             memcmp(seen_str_ptr(&text) + start + 1, seen_str_ptr(&needle) + 1,
+                    (size_t)(seen_str_len(needle) - 1)) == 0)) {
             return start;
         }
         start--;
     }
     return -1;
+}
+
+int64_t indexOf(SeenString text, SeenString needle, int64_t start) {
+    return seen_text_indexOf(text, needle, start);
+}
+
+int64_t lastIndexOf(SeenString text, SeenString needle, int64_t start) {
+    return seen_text_lastIndexOf(text, needle, start);
 }
 
 // ============================================================================
@@ -8644,7 +8741,7 @@ void __FlushStdout(void) {
 
 // Print string to stdout without newline (for LSP Content-Length headers)
 void __PrintRaw(SeenString s) {
-    fwrite(s.data, 1, s.len, stdout);
+    fwrite(seen_str_ptr(&s), 1, seen_str_len(s), stdout);
 }
 
 // ============================================================================
@@ -8652,7 +8749,7 @@ void __PrintRaw(SeenString s) {
 // ============================================================================
 
 void __Print(SeenString s) {
-    fwrite(s.data, 1, s.len, stdout);
+    fwrite(seen_str_ptr(&s), 1, seen_str_len(s), stdout);
 }
 
 void __PrintInt(int64_t n) {
@@ -8708,10 +8805,10 @@ SeenString __FloatToString(double f) {
     char buf[64];
     int len = snprintf(buf, sizeof(buf), "%.6f", f);
     /* An owned String: headered in rc mode, like every other producer. */
-    char* data = seen_runtime_alloc_pool_chars(len, "__FloatToString");
+    SeenStringShort small = { { 0 } };
+    char* data = seen_string_open_pool(&small, len, "__FloatToString");
     memcpy(data, buf, len + 1);
-    SeenString result = { len, data };
-    return result;
+    return seen_string_close(&small, data, len);
 }
 
 // ============================================================================
@@ -8950,9 +9047,9 @@ int64_t __seen_component_register(SeenString name, int64_t parent_id) {
 
     info->id = id;
     // Copy name from SeenString
-    if (name.data && name.len > 0) {
-        int copy_len = (name.len < 127) ? name.len : 127;
-        memcpy(info->name, name.data, copy_len);
+    if (seen_str_ptr(&name) && seen_str_len(name) > 0) {
+        int copy_len = (seen_str_len(name) < 127) ? seen_str_len(name) : 127;
+        memcpy(info->name, seen_str_ptr(&name), copy_len);
         info->name[copy_len] = '\0';
     } else {
         strcpy(info->name, "unknown");
@@ -9313,8 +9410,8 @@ static int64_t seen_result_err_alloc(int64_t requested_bytes) {
     /* Static header: consumers release the message whatever the string
      * mode (a headerless C view made release read foreign bytes). */
     SEEN_STATIC_STRING(seen_alloc_budget_text, "Seen allocation budget exceeded");
-    error->message.len = (int64_t)sizeof(seen_alloc_budget_text.data) - 1;
-    error->message.data = (char*)seen_alloc_budget_text.data;
+    error->message = seen_str_make(seen_alloc_budget_text.data,
+        (int64_t)sizeof(seen_alloc_budget_text.data) - 1);
     SeenArray* ok = seen_arr_new_ptr_ptr();
     SeenArray* err = seen_arr_new_ptr_ptr();
     seen_arr_push_ptr(err, error);
@@ -9877,14 +9974,14 @@ static int64_t BTreeMap_find_i64(BTreeMapEntry* entries, int64_t length,
 }
 
 static int BTreeMap_compare_string(SeenString a, SeenString b) {
-    int64_t min_len = a.len < b.len ? a.len : b.len;
+    int64_t min_len = seen_str_len(a) < seen_str_len(b) ? seen_str_len(a) : seen_str_len(b);
     if (min_len > 0) {
-        int cmp = memcmp(a.data, b.data, (size_t)min_len);
+        int cmp = memcmp(seen_str_ptr(&a), seen_str_ptr(&b), (size_t)min_len);
         if (cmp < 0) return -1;
         if (cmp > 0) return 1;
     }
-    if (a.len == b.len) return 0;
-    return a.len < b.len ? -1 : 1;
+    if (seen_str_len(a) == seen_str_len(b)) return 0;
+    return seen_str_len(a) < seen_str_len(b) ? -1 : 1;
 }
 
 // Helper: create Option<V> as Some(value) or None
@@ -11356,18 +11453,18 @@ void __seen_store_log_mutation(SeenString method_name, SeenString field_name) {
     entry->timestamp = g_store_timestamp++;
 
     // Copy method name
-    if (method_name.data && method_name.len > 0) {
-        int copy_len = (method_name.len < 63) ? method_name.len : 63;
-        memcpy(entry->method_name, method_name.data, copy_len);
+    if (seen_str_ptr(&method_name) && seen_str_len(method_name) > 0) {
+        int copy_len = (seen_str_len(method_name) < 63) ? seen_str_len(method_name) : 63;
+        memcpy(entry->method_name, seen_str_ptr(&method_name), copy_len);
         entry->method_name[copy_len] = '\0';
     } else {
         entry->method_name[0] = '\0';
     }
 
     // Copy field name
-    if (field_name.data && field_name.len > 0) {
-        int copy_len = (field_name.len < 63) ? field_name.len : 63;
-        memcpy(entry->field_name, field_name.data, copy_len);
+    if (seen_str_ptr(&field_name) && seen_str_len(field_name) > 0) {
+        int copy_len = (seen_str_len(field_name) < 63) ? seen_str_len(field_name) : 63;
+        memcpy(entry->field_name, seen_str_ptr(&field_name), copy_len);
         entry->field_name[copy_len] = '\0';
     } else {
         entry->field_name[0] = '\0';
@@ -11566,33 +11663,33 @@ void seen_cpu_detect(void) {
 
 int64_t seen_cpu_has_feature(SeenString name) {
     seen_cpu_detect_impl();
-    if (name.len == 0 || !name.data) return 0;
+    if (seen_str_len(name) == 0 || !seen_str_ptr(&name)) return 0;
 
     // Match feature names
-    if (name.len == 4 && memcmp(name.data, "sse2", 4) == 0) return g_cpu_features.sse2;
-    if (name.len == 4 && memcmp(name.data, "sse3", 4) == 0) return g_cpu_features.sse3;
-    if (name.len == 5 && memcmp(name.data, "ssse3", 5) == 0) return g_cpu_features.ssse3;
-    if (name.len == 5 && memcmp(name.data, "sse41", 5) == 0) return g_cpu_features.sse41;
-    if (name.len == 6 && memcmp(name.data, "sse4.1", 6) == 0) return g_cpu_features.sse41;
-    if (name.len == 5 && memcmp(name.data, "sse42", 5) == 0) return g_cpu_features.sse42;
-    if (name.len == 6 && memcmp(name.data, "sse4.2", 6) == 0) return g_cpu_features.sse42;
-    if (name.len == 3 && memcmp(name.data, "avx", 3) == 0) return g_cpu_features.avx;
-    if (name.len == 4 && memcmp(name.data, "avx2", 4) == 0) return g_cpu_features.avx2;
-    if (name.len == 3 && memcmp(name.data, "fma", 3) == 0) return g_cpu_features.fma;
-    if (name.len == 4 && memcmp(name.data, "bmi1", 4) == 0) return g_cpu_features.bmi1;
-    if (name.len == 4 && memcmp(name.data, "bmi2", 4) == 0) return g_cpu_features.bmi2;
-    if (name.len == 7 && memcmp(name.data, "avx512f", 7) == 0) return g_cpu_features.avx512f;
-    if (name.len == 8 && memcmp(name.data, "avx512bw", 8) == 0) return g_cpu_features.avx512bw;
-    if (name.len == 8 && memcmp(name.data, "avx512dq", 8) == 0) return g_cpu_features.avx512dq;
-    if (name.len == 8 && memcmp(name.data, "avx512vl", 8) == 0) return g_cpu_features.avx512vl;
-    if (name.len == 10 && memcmp(name.data, "avx512vnni", 10) == 0) return g_cpu_features.avx512vnni;
-    if (name.len == 10 && memcmp(name.data, "avx512bf16", 10) == 0) return g_cpu_features.avx512bf16;
-    if (name.len == 4 && memcmp(name.data, "neon", 4) == 0) return g_cpu_features.neon;
-    if (name.len == 3 && memcmp(name.data, "sve", 3) == 0) return g_cpu_features.sve;
-    if (name.len == 7 && memcmp(name.data, "riscv64", 7) == 0) return g_cpu_features.riscv64;
-    if (name.len == 3 && memcmp(name.data, "rvv", 3) == 0) return g_cpu_features.rvv;
-    if (name.len == 3 && memcmp(name.data, "apx", 3) == 0) return g_cpu_features.apx;
-    if (name.len == 5 && memcmp(name.data, "avx10", 5) == 0) return g_cpu_features.avx10;
+    if (seen_str_len(name) == 4 && memcmp(seen_str_ptr(&name), "sse2", 4) == 0) return g_cpu_features.sse2;
+    if (seen_str_len(name) == 4 && memcmp(seen_str_ptr(&name), "sse3", 4) == 0) return g_cpu_features.sse3;
+    if (seen_str_len(name) == 5 && memcmp(seen_str_ptr(&name), "ssse3", 5) == 0) return g_cpu_features.ssse3;
+    if (seen_str_len(name) == 5 && memcmp(seen_str_ptr(&name), "sse41", 5) == 0) return g_cpu_features.sse41;
+    if (seen_str_len(name) == 6 && memcmp(seen_str_ptr(&name), "sse4.1", 6) == 0) return g_cpu_features.sse41;
+    if (seen_str_len(name) == 5 && memcmp(seen_str_ptr(&name), "sse42", 5) == 0) return g_cpu_features.sse42;
+    if (seen_str_len(name) == 6 && memcmp(seen_str_ptr(&name), "sse4.2", 6) == 0) return g_cpu_features.sse42;
+    if (seen_str_len(name) == 3 && memcmp(seen_str_ptr(&name), "avx", 3) == 0) return g_cpu_features.avx;
+    if (seen_str_len(name) == 4 && memcmp(seen_str_ptr(&name), "avx2", 4) == 0) return g_cpu_features.avx2;
+    if (seen_str_len(name) == 3 && memcmp(seen_str_ptr(&name), "fma", 3) == 0) return g_cpu_features.fma;
+    if (seen_str_len(name) == 4 && memcmp(seen_str_ptr(&name), "bmi1", 4) == 0) return g_cpu_features.bmi1;
+    if (seen_str_len(name) == 4 && memcmp(seen_str_ptr(&name), "bmi2", 4) == 0) return g_cpu_features.bmi2;
+    if (seen_str_len(name) == 7 && memcmp(seen_str_ptr(&name), "avx512f", 7) == 0) return g_cpu_features.avx512f;
+    if (seen_str_len(name) == 8 && memcmp(seen_str_ptr(&name), "avx512bw", 8) == 0) return g_cpu_features.avx512bw;
+    if (seen_str_len(name) == 8 && memcmp(seen_str_ptr(&name), "avx512dq", 8) == 0) return g_cpu_features.avx512dq;
+    if (seen_str_len(name) == 8 && memcmp(seen_str_ptr(&name), "avx512vl", 8) == 0) return g_cpu_features.avx512vl;
+    if (seen_str_len(name) == 10 && memcmp(seen_str_ptr(&name), "avx512vnni", 10) == 0) return g_cpu_features.avx512vnni;
+    if (seen_str_len(name) == 10 && memcmp(seen_str_ptr(&name), "avx512bf16", 10) == 0) return g_cpu_features.avx512bf16;
+    if (seen_str_len(name) == 4 && memcmp(seen_str_ptr(&name), "neon", 4) == 0) return g_cpu_features.neon;
+    if (seen_str_len(name) == 3 && memcmp(seen_str_ptr(&name), "sve", 3) == 0) return g_cpu_features.sve;
+    if (seen_str_len(name) == 7 && memcmp(seen_str_ptr(&name), "riscv64", 7) == 0) return g_cpu_features.riscv64;
+    if (seen_str_len(name) == 3 && memcmp(seen_str_ptr(&name), "rvv", 3) == 0) return g_cpu_features.rvv;
+    if (seen_str_len(name) == 3 && memcmp(seen_str_ptr(&name), "apx", 3) == 0) return g_cpu_features.apx;
+    if (seen_str_len(name) == 5 && memcmp(seen_str_ptr(&name), "avx10", 5) == 0) return g_cpu_features.avx10;
 
     return 0;
 }
@@ -11705,9 +11802,9 @@ void* seen_probe_new(SeenString tag) {
         (SeenLayoutProbe*)seen_try_calloc(1, sizeof(SeenLayoutProbe));
     if (!probe) return NULL;
     // Copy tag string
-    char* tag_copy = seen_runtime_alloc_chars(tag.len, "layout probe tag");
-    memcpy(tag_copy, tag.data, tag.len);
-    tag_copy[tag.len] = '\0';
+    char* tag_copy = seen_runtime_alloc_chars(seen_str_len(tag), "layout probe tag");
+    memcpy(tag_copy, seen_str_ptr(&tag), seen_str_len(tag));
+    tag_copy[seen_str_len(tag)] = '\0';
     probe->tag = tag_copy;
     return probe;
 }
@@ -11766,7 +11863,7 @@ void seen_probe_free(void* probePtr) {
 void seen_perf_export_json(SeenString path) {
     seen_cpu_detect_impl();
 
-    FILE* f = fopen(path.data ? path.data : "seen_perf.json", "w");
+    FILE* f = fopen(seen_str_ptr(&path) ? seen_str_ptr(&path) : "seen_perf.json", "w");
     if (!f) return;
 
     fprintf(f, "{\n");
@@ -14722,8 +14819,7 @@ void LinkedList_clear_str(void* llPtr) {
     while (cur) {
         LLNodeStr* next = cur->next;
         if (seen_string_rc_active()) seen_str_release(cur->value);
-        cur->value.len = 0;
-        cur->value.data = NULL;
+        cur->value = seen_str_make(NULL, 0);
         seen_runtime_free_budgeted(cur, sizeof(LLNodeStr));
         cur = next;
     }
@@ -16079,7 +16175,7 @@ int32_t seen_mapped_file_open_readonly(int64_t path_len, const char *path_data,
 int32_t seen_mapped_file_open_readonly_string(SeenString path,
                                               uint64_t *out_handle,
                                               uint64_t *out_length) {
-    return seen_mapped_file_open_readonly(path.len, path.data, out_handle,
+    return seen_mapped_file_open_readonly(seen_str_len(path), seen_str_ptr(&path), out_handle,
                                           out_length);
 }
 
@@ -16723,9 +16819,9 @@ int64_t seen_hash_int(int64_t v) {
 int64_t seen_hash_string(SeenString s) {
     // djb2 hash over string bytes
     uint64_t hash = 5381;
-    if (s.data == NULL) return (int64_t)hash;
-    for (int64_t i = 0; i < s.len; i++) {
-        hash = ((hash << 5) + hash) + (uint8_t)s.data[i];
+    if (seen_str_ptr(&s) == NULL) return (int64_t)hash;
+    for (int64_t i = 0; i < seen_str_len(s); i++) {
+        hash = ((hash << 5) + hash) + (uint8_t)seen_str_ptr(&s)[i];
     }
     return (int64_t)hash;
 }
@@ -16745,11 +16841,11 @@ int64_t seen_hash_combine(int64_t h1, int64_t h2) {
 }
 
 int64_t seen_str_eq_derive(SeenString a, SeenString b) {
-    if (a.len != b.len) return 0;
-    if (a.len == 0) return 1;
-    if (a.data == NULL && b.data == NULL) return 1;
-    if (a.data == NULL || b.data == NULL) return 0;
-    return memcmp(a.data, b.data, a.len) == 0 ? 1 : 0;
+    if (seen_str_len(a) != seen_str_len(b)) return 0;
+    if (seen_str_len(a) == 0) return 1;
+    if (seen_str_ptr(&a) == NULL && seen_str_ptr(&b) == NULL) return 1;
+    if (seen_str_ptr(&a) == NULL || seen_str_ptr(&b) == NULL) return 0;
+    return memcmp(seen_str_ptr(&a), seen_str_ptr(&b), seen_str_len(a)) == 0 ? 1 : 0;
 }
 
 // ============================================================================
@@ -16855,13 +16951,13 @@ int32_t seen_binary_read_i32(int64_t buf_handle, int64_t offset) {
 void seen_binary_write_str(int64_t buf_handle, SeenString s) {
     SeenByteBuffer* buf = (SeenByteBuffer*)(uintptr_t)buf_handle;
     // Length-prefix: 4 bytes for string length, then UTF-8 bytes
-    int32_t slen = (int32_t)s.len;
-    seen_bytebuf_ensure(buf, 4 + s.len);
+    int32_t slen = (int32_t)seen_str_len(s);
+    seen_bytebuf_ensure(buf, 4 + seen_str_len(s));
     memcpy(buf->data + buf->length, &slen, 4);
     buf->length += 4;
-    if (s.len > 0 && s.data) {
-        memcpy(buf->data + buf->length, s.data, s.len);
-        buf->length += s.len;
+    if (seen_str_len(s) > 0 && seen_str_ptr(&s)) {
+        memcpy(buf->data + buf->length, seen_str_ptr(&s), seen_str_len(s));
+        buf->length += seen_str_len(s);
     }
 }
 
@@ -16872,12 +16968,11 @@ SeenString seen_binary_read_str(int64_t buf_handle, int64_t offset) {
     int32_t slen = 0;
     memcpy(&slen, buf->data + offset, 4);
     if (slen < 0 || offset + 4 + slen > buf->length) return result;
-    char* data = seen_string_alloc_chars(slen, "binary read string");
+    SeenStringShort small = { { 0 } };
+    char* data = seen_string_open(&small, slen, "binary read string");
     memcpy(data, buf->data + offset + 4, slen);
     data[slen] = '\0';
-    result.data = data;
-    result.len = slen;
-    return result;
+    return seen_string_close(&small, data, slen);
 }
 
 // Big-endian variants
@@ -17008,8 +17103,8 @@ static void jb_write_key(SeenJsonBuilder* jb, SeenString key) {
         jb_append_str(jb, ", ");
     }
     jb_append_str(jb, "\"");
-    if (key.data && key.len > 0) {
-        jb_append(jb, key.data, key.len);
+    if (seen_str_ptr(&key) && seen_str_len(key) > 0) {
+        jb_append(jb, seen_str_ptr(&key), seen_str_len(key));
     }
     jb_append_str(jb, "\": ");
     jb->fieldCount++;
@@ -17112,12 +17207,12 @@ static const char* seen_json_skip_value_ptr(const char* p, const char* end) {
 
 SeenString seen_json_object_get(SeenString json, SeenString key) {
     SeenString empty = {0, ""};
-    if (!json.data || json.len <= 0 || !key.data || key.len <= 0) {
+    if (!seen_str_ptr(&json) || seen_str_len(json) <= 0 || !seen_str_ptr(&key) || seen_str_len(key) <= 0) {
         return empty;
     }
 
-    const char* start = json.data;
-    const char* end = json.data + json.len;
+    const char* start = seen_str_ptr(&json);
+    const char* end = seen_str_ptr(&json) + seen_str_len(json);
     const char* p = seen_json_skip_ws_ptr(start, end);
     if (p >= end || *p != '{') {
         return empty;
@@ -17165,11 +17260,11 @@ SeenString seen_json_object_get(SeenString json, SeenString key) {
         const char* value_start = seen_json_skip_ws_ptr(p, end);
         const char* value_end = seen_json_skip_value_ptr(value_start, end);
         if (!has_escape &&
-            (key_end - key_start) == key.len &&
-            memcmp(key_start, key.data, (size_t)key.len) == 0) {
+            (key_end - key_start) == seen_str_len(key) &&
+            memcmp(key_start, seen_str_ptr(&key), (size_t)seen_str_len(key)) == 0) {
             SeenString slice = seen_json_trim_slice(value_start, value_end);
-            if (seen_string_rc_active() && slice.len > 0 && slice.data) {
-                return seen_runtime_copy_string_slice(slice.data, slice.len,
+            if (seen_string_rc_active() && seen_str_len(slice) > 0 && seen_str_ptr(&slice)) {
+                return seen_runtime_copy_string_slice(seen_str_ptr(&slice), seen_str_len(slice),
                     "seen_json_object_get");
             }
             return slice;
@@ -17189,11 +17284,11 @@ SeenString seen_json_object_get(SeenString json, SeenString key) {
 }
 
 int64_t seen_json_decode_int(SeenString raw) {
-    if (!raw.data || raw.len <= 0) {
+    if (!seen_str_ptr(&raw) || seen_str_len(raw) <= 0) {
         return 0;
     }
-    SeenString trimmed = seen_json_trim_slice(raw.data, raw.data + raw.len);
-    if (!trimmed.data || trimmed.len <= 0) {
+    SeenString trimmed = seen_json_trim_slice(seen_str_ptr(&raw), seen_str_ptr(&raw) + seen_str_len(raw));
+    if (!seen_str_ptr(&trimmed) || seen_str_len(trimmed) <= 0) {
         return 0;
     }
     char* cstr = seen_str_to_cstr(trimmed);
@@ -17206,11 +17301,11 @@ int64_t seen_json_decode_int(SeenString raw) {
 }
 
 double seen_json_decode_float(SeenString raw) {
-    if (!raw.data || raw.len <= 0) {
+    if (!seen_str_ptr(&raw) || seen_str_len(raw) <= 0) {
         return 0.0;
     }
-    SeenString trimmed = seen_json_trim_slice(raw.data, raw.data + raw.len);
-    if (!trimmed.data || trimmed.len <= 0) {
+    SeenString trimmed = seen_json_trim_slice(seen_str_ptr(&raw), seen_str_ptr(&raw) + seen_str_len(raw));
+    if (!seen_str_ptr(&trimmed) || seen_str_len(trimmed) <= 0) {
         return 0.0;
     }
     char* cstr = seen_str_to_cstr(trimmed);
@@ -17224,23 +17319,23 @@ double seen_json_decode_float(SeenString raw) {
 
 SeenString seen_json_decode_string(SeenString raw) {
     SeenString empty = {0, ""};
-    if (!raw.data || raw.len < 2) {
+    if (!seen_str_ptr(&raw) || seen_str_len(raw) < 2) {
         return empty;
     }
-    SeenString trimmed = seen_json_trim_slice(raw.data, raw.data + raw.len);
-    if (trimmed.len < 2 || trimmed.data[0] != '"' || trimmed.data[trimmed.len - 1] != '"') {
+    SeenString trimmed = seen_json_trim_slice(seen_str_ptr(&raw), seen_str_ptr(&raw) + seen_str_len(raw));
+    if (seen_str_len(trimmed) < 2 || seen_str_ptr(&trimmed)[0] != '"' || seen_str_ptr(&trimmed)[seen_str_len(trimmed) - 1] != '"') {
         return empty;
     }
 
-    char* out = seen_string_alloc_chars(trimmed.len - 2,
+    char* out = seen_string_alloc_chars(seen_str_len(trimmed) - 2,
         "seen_json_decode_string");
 
     int64_t out_len = 0;
-    for (int64_t i = 1; i < trimmed.len - 1; i++) {
-        char ch = trimmed.data[i];
-        if (ch == '\\' && i + 1 < trimmed.len - 1) {
+    for (int64_t i = 1; i < seen_str_len(trimmed) - 1; i++) {
+        char ch = seen_str_ptr(&trimmed)[i];
+        if (ch == '\\' && i + 1 < seen_str_len(trimmed) - 1) {
             i++;
-            char esc = trimmed.data[i];
+            char esc = seen_str_ptr(&trimmed)[i];
             switch (esc) {
                 case '"': out[out_len++] = '"'; break;
                 case '\\': out[out_len++] = '\\'; break;
@@ -17251,7 +17346,7 @@ SeenString seen_json_decode_string(SeenString raw) {
                 case 'r': out[out_len++] = '\r'; break;
                 case 't': out[out_len++] = '\t'; break;
                 case 'u':
-                    if (i + 4 < trimmed.len - 1) {
+                    if (i + 4 < seen_str_len(trimmed) - 1) {
                         i += 4;
                     }
                     out[out_len++] = '?';
@@ -17266,16 +17361,16 @@ SeenString seen_json_decode_string(SeenString raw) {
     }
 
     out[out_len] = '\0';
-    return seen_string_owned_result(out, trimmed.len - 2, out_len,
+    return seen_string_owned_result(out, seen_str_len(trimmed) - 2, out_len,
         "seen_json_decode_string");
 }
 
 int64_t seen_json_decode_bool(SeenString raw) {
-    if (!raw.data || raw.len <= 0) {
+    if (!seen_str_ptr(&raw) || seen_str_len(raw) <= 0) {
         return 0;
     }
-    SeenString trimmed = seen_json_trim_slice(raw.data, raw.data + raw.len);
-    if (trimmed.len == 4 && memcmp(trimmed.data, "true", 4) == 0) {
+    SeenString trimmed = seen_json_trim_slice(seen_str_ptr(&raw), seen_str_ptr(&raw) + seen_str_len(raw));
+    if (seen_str_len(trimmed) == 4 && memcmp(seen_str_ptr(&trimmed), "true", 4) == 0) {
         return 1;
     }
     return 0;
@@ -17293,8 +17388,8 @@ void seen_json_key_str(int64_t jb_handle, SeenString key, SeenString val) {
     SeenJsonBuilder* jb = (SeenJsonBuilder*)(uintptr_t)jb_handle;
     jb_write_key(jb, key);
     jb_append_str(jb, "\"");
-    if (val.data && val.len > 0) {
-        jb_append(jb, val.data, val.len);
+    if (seen_str_ptr(&val) && seen_str_len(val) > 0) {
+        jb_append(jb, seen_str_ptr(&val), seen_str_len(val));
     }
     jb_append_str(jb, "\"");
 }
@@ -17361,9 +17456,9 @@ int64_t seen_packet_read_header(int64_t buf_handle, int64_t offset) {
 // ============================================================================
 
 void seen_null_assign_warning(SeenString name, int64_t line) {
-    if (name.data && name.len > 0) {
+    if (seen_str_ptr(&name) && seen_str_len(name) > 0) {
         fprintf(stderr, "[null-safety] Warning: assigning null to non-optional '%.*s' at line %lld\n",
-                (int)name.len, name.data, (long long)line);
+                (int)seen_str_len(name), seen_str_ptr(&name), (long long)line);
     } else {
         fprintf(stderr, "[null-safety] Warning: assigning null to non-optional variable at line %lld\n",
                 (long long)line);
@@ -17413,8 +17508,8 @@ void seen_div_zero_panic(const char* module, int64_t line) {
 }
 
 void seen_use_after_move(SeenString name) {
-    if (name.data && name.len > 0) {
-        fprintf(stderr, "PANIC: use after move of '%.*s'\n", (int)name.len, name.data);
+    if (seen_str_ptr(&name) && seen_str_len(name) > 0) {
+        fprintf(stderr, "PANIC: use after move of '%.*s'\n", (int)seen_str_len(name), seen_str_ptr(&name));
     } else {
         fprintf(stderr, "PANIC: use after move\n");
     }
@@ -17589,15 +17684,17 @@ SEEN_WEAK void seen_vk_cmd_write_timestamp(int64_t a, int64_t b, int64_t c) { (v
 // Hearton engine string helpers (SeenString already typedef'd above)
 SeenString hearton_int_to_str(int64_t val) {
     char buf[32]; int n = snprintf(buf, sizeof(buf), "%ld", (long)val);
-    char* s = seen_string_alloc_chars(n, "hearton_int_to_str");
+    SeenStringShort small = { { 0 } };
+    char* s = seen_string_open(&small, n, "hearton_int_to_str");
     memcpy(s, buf, (size_t)n + 1);
-    return (SeenString){n, s};
+    return seen_string_close(&small, s, n);
 }
 SeenString hearton_float_to_str(double val) {
     char buf[64]; int n = snprintf(buf, sizeof(buf), "%.6f", val);
-    char* s = seen_string_alloc_chars(n, "hearton_float_to_str");
+    SeenStringShort small = { { 0 } };
+    char* s = seen_string_open(&small, n, "hearton_float_to_str");
     memcpy(s, buf, (size_t)n + 1);
-    return (SeenString){n, s};
+    return seen_string_close(&small, s, n);
 }
 int64_t seen_string_contains(int64_t s_len, char* s_data, int64_t sub_len, char* sub_data) {
     if (sub_len == 0) return 1;
@@ -17625,10 +17722,11 @@ SeenString seen_string_token(int64_t s_len, char* s_data, int64_t d_len, char* d
         if (s_data[i] == d_data[0]) { end = i; break; }
     }
     int64_t len = end - start;
-    char* r = seen_string_alloc_chars(len, "seen_string_token");
+    SeenStringShort small = { { 0 } };
+    char* r = seen_string_open(&small, len, "seen_string_token");
     memcpy(r, s_data + start, (size_t)len);
     r[len] = 0;
-    return (SeenString){len, r};
+    return seen_string_close(&small, r, len);
 }
 
 // ==========================================================================
@@ -17773,8 +17871,8 @@ int64_t seen_math_byteswap_i64(int64_t x) {
 }
 
 SEEN_BOOTSTRAP_WEAK double seen_parse_float_range(SeenString text, int64_t start, int64_t end) {
-    if (text.len < 0 || (text.len > 0 && !text.data) || start < 0 ||
-        end < start || end > text.len) {
+    if (seen_str_len(text) < 0 || (seen_str_len(text) > 0 && !seen_str_ptr(&text)) || start < 0 ||
+        end < start || end > seen_str_len(text)) {
         return NAN;
     }
 
@@ -17790,7 +17888,7 @@ SEEN_BOOTSTRAP_WEAK double seen_parse_float_range(SeenString text, int64_t start
         heap = true;
     }
 
-    memcpy(buf, text.data + start, (size_t)len);
+    memcpy(buf, seen_str_ptr(&text) + start, (size_t)len);
     buf[len] = 0;
     char* parse_end = NULL;
     errno = 0;
@@ -18138,12 +18236,12 @@ SEEN_BOOTSTRAP_WEAK void seen_shader_register_watch(int64_t a, int64_t b) { (voi
    device policy; this adapter only loads/calls/destroys the vendor validator.
    No SDK is located or loaded unless validation is explicitly requested. */
 int32_t seen_spirv_validate_binary(SeenString binary, int32_t vulkan_version) {
-    if (!binary.data || ((uintptr_t)binary.data & 3U) ||
-        binary.len < 20 || binary.len > 33554432 || (binary.len % 4) != 0)
+    if (!seen_str_ptr(&binary) || ((uintptr_t)seen_str_ptr(&binary) & 3U) ||
+        seen_str_len(binary) < 20 || seen_str_len(binary) > 33554432 || (seen_str_len(binary) % 4) != 0)
         return -4; /* SPV_ERROR_INVALID_BINARY */
 #if defined(__linux__)
-    const uint32_t *words = (const uint32_t *)binary.data;
-    size_t count = (size_t)binary.len / sizeof(uint32_t);
+    const uint32_t *words = (const uint32_t *)seen_str_ptr(&binary);
+    size_t count = (size_t)seen_str_len(binary) / sizeof(uint32_t);
     if (vulkan_version != 12 && vulkan_version != 13) return -4;
     void *library = dlopen("libSPIRV-Tools-shared.so", RTLD_NOW | RTLD_LOCAL);
     if (!library) return -1000;

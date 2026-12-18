@@ -45,6 +45,14 @@ for mode in --fast --release; do
     done
 done
 
+# A loop over an array that only the loop holds frees it when it ends.
+for mode in --fast --release; do
+    compile temporaries "$WORK/temporaries" "$mode"
+    "$WORK/temporaries" >"$WORK/temporaries.got" || fail "temporaries.seen $mode exited with an error"
+    printf '%s 0\n' literal call strings split break return objects structs nested |
+        diff -u - "$WORK/temporaries.got" || fail "temporaries.seen $mode: a loop keeps its array"
+done
+
 # Pushes, reads and stores address the element directly.
 mkdir -p "$WORK/ir"
 compile arrays "$WORK/unused" --fast --emit-module-ir-dir "$WORK/ir" --stop-after-ir

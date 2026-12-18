@@ -7,6 +7,7 @@ import codegen.ir_declarations.{emitSomeConstructorImpl}
 import codegen.ir_autofree_state.{dropUsesMemberwiseCopyState, dropEmitValueReferenceState}
 import codegen.ir_value_coercion.{emitTypedInlineStorageAllocImpl, emitTypedInlineStorageFreeImpl}
 import codegen.ir_codegen_state.{codegenRegBox}
+import codegen.ir_string_layout.{emitStringPanicImpl}
 
 fun optionAggregateBytesImpl(bytes: Int) r: Int {
     return nullableAggregateStorageBytesImpl(bytes)
@@ -41,14 +42,8 @@ fun emitOptionExpectCheckImpl(output: StringBuilder,
         output.append("  br i1 " + present + ", label %" + ok + ", label %" + fail + "\n")
     }
     output.append(fail + ":\n")
-    let length = getNextRegFn(codegenRegBox())
-    output.append("  " + length + " = extractvalue %SeenString " + message +
-        ", 0\n")
-    let data = getNextRegFn(codegenRegBox())
-    output.append("  " + data + " = extractvalue %SeenString " + message +
-        ", 1\n")
-    output.append("  call void @__panic(i64 " + length + ", ptr " + data +
-        ") noreturn\n  unreachable\n" + ok + ":\n")
+    emitStringPanicImpl(output, message)
+    output.append("  unreachable\n" + ok + ":\n")
 }
 
 fun emitOptionAggregateConstructorImpl(output: StringBuilder,
@@ -119,14 +114,8 @@ fun optionIntoSomeFailMessageImpl() r: String {
 fun emitOptionIntoSomeFailImpl(output: StringBuilder,
     headerArgument: String) r: Void {
     if g_optionIntoSomeFailMessage != "" {
-        let lengthReg = getNextRegFn(codegenRegBox())
-        output.append("  " + lengthReg + " = extractvalue %SeenString " +
-            g_optionIntoSomeFailMessage + ", 0\n")
-        let dataReg = getNextRegFn(codegenRegBox())
-        output.append("  " + dataReg + " = extractvalue %SeenString " +
-            g_optionIntoSomeFailMessage + ", 1\n")
-        output.append("  call void @__panic(i64 " + lengthReg + ", ptr " +
-            dataReg + ") noreturn\n  unreachable\n")
+        emitStringPanicImpl(output, g_optionIntoSomeFailMessage)
+        output.append("  unreachable\n")
         return
     }
     let invalid = getNextRegFn(codegenRegBox())

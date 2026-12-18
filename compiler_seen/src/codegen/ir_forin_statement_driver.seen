@@ -2,7 +2,7 @@ import codegen.ir_codegen_state.{getSharedCodegenState, setBorrowedExpressionReq
 import codegen.ir_stmt_decl.{resolveForInPrivateSlotNameImpl}
 import codegen.ir_codegen_global_state.{getPreAllocatedRegsWithGlobalStateImpl}
 import codegen.ir_drop_glue.{dropRegisterDrainPrefix, dropInlineUserCleanupType, dropSetPlaceLive}
-import codegen.ir_autofree_state.{dropOwnsInlineDataState, dropRegisterInlineOwnerPlacesState}
+import codegen.ir_autofree_state.{dropOwnsInlineDataState, dropRegisterInlineOwnerPlacesState, dropFreshFallbackState, dropParkTemporaryReceiverState}
 import codegen.ir_link_gen.{linkLoweringActive, linkMarkReceiverSpine, linkPinDepth, emitLinkPinReleasesDownTo}
 import codegen.ir_index_access_driver.{emitIndexBoundsCheckState}
 import codegen.ir_codegen_feature_state.{noteLoopDeferBaseImpl}
@@ -28,6 +28,7 @@ import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, inf
 import codegen.ir_optimization.{getNextRegFn, getNextBlockFn}
 import codegen.ir_stmt_gen.{emitIndexedForLoopHeaderImpl}
 import codegen.ir_variable_gen.{storeActiveVariableBindingImpl}
+import codegen.ir_string_layout.{emitStringLengthImpl}
 
 fun restoreForInLoopContextState(output: StringBuilder,
     savedForInVarCount: Int, savedCondLabel: String, savedEndLabel: String,
@@ -150,6 +151,12 @@ fun generateForInStatementState(ctx: CodegenLoweringContext,
             dropBorrowedRequestReachesState(forInIterable))
         let arrReg = lowerExpression(ctx, forInIterable)
         setBorrowedExpressionRequest(savedBorrow)
+        // An array made for this loop (`for x in [a, b]`, `for x in make()`)
+        // is such a temporary as a whole. drain() is owned below.
+        if forInIterable.callee != "drain" and
+            dropFreshFallbackState(ctx, forInIterable, iterableType) {
+            dropParkTemporaryReceiverState(arrReg, iterableType)
+        }
         let iterType = iterableType
         var elementType: String = "Int"
         if iterType.startsWith("Array<") {
@@ -186,13 +193,11 @@ fun generateForInStatementState(ctx: CodegenLoweringContext,
         }
         var lenReg: String = ""
         if iterType == "String" {
-            lenReg = getNextRegFn(getFeatureRegBoxImpl())
             var arrStrReg = arrReg
             if arrReg == "0" {
                 arrStrReg = "zeroinitializer"
             }
-            getSharedCodegenState().output.append("  " + lenReg +
-                " = extractvalue %SeenString " + arrStrReg + ", 0\n")
+            lenReg = emitStringLengthImpl(getSharedCodegenState().output, arrStrReg)
         } else {
             lenReg = emitSeenArrayLengthLoadImpl(getSharedCodegenState().output,
                 arrReg, ", !tbaa !108")

@@ -30,10 +30,76 @@ int64_t seen_process_fork_available(void);
 // Core Types
 // ============================================================================
 
+/* A String is two words in one of two forms.
+ *   pointer form: the length, then the address of its bytes.
+ *   inline form:  up to 14 bytes of text in the words themselves, padded
+ *                 with zeros, with 0x80 | length in the last byte. No
+ *                 user-space address has that top bit set.
+ * The same text can have either form. Two inline strings are equal exactly
+ * when their words are.
+ * Read the parts only through seen_str_len and seen_str_ptr. The address
+ * seen_str_ptr gives for an inline string lies inside the SeenString it was
+ * given: it must not outlive that variable. SEEN_STRING_FIELDS_PRIVATE
+ * renames the fields, so that a compile finds every direct use.
+ *
+ * Runtime functions produce the inline form only after a program's main
+ * called seen_string_inline_enable. Compilers that predate the form call
+ * seen_string_rc_enable instead and never meet it. */
 typedef struct {
+#ifdef SEEN_STRING_FIELDS_PRIVATE
+    int64_t private_len;
+    char* private_data;
+#else
     int64_t len;
     char* data;
+#endif
 } SeenString;
+
+#define SEEN_STRING_INLINE_MAX 14
+#if UINTPTR_MAX == 0xFFFFFFFFFFFFFFFFULL && defined(__BYTE_ORDER__) && \
+    __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+#define SEEN_STRING_INLINE 1
+#endif
+
+typedef struct { int64_t first; uint64_t last; } SeenStringWords;
+_Static_assert(sizeof(SeenString) == 16 && sizeof(SeenStringWords) == 16,
+    "a String is two words");
+
+static inline SeenStringWords seen_str_words(SeenString s) {
+    SeenStringWords words;
+    memcpy(&words, &s, sizeof(words));
+    return words;
+}
+
+static inline bool seen_str_is_inline(SeenString s) {
+    return (int64_t)seen_str_words(s).last < 0;
+}
+
+static inline int64_t seen_str_len(SeenString s) {
+    SeenStringWords words = seen_str_words(s);
+    return (int64_t)words.last < 0
+        ? (int64_t)((words.last >> 56) & 0x7f) : words.first;
+}
+
+static inline char* seen_str_ptr(const SeenString* s) {
+    uint64_t last = seen_str_words(*s).last;
+    return (int64_t)last < 0 ? (char*)(uintptr_t)s : (char*)(uintptr_t)last;
+}
+
+/* Pointer form: `bytes` carries a header word where the runtime counts. */
+static inline SeenString seen_str_make(const char* bytes, int64_t len) {
+    SeenString result = { len, (char*)(uintptr_t)bytes };
+    return result;
+}
+
+/* Inline form of `len` bytes, 0 <= len <= SEEN_STRING_INLINE_MAX. */
+static inline SeenString seen_str_make_inline(const char* bytes, int64_t len) {
+    SeenStringWords words = { 0, (uint64_t)(0x80 | len) << 56 };
+    SeenString result;
+    memcpy(&words, bytes, (size_t)len);
+    memcpy(&result, &words, sizeof(result));
+    return result;
+}
 
 typedef struct {
     int64_t len;
@@ -168,10 +234,10 @@ void* seen_arr_get_element_ptr(SeenArray* a, int64_t idx);
 // String concatenation (SeenString + char*)
 static inline SeenString seen_str_concat(SeenString a, const char* b) {
     size_t blen = strlen(b);
-    char* newdata = (char*)seen_checked_malloc(a.len + (int64_t)blen + 1);
-    memcpy(newdata, a.data, a.len);
-    memcpy(newdata + a.len, b, blen + 1);
-    SeenString result = { a.len + blen, newdata };
+    char* newdata = (char*)seen_checked_malloc(seen_str_len(a) + (int64_t)blen + 1);
+    memcpy(newdata, seen_str_ptr(&a), seen_str_len(a));
+    memcpy(newdata + seen_str_len(a), b, blen + 1);
+    SeenString result = { seen_str_len(a) + blen, newdata };
     return result;
 }
 
@@ -200,6 +266,7 @@ void seen_str_free_buffer(char* data, int64_t len);
 int64_t seen_str_header(SeenString s);
 int32_t seen_str_rc_mode_active(void);
 void seen_string_rc_enable(void);
+void seen_string_inline_enable(void);
 SeenString seen_str_own_view(SeenString s);
 SeenString seen_str_take(SeenString s);
 SeenString seen_str_transfer_owned(SeenString s);
@@ -239,8 +306,8 @@ void seen_result_free_string_ok_owned(int64_t result);
 // String equality (SeenString == char*)
 static inline bool seen_str_eq(SeenString a, const char* b) {
     size_t blen = strlen(b);
-    if (a.len != (int64_t)blen) return false;
-    return memcmp(a.data, b, blen) == 0;
+    if (seen_str_len(a) != (int64_t)blen) return false;
+    return memcmp(seen_str_ptr(&a), b, blen) == 0;
 }
 
 // String equality (SeenString == SeenString) - exported for LLVM backend
@@ -260,15 +327,15 @@ void Array_reverse(SeenArray* arr);
 // Check if string ends with suffix
 static inline bool seen_ends_with(SeenString s, const char* suffix) {
     size_t slen = strlen(suffix);
-    if ((int64_t)slen > s.len) return false;
-    return memcmp(s.data + s.len - slen, suffix, slen) == 0;
+    if ((int64_t)slen > seen_str_len(s)) return false;
+    return memcmp(seen_str_ptr(&s) + seen_str_len(s) - slen, suffix, slen) == 0;
 }
 
 // Check if string starts with prefix
 static inline bool seen_starts_with(SeenString s, const char* prefix) {
     size_t plen = strlen(prefix);
-    if ((int64_t)plen > s.len) return false;
-    return memcmp(s.data, prefix, plen) == 0;
+    if ((int64_t)plen > seen_str_len(s)) return false;
+    return memcmp(seen_str_ptr(&s), prefix, plen) == 0;
 }
 
 // Substring
@@ -419,9 +486,9 @@ static inline char* seen_to_string(int64_t n) {
 static inline bool seen_contains(SeenString s, const char* needle) {
     size_t nlen = strlen(needle);
     if (nlen == 0) return true;
-    if ((int64_t)nlen > s.len) return false;
-    for (int64_t i = 0; i <= s.len - (int64_t)nlen; i++) {
-        if (memcmp(s.data + i, needle, nlen) == 0) return true;
+    if ((int64_t)nlen > seen_str_len(s)) return false;
+    for (int64_t i = 0; i <= seen_str_len(s) - (int64_t)nlen; i++) {
+        if (memcmp(seen_str_ptr(&s) + i, needle, nlen) == 0) return true;
     }
     return false;
 }
@@ -871,7 +938,7 @@ static inline void seen_arr_push_str_fast(SeenArray* arr, SeenString s) {
 }
 
 static inline bool StringBuilder_tryAppend_value(StringBuilder* sb, SeenString text) {
-    if (!sb || text.len < 0) return false;
+    if (!sb || seen_str_len(text) < 0) return false;
     (void)StringBuilder_append(sb, text);
     return true;
 }
@@ -922,6 +989,14 @@ int64_t indexOf(SeenString text, SeenString needle, int64_t start);
 
 // Find last index of substring
 int64_t lastIndexOf(SeenString text, SeenString needle, int64_t start);
+
+// The same, for the methods of String.
+SeenString seen_text_trim(SeenString text);
+bool seen_text_startsWith(SeenString text, SeenString prefix);
+bool seen_text_endsWith(SeenString text, SeenString suffix);
+bool seen_text_contains(SeenString text, SeenString needle);
+int64_t seen_text_indexOf(SeenString text, SeenString needle, int64_t start);
+int64_t seen_text_lastIndexOf(SeenString text, SeenString needle, int64_t start);
 
 // ============================================================================
 // Stdin/Stdout Functions (for LSP and interactive programs)

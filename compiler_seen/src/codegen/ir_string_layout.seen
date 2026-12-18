@@ -1,0 +1,272 @@
+/// The two forms of a String value, for generated code.
+///
+/// A String is two words (seen_runtime/seen_runtime.h). In the pointer form
+/// they are the length and the address of the bytes. In the inline form they
+/// hold up to 14 bytes of text, padded with zeros, with 0x80 | length in the
+/// last byte; no address has that top bit set. Code that needs the length or
+/// the bytes goes through the helpers here, which every module that uses one
+/// defines once, at its end.
+import str.string.{StringBuilder}
+import codegen.ir_optimization.{getNextRegFn}
+import codegen.ir_codegen_state.{codegenRegBox}
+import codegen.ir_codegen_target_state.{getCodegenTargetTripleImpl}
+import typechecker.safety_mode.{dropModeEnabled}
+
+let STRING_INLINE_MAX = 14
+
+var g_stringLengthHelperUsed: Int = 0
+var g_stringPanicHelperUsed: Int = 0
+var g_stringEqualityHelperUsed: Int = 0
+var g_stringCViewHelperUsed: Int = 0
+// Thunks of `extern` functions that take a String, by callee and signature.
+var g_stringCCallKeys: Array<String> = Array<String>()
+var g_stringCCallDefinitions: String = ""
+
+// Whether the target holds short strings inline: 64-bit little-endian words.
+fun stringInlineFormTargetImpl() r: Bool {
+    let triple = getCodegenTargetTripleImpl()
+    return triple.startsWith("x86_64-") or triple.startsWith("aarch64-") or
+        triple.startsWith("arm64-") or triple.startsWith("riscv64-")
+}
+
+fun stringLiteralIsInlineImpl(text: String) r: Bool {
+    return text.length() > 0 and text.length() <= STRING_INLINE_MAX and
+        dropModeEnabled() and stringInlineFormTargetImpl()
+}
+
+// One word of the inline form of `text`: bytes 0..7 or 8..15.
+fun stringInlineWordImpl(text: String, word: Int) r: Int {
+    var bits = 0
+    var at = 7
+    while at >= 0 {
+        let index = word * 8 + at
+        var value = 0
+        if index < text.length() { value = text.byteAt(index) }
+        if index == 15 { value = 128 | text.length() }
+        bits = (bits << 8) | value
+        at = at - 1
+    }
+    return bits
+}
+
+// A literal of 1 to 14 bytes as a constant: no memory, no count.
+fun emitInlineStringLiteralImpl(output: StringBuilder, text: String) r: String {
+    let first = getNextRegFn(codegenRegBox())
+    output.append("  " + first + " = insertvalue %SeenString undef, i64 " +
+        stringInlineWordImpl(text, 0).toString() + ", 0\n")
+    let whole = getNextRegFn(codegenRegBox())
+    output.append("  " + whole + " = insertvalue %SeenString " + first +
+        ", ptr inttoptr (i64 " + stringInlineWordImpl(text, 1).toString() +
+        " to ptr), 1\n")
+    return whole
+}
+
+// Byte length of a String value.
+fun emitStringLengthImpl(output: StringBuilder, valueReg: String) r: String {
+    g_stringLengthHelperUsed = 1
+    let lengthReg = getNextRegFn(codegenRegBox())
+    output.append("  " + lengthReg + " = call i64 @__seen_str_len(%SeenString " +
+        valueReg + ")\n")
+    return lengthReg
+}
+
+// Stop the program with a String message. The caller ends the block.
+fun emitStringPanicImpl(output: StringBuilder, messageReg: String) r: Void {
+    g_stringLengthHelperUsed = 1
+    g_stringPanicHelperUsed = 1
+    output.append("  call void @__seen_str_panic(%SeenString " + messageReg +
+        ") noreturn\n")
+}
+
+// Equality with a literal. LLVM cannot tell that the address of a literal
+// has a clear top bit, so the general comparison would keep both its tests
+// and lose the constant length.
+fun emitStringLiteralEqualityImpl(output: StringBuilder, resultReg: String,
+    valueReg: String, literalReg: String, literal: String, equal: Bool) r: Void {
+
+    var predicate = "ne"
+    if equal { predicate = "eq" }
+    if literal.length() == 0 {
+        let lengthReg = emitStringLengthImpl(output, valueReg)
+        output.append("  " + resultReg + " = icmp " + predicate + " i64 " +
+            lengthReg + ", 0\n")
+        return
+    }
+    g_stringEqualityHelperUsed = 1
+    var helper = "seen_str_eq_ss"
+    if literal.length() > STRING_INLINE_MAX { helper = "__seen_str_eq_long" }
+    else if stringLiteralIsInlineImpl(literal) { helper = "__seen_str_eq_short" }
+    var truth = "false"
+    if equal { truth = "true" }
+    let sameReg = getNextRegFn(codegenRegBox())
+    output.append("  " + sameReg + " = call i1 @" + helper + "(%SeenString " +
+        valueReg + ", %SeenString " + literalReg + ")\n")
+    output.append("  " + resultReg + " = icmp eq i1 " + sameReg + ", " + truth + "\n")
+}
+
+fun stringCCallBareTypeImpl(parameterType: String) r: String {
+    let space = parameterType.indexOf(" ", 0)
+    if space > 0 and (parameterType.endsWith(" signext") or
+        parameterType.endsWith(" zeroext")) { return parameterType.substring(0, space) }
+    return parameterType
+}
+
+// The callee an `extern` call with String arguments goes through. C code
+// reads the two words as length and address, so a thunk places an inline
+// string in its own frame, behind a view header, for the time of the call.
+fun stringCCallTargetImpl(quotedName: String, returnType: String,
+    parameterTypes: Array<String>) r: String {
+
+    var signature = returnType + "("
+    var i = 0
+    while i < parameterTypes.length() {
+        signature = signature + parameterTypes[i] + ","
+        i = i + 1
+    }
+    let key = quotedName + " " + signature
+    i = 0
+    while i < g_stringCCallKeys.length() {
+        if g_stringCCallKeys[i] == key { return "__seen_c_call." + i.toString() }
+        i = i + 1
+    }
+    let name = "__seen_c_call." + g_stringCCallKeys.length().toString()
+    g_stringCCallKeys.push(key)
+    g_stringCViewHelperUsed = 1
+    var parameters = ""
+    var arguments = ""
+    let body = StringBuilder.new()
+    i = 0
+    while i < parameterTypes.length() {
+        if i > 0 { parameters = parameters + ", "; arguments = arguments + ", " }
+        let value = "%a" + i.toString()
+        parameters = parameters + parameterTypes[i] + " " + value
+        if stringCCallBareTypeImpl(parameterTypes[i]) == "%SeenString" {
+            body.append("  " + value + ".m = alloca [3 x i64], align 8\n")
+            body.append("  " + value + ".c = call %SeenString @__seen_str_c_view(%SeenString " +
+                value + ", ptr " + value + ".m)\n")
+            arguments = arguments + "%SeenString " + value + ".c"
+        } else {
+            arguments = arguments + parameterTypes[i] + " " + value
+        }
+        i = i + 1
+    }
+    var head = "define internal " + returnType + " @" + name + "(" + parameters +
+        ") alwaysinline {\n" + body.toString()
+    if returnType == "void" {
+        head = head + "  call void @" + quotedName + "(" + arguments +
+            ")\n  ret void\n}\n\n"
+    } else {
+        var bareReturn = returnType
+        if returnType.startsWith("signext ") or returnType.startsWith("zeroext ") {
+            bareReturn = returnType.substring(8, returnType.length())
+        }
+        head = head + "  %r = call " + returnType + " @" + quotedName + "(" +
+            arguments + ")\n  ret " + bareReturn + " %r\n}\n\n"
+    }
+    g_stringCCallDefinitions = g_stringCCallDefinitions + head
+    return name
+}
+
+// Define what the module used and forget it, for the next module.
+fun finishStringLayoutModule(output: StringBuilder) r: Void {
+    if g_stringLengthHelperUsed == 1 {
+        output.append("\ndefine internal i64 @__seen_str_len(%SeenString %s) alwaysinline nounwind willreturn memory(none) {\n" +
+            "entry:\n" +
+            "  %first = extractvalue %SeenString %s, 0\n" +
+            "  %last = extractvalue %SeenString %s, 1\n" +
+            "  %bits = ptrtoint ptr %last to i64\n" +
+            "  %inline = icmp slt i64 %bits, 0\n" +
+            "  %tag = lshr i64 %bits, 56\n" +
+            "  %short = and i64 %tag, 127\n" +
+            "  %len = select i1 %inline, i64 %short, i64 %first\n" +
+            "  ret i64 %len\n" +
+            "}\n")
+    }
+    if g_stringPanicHelperUsed == 1 {
+        output.append("\ndefine internal void @__seen_str_panic(%SeenString %s) cold noinline noreturn nounwind {\n" +
+            "entry:\n" +
+            "  %copy = alloca %SeenString, align 8\n" +
+            "  store %SeenString %s, ptr %copy, align 8\n" +
+            "  %len = call i64 @__seen_str_len(%SeenString %s)\n" +
+            "  %last = extractvalue %SeenString %s, 1\n" +
+            "  %bits = ptrtoint ptr %last to i64\n" +
+            "  %inline = icmp slt i64 %bits, 0\n" +
+            "  %data = select i1 %inline, ptr %copy, ptr %last\n" +
+            "  call void @__panic(i64 %len, ptr %data) noreturn\n" +
+            "  unreachable\n" +
+            "}\n")
+    }
+    if g_stringEqualityHelperUsed == 1 {
+        // `short`: the literal %t is inline. `long`: it is in pointer form.
+        // An inline %s of either helper that gets past the words differs.
+        output.append("\ndefine internal i1 @__seen_str_eq_short(%SeenString %s, %SeenString %t) alwaysinline nounwind {\n" +
+            "entry:\n" +
+            "  %first = extractvalue %SeenString %s, 0\n" +
+            "  %last = extractvalue %SeenString %s, 1\n" +
+            "  %tfirst = extractvalue %SeenString %t, 0\n" +
+            "  %tlast = extractvalue %SeenString %t, 1\n" +
+            "  %bits = ptrtoint ptr %last to i64\n" +
+            "  %tbits = ptrtoint ptr %tlast to i64\n" +
+            "  %inline = icmp slt i64 %bits, 0\n" +
+            "  br i1 %inline, label %words, label %pointer\n" +
+            "words:\n" +
+            "  %same0 = icmp eq i64 %first, %tfirst\n" +
+            "  %same1 = icmp eq i64 %bits, %tbits\n" +
+            "  %same = and i1 %same0, %same1\n" +
+            "  ret i1 %same\n" +
+            "pointer:\n" +
+            "  %tag = lshr i64 %tbits, 56\n" +
+            "  %tlen = and i64 %tag, 127\n" +
+            "  %lengths = icmp eq i64 %first, %tlen\n" +
+            "  br i1 %lengths, label %bytes, label %no\n" +
+            "bytes:\n" +
+            "  %equal = call i1 @seen_str_eq_ss(%SeenString %s, %SeenString %t)\n" +
+            "  ret i1 %equal\n" +
+            "no:\n" +
+            "  ret i1 false\n" +
+            "}\n" +
+            "\ndefine internal i1 @__seen_str_eq_long(%SeenString %s, %SeenString %t) alwaysinline nounwind {\n" +
+            "entry:\n" +
+            "  %first = extractvalue %SeenString %s, 0\n" +
+            "  %last = extractvalue %SeenString %s, 1\n" +
+            "  %tfirst = extractvalue %SeenString %t, 0\n" +
+            "  %bits = ptrtoint ptr %last to i64\n" +
+            "  %pointer = icmp sge i64 %bits, 0\n" +
+            "  %lengths = icmp eq i64 %first, %tfirst\n" +
+            "  %maybe = and i1 %pointer, %lengths\n" +
+            "  br i1 %maybe, label %bytes, label %no\n" +
+            "bytes:\n" +
+            "  %equal = call i1 @seen_str_eq_ss(%SeenString %s, %SeenString %t)\n" +
+            "  ret i1 %equal\n" +
+            "no:\n" +
+            "  ret i1 false\n" +
+            "}\n")
+    }
+    if g_stringCViewHelperUsed == 1 {
+        // %slot: a view header (SEEN_RC_HEADER_VIEW), then the text.
+        output.append("\ndefine internal %SeenString @__seen_str_c_view(%SeenString %s, ptr %slot) alwaysinline nounwind {\n" +
+            "entry:\n" +
+            "  %last = extractvalue %SeenString %s, 1\n" +
+            "  %bits = ptrtoint ptr %last to i64\n" +
+            "  %inline = icmp slt i64 %bits, 0\n" +
+            "  br i1 %inline, label %spill, label %same\n" +
+            "spill:\n" +
+            "  store i64 -9223372036854775806, ptr %slot, align 8\n" +
+            "  %data = getelementptr inbounds i8, ptr %slot, i64 8\n" +
+            "  store %SeenString %s, ptr %data, align 8\n" +
+            "  %tag = lshr i64 %bits, 56\n" +
+            "  %len = and i64 %tag, 127\n" +
+            "  %v0 = insertvalue %SeenString undef, i64 %len, 0\n" +
+            "  %v1 = insertvalue %SeenString %v0, ptr %data, 1\n" +
+            "  ret %SeenString %v1\n" +
+            "same:\n" +
+            "  ret %SeenString %s\n" +
+            "}\n\n" + g_stringCCallDefinitions)
+    }
+    g_stringLengthHelperUsed = 0
+    g_stringPanicHelperUsed = 0
+    g_stringEqualityHelperUsed = 0
+    g_stringCViewHelperUsed = 0
+    g_stringCCallKeys = Array<String>()
+    g_stringCCallDefinitions = ""
+}

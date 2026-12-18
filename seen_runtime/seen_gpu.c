@@ -722,7 +722,7 @@ void seen_gpu_buffer_destroy(int64_t handle) {
 }
 
 int64_t seen_gpu_shader_load(SeenString spirv_path_seen) {
-    if (!seen_gpu_ready() || spirv_path_seen.len <= 0 || !spirv_path_seen.data) return 0;
+    if (!seen_gpu_ready() || seen_str_len(spirv_path_seen) <= 0 || !seen_str_ptr(&spirv_path_seen)) return 0;
 
     char* spirv_path = seen_str_to_cstr(spirv_path_seen);
     if (!spirv_path) return 0;
