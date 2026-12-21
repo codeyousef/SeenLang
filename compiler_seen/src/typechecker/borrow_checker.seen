@@ -1,3 +1,6 @@
+import typechecker.type_ref.{typeRefSpellsNull}
+import typechecker.type_ref.{typeRefWithNull}
+import typechecker.ownership_rules.{nullableGuardNullLiteral}
 import str.string.{StringBuilder}
 extern "C" fun seen_sb_free_owned(own builder: StringBuilder) r: Void
 // The compiler graph excludes source StringBuilder methods. Use the same
@@ -10,7 +13,7 @@ import typechecker.ownership_rules.{conventionResultOnlyReceiver, conventionResu
 import typechecker.semantic_registry.{semanticBoundMethodIndex}
 import typechecker.ownership_rules.{auditedPayloadQueryContract}
 import typechecker.ownership_rules.{ownershipConsumingNullablePayload}
-import typechecker.ownership_rules.{functionResultHasBorrowedNullablePayload, ownershipIsNullableConstructor, ownershipNativeNullableLookupIn}
+import typechecker.ownership_rules.{nullableValueMember, functionResultHasBorrowedNullablePayload, ownershipIsNullableConstructor, ownershipNativeNullableLookupIn}
 // borrow_checker.seen - loans and aliasing for migrated modules.
 // Work item B (FEL-3119), design sections 3.3, 3.4, 3.5 and 3.9.
 //
@@ -728,7 +731,7 @@ fun bcTypeIsLink(typeName: String) r: Bool {
 fun bcTypeIsFunction(typeName: String) r: Bool {
     let core = bcTypeCore(typeName)
     return core.startsWith("(") or core.startsWith("fn(") or
-        core.startsWith("fun(") or core.contains("->")
+        core.startsWith("fun(")
 }
 
 // ---------------------------------------------------------------------------
@@ -1154,6 +1157,14 @@ fun bcExpressionTypeCopy(bc: BorrowCheck, registry: SemanticDeclarationRegistry,
     return bcTypeCopy(bc, registry, typeName)
 }
 
+// A T? whose T is copied as it is read: storing or capturing it copies it.
+fun bcCopiedNullable(bc: BorrowCheck, registry: SemanticDeclarationRegistry, typeName: String) r: Bool {
+    let core = bcTypeCore(typeName)
+    if not core.endsWith("?") { return false }
+    let payload = core.substring(0, core.length() - 1)
+    return bcTypeBase(payload) != "Link" and bcTypeCopy(bc, registry, payload) == 1
+}
+
 // A plain scalar (number, Bool, Char, enum): a Copy value with no
 // reference inside it, so no borrow can be derived from it.
 fun bcScalarCopyType(bc: BorrowCheck, registry: SemanticDeclarationRegistry, typeName: String) r: Bool {
@@ -1178,6 +1189,10 @@ fun bcTypeCopy(bc: BorrowCheck, registry: SemanticDeclarationRegistry, typeName:
     // `Link<T>` is Copy by design (L1). TEMP until work item L registers
     // it as a builtin; the kernel does not know it yet.
     if bcTypeBase(core) == "Link" { return 1 }
+    // A trait object owns the object in it.
+    if core.startsWith("dyn ") { return 0 }
+    // A function value may own the environment of a closure.
+    if core.startsWith("(") or core.startsWith("fn(") { return 0 }
     // A bare alias spelling (`Label` for `type Label = String`) names the
     // alias declaration of this module. The shared kernel follows an alias
     // to its target only from the canonical identity, so hand it that: an
@@ -1189,10 +1204,17 @@ fun bcTypeCopy(bc: BorrowCheck, registry: SemanticDeclarationRegistry, typeName:
             identity = registry.canonicalNames[aliasIndex]
         }
     }
+    let alias = registry.findCanonical(identity)
+    if alias >= 0 and registry.kinds[alias] == "TypeAlias" and
+        bcTypeIsFunction(semanticTransparentAliasIdentity(registry, identity, bc.moduleName)) { return 0 }
+    // A method sees the bounds of its class: `class B<T: Copy>`.
+    if bc.ownerCanonical != "" and core == bcTypeBase(core) and
+        not registry.isGenericParameter(bc.functionCanonical, core) and
+        registry.genericParameterHasLifecycleBound(bc.ownerCanonical, core, "Copy") { return 1 }
     let shared = ownershipTypeIsCopy(registry, bc.functionCanonical, identity)
     if shared == 0 or shared == 1 { return shared }
     let base = bcTypeBase(core)
-    if bcTypeIsFunction(core) { return 1 }
+    if bcTypeIsFunction(core) { return 0 }
     // An unbounded generic parameter may be instantiated with an owned type.
     if core.startsWith("generic:") { return 0 }
     if semanticBuiltinGenericArity(base) >= 0 { return 0 }
@@ -1314,6 +1336,7 @@ fun bcQualifyForeignTypeRef(bc: BorrowCheck, registry: SemanticDeclarationRegist
 fun bcFieldType(bc: BorrowCheck, registry: SemanticDeclarationRegistry, ownerType: String, fieldName: String)
     r: String {
 
+    if fieldName == nullableValueMember() { return bcTypeCore(ownerType) }
     var base = bcTypeBase(ownerType)
     if base == "Link" {
         // Member access through a link auto-dereferences (rule L3).
@@ -1563,7 +1586,8 @@ fun bcDeclaredNullableHasHeader(bc: BorrowCheck, registry: SemanticDeclarationRe
         identity, "intoSome") == "" { return false }
     let reference = parseTypeRef(identity, 0, 0, "")
     if not reference.valid { return false }
-    if reference.nullable and reference.base == "Link" { return false }
+    // A nullable function or trait object is its own word, as a Link is.
+    if reference.nullable and (reference.base == "Link" or reference.kind != "named") { return false }
     return true
 }
 
@@ -1617,6 +1641,15 @@ fun bcNameIsType(bc: BorrowCheck, registry: SemanticDeclarationRegistry, name: S
 }
 
 fun bcTypeOf(bc: BorrowCheck, registry: SemanticDeclarationRegistry, program: ProgramNode, expression: ParserExpressionNode) r: String {
+    if expression.provenValue {
+        let payload = bcTypeOfRead(bc, registry, program, expression)
+        if payload.endsWith("?") { return payload.substring(0, payload.length() - 1) }
+        return payload
+    }
+    return bcTypeOfRead(bc, registry, program, expression)
+}
+
+fun bcTypeOfRead(bc: BorrowCheck, registry: SemanticDeclarationRegistry, program: ProgramNode, expression: ParserExpressionNode) r: String {
     let kind = expression.kind
     if kind == "Literal" { return bcTypeCore(expression.literalType) }
     if kind == "StringInterpolation" { return "String" }
@@ -1742,10 +1775,46 @@ fun bcTypeOf(bc: BorrowCheck, registry: SemanticDeclarationRegistry, program: Pr
         return bcTypeOf(bc, registry, program, expression.operands[0])
     }
     if kind == "IsExpression" { return "Bool" }
-    if kind == "IfExpression" and expression.operands.length() > 2 {
-        let thenType = bcTypeOf(bc, registry, program, expression.operands[1])
-        if thenType != "" { return thenType }
-        return bcTypeOf(bc, registry, program, expression.operands[2])
+    if kind == "IfExpression" or kind == "WhenExpression" {
+        // Nullable when an arm is null or nullable.
+        var selected = ""
+        var nullable = false
+        let arms = initializerArmCount(expression)
+        var arm = 0
+        while arm < arms {
+            let value = initializerArmAt(expression, arm)
+            arm = arm + 1
+            if initializerArmDiverges(value) { continue }
+            if nullableGuardNullLiteral(value) { nullable = true; continue }
+            let armType = bcTypeOf(bc, registry, program, value)
+            if armType.endsWith("?") { nullable = true }
+            if selected == "" { selected = armType }
+        }
+        if nullable and selected != "" and not typeRefSpellsNull(selected) { return typeRefWithNull(selected) }
+        return selected
+    }
+    if kind == "Await" and expression.operands.length() > 0 {
+        // A call of an async function is typed by the value it resolves to.
+        let awaited = bcTypeOf(bc, registry, program, expression.operands[0])
+        let base = bcTypeBase(awaited)
+        if base != "Future" and base != "__seen_async::Future" { return awaited }
+        return bcTypeArgument(awaited, 0)
+    }
+    if kind == "TryPropagate" and expression.operands.length() > 0 {
+        var propagated = bcTypeOf(bc, registry, program, expression.operands[0])
+        // A prepared copy names a closed Result by its physical name, also
+        // where the program imports it.
+        let propagatedBase = bcTypeBase(propagated)
+        let concrete = bcTypeDeclarationCanonical(bc, registry, propagatedBase)
+        if concrete != "" {
+            let source = registry.concreteTypeSourceIdentity(concrete)
+            if source != "" { propagated = source }
+        }
+        let base = bcTypeBase(propagated)
+        if base == "Result" or base == "seen_std.src.core.result::Result" {
+            return bcTypeArgument(propagated, 0)
+        }
+        return ""
     }
     if (kind == "NullCoalesce" or kind == "Elvis") and
         expression.operands.length() > 0 {
@@ -1758,9 +1827,23 @@ fun bcTypeOf(bc: BorrowCheck, registry: SemanticDeclarationRegistry, program: Pr
         if localTypeIsRawNullable(fallback) { return found }
         return localRawNullablePayload(found)
     }
+    if kind == "ArrayLiteral" and expression.literalType != "" { return "Array<" + expression.literalType + ">" }
     if kind == "ArrayLiteral" and expression.arguments.length() > 0 {
-        let element = bcTypeOf(bc, registry, program, expression.arguments[0])
-        if element != "" { return "Array<" + element + ">" }
+        var element = ""
+        var nullable = false
+        var i = 0
+        while i < expression.arguments.length() {
+            let value = expression.arguments[i]
+            i = i + 1
+            if nullableGuardNullLiteral(value) { nullable = true; continue }
+            let typeName = bcTypeOf(bc, registry, program, value)
+            if element == "" { element = typeName }
+            if typeName.endsWith("?") { nullable = true }
+        }
+        if element != "" {
+            if nullable and not typeRefSpellsNull(element) { element = typeRefWithNull(element) }
+            return "Array<" + element + ">"
+        }
     }
     return ""
 }
@@ -2834,6 +2917,16 @@ fun bcResolveMethod(bc: BorrowCheck, registry: SemanticDeclarationRegistry, prog
     // `type FrozenScore = Reading<Score>` gives `Reading<Score>`, and `type
     // JobView = dyn Job` gives `dyn Job`.
     let receiverType = semanticTransparentAliasIdentity(registry, receiverTypeSpelled, bc.moduleName)
+    if method == "invoke" {
+        let invoked = bcFunctionValueSignature(bc, registry, bcPresentFunctionType(receiverType), bc.moduleName, 0)
+        if invoked != "" {
+            // Calling a function value only reads it.
+            let called = bcFunctionValueCallee(bc, display, invoked, argumentCount)
+            called.receiver = "borrow"
+            called.declaredReceiver = "borrow"
+            return called
+        }
+    }
     let resolved = bcResolveMethodPlain(bc, registry, program, receiverType, method,
         argumentCount, display)
     if resolved.known == 1 and resolved.canonical != "" {
@@ -3045,44 +3138,67 @@ fun bcFunctionValueSignature(bc: BorrowCheck, registry: SemanticDeclarationRegis
         registry.modules[declaration], depth + 1)
 }
 
+// A nullable function is called only where the null checks proved it
+// present: its type without the outer `?`.
+fun bcPresentFunctionType(spelling: String) r: String {
+    let reference = parseTypeRef(spelling, 0, 0, "")
+    defer { reference.free() }
+    if not reference.valid or not reference.nullable { return spelling }
+    reference.nullable = false
+    return reference.canonicalIdentity()
+}
+
+// The callee of a call through a function value of type `spelling`.
+fun bcFunctionValueCallee(bc: BorrowCheck, name: String, spelling: String, argumentCount: Int) r: BorrowCallee {
+    let functionValue = BorrowCallee.new(name)
+    functionValue.known = 1
+    let signature = parseTypeRef(spelling, 0, 0, "")
+    defer { signature.free() }
+    if not signature.valid or signature.kind != "function" or signature.nullable or
+        signature.arguments.length() != argumentCount + 1 {
+        functionValue.fallbackParameter = "unresolved"
+        bcReportHere(bc, "E_BORROW_CALL_SIGNATURE", "lexical call requires its actual resolved function signature")
+        return functionValue
+    }
+    var parameter = 0
+    while parameter < argumentCount {
+        let actual = signature.arguments[parameter]
+        var word = actual.ownership
+        if word == "" { word = "borrow" }
+        if word == "move" { word = "own" }
+        functionValue.parameters.push(word)
+        functionValue.declaredParameters.push(actual.ownership)
+        functionValue.parameterTypes.push(actual.canonicalIdentity())
+        if actual.ownership == "ref" { functionValue.declaredRef.push(1) }
+        else { functionValue.declaredRef.push(0) }
+        parameter = parameter + 1
+    }
+    let result = signature.arguments[argumentCount]
+    let resultWord = result.ownership
+    functionValue.declaredResult = resultWord
+    result.ownership = ""
+    functionValue.returnType = result.canonicalIdentity()
+    if resultWord == "borrow" or resultWord == "ref" {
+        functionValue.result = resultWord
+    }
+    return functionValue
+}
+
 fun bcResolveFunction(bc: BorrowCheck, registry: SemanticDeclarationRegistry, program: ProgramNode, name: String, argumentCount: Int)
     r: BorrowCallee {
 
     let binding = bcLookup(bc, name)
     if binding >= 0 {
-        let functionValue = BorrowCallee.new(name)
-        functionValue.known = 1
-        let spelling = bcFunctionValueSignature(bc, registry, bc.bTypes[binding], bc.moduleName, 0)
-        let signature = parseTypeRef(spelling, 0, 0, "")
-        defer { signature.free() }
-        if not signature.valid or signature.kind != "function" or signature.nullable or
-            signature.arguments.length() != argumentCount + 1 {
-            functionValue.fallbackParameter = "unresolved"
-            bcReportHere(bc, "E_BORROW_CALL_SIGNATURE", "lexical call requires its actual resolved function signature")
-            return functionValue
+        let spelling = bcFunctionValueSignature(bc, registry, bcPresentFunctionType(bc.bTypes[binding]), bc.moduleName, 0)
+        return bcFunctionValueCallee(bc, name, spelling, argumentCount)
+    }
+    let globalIndex = bcGlobalIndex(bc, registry, name)
+    if globalIndex >= 0 and registry.kinds[globalIndex] == "Global" {
+        let globalType = bcPresentFunctionType(registry.typeIdentities[globalIndex])
+        let globalSpelling = bcFunctionValueSignature(bc, registry, globalType, bc.moduleName, 0)
+        if globalSpelling != "" {
+            return bcFunctionValueCallee(bc, name, globalSpelling, argumentCount)
         }
-        var parameter = 0
-        while parameter < argumentCount {
-            let actual = signature.arguments[parameter]
-            var word = actual.ownership
-            if word == "" { word = "borrow" }
-            if word == "move" { word = "own" }
-            functionValue.parameters.push(word)
-            functionValue.declaredParameters.push(actual.ownership)
-            functionValue.parameterTypes.push(actual.canonicalIdentity())
-            if actual.ownership == "ref" { functionValue.declaredRef.push(1) }
-            else { functionValue.declaredRef.push(0) }
-            parameter = parameter + 1
-        }
-        let result = signature.arguments[argumentCount]
-        let resultWord = result.ownership
-        functionValue.declaredResult = resultWord
-        result.ownership = ""
-        functionValue.returnType = result.canonicalIdentity()
-        if resultWord == "borrow" or resultWord == "ref" {
-            functionValue.result = resultWord
-        }
-        return functionValue
     }
     if name.contains("<") {
         let instance = bcFunctionItemInstance(bc, registry, program, name, argumentCount)
@@ -3320,11 +3436,7 @@ fun bcApplyOptionReceiverRule(bc: BorrowCheck, registry: SemanticDeclarationRegi
     // An owned temporary (`source().intoErr()`) is dropped at the end of
     // the statement unless the extraction consumes it, so it is consumed
     // exactly as an owner local is and the payload is a fresh owner.
-    var ownedTemporary = false
-    if receiverExpression.kind == "Call" or receiverExpression.kind == "MethodCall" {
-        let source = bcResolveCall(bc, registry, program, receiverExpression)
-        ownedTemporary = source.result != "borrow" and source.result != "ref"
-    }
+    let ownedTemporary = bcTemporaryOwnership(bc, registry, program, receiverExpression, 0) == 2
     if (ownerLocal or ownedField or ownedTemporary) and not payloadIsCopy {
         callee.receiver = "own"
         callee.result = ""
@@ -3917,7 +4029,7 @@ fun bcOwnsNullableViewHeader(bc: BorrowCheck, registry: SemanticDeclarationRegis
 
 fun bcOwnsNullableViewHeaderImpl(bc: BorrowCheck, registry: SemanticDeclarationRegistry, program: ProgramNode,
     expression: ParserExpressionNode, depth: Int) r: Bool {
-    if ownershipCastReadsAddress(expression) { return false }
+    if ownershipCastReadsAddress(expression) or expression.provenValue { return false }
 
     if depth >= 256 { bcReportHere(bc, "E_BORROW_ANALYSIS_LIMIT", "nullable view nesting exceeds the analysis limit"); return true }
     let viewKind = expression.kind
@@ -3973,8 +4085,10 @@ fun bcOwnsNullableViewHeaderImpl(bc: BorrowCheck, registry: SemanticDeclarationR
 
 fun bcBorrowSource(bc: BorrowCheck, registry: SemanticDeclarationRegistry, program: ProgramNode, expression: ParserExpressionNode)
     r: String {
-    if ownershipCastReadsAddress(expression) { return "" }
-
+    if ownershipCastReadsAddress(expression) or expression.provenValue { return "" }
+    // The internal read of a lookup's payload is made only for a T that is
+    // copied as it is read.
+    if expression.kind == "SafeNavigation" and expression.variableName == nullableValueMember() { return "" }
 
     let kind = expression.kind
     if bcOwnsNullableViewHeader(bc, registry, program, expression) {
@@ -4051,6 +4165,12 @@ fun bcBorrowSource(bc: BorrowCheck, registry: SemanticDeclarationRegistry, progr
     // whatever its operand is reached through.
     if kind == "Cast" and bcTypeCopy(bc, registry, expression.literalValue) == 1 {
         return ""
+    }
+    if (kind == "NullCoalesce" or kind == "Elvis") and expression.operands.length() > 1 and
+        bcExpressionTypeCopy(bc, registry, program, expression) == 1 {
+        // The payload of `found ?: fallback` is copied; only the fallback can
+        // still be a borrow.
+        return bcBorrowSource(bc, registry, program, expression.operands[1])
     }
     if kind == "NullCoalesce" or kind == "Elvis" or kind == "Cast" or
         kind == "TryPropagate" {
@@ -4131,7 +4251,8 @@ fun bcCheckEscapingClosure(bc: BorrowCheck, registry: SemanticDeclarationRegistr
         // Capture discovery already excludes closure parameters and locals
         // and adds the receiver for an implicit instance field.
         let binding = bcLookup(bc, names[i])
-        if binding >= 0 and (bc.bKinds[binding] == 2 or bc.bKinds[binding] == 3) {
+        if binding >= 0 and (bc.bKinds[binding] == 2 or bc.bKinds[binding] == 3) and
+            not bcCopiedNullable(bc, registry, bc.bTypes[binding]) {
             let message = "closure that is " + home + " captures borrow " +
                 bcQuote(names[i]) + ": a borrow must not outlive the " +
                 "block that created it" +
@@ -4541,6 +4662,98 @@ fun bcExtractionReceiverPlace(bc: BorrowCheck, registry: SemanticDeclarationRegi
     return bcReceiverPlace(bc, registry, program, expression)
 }
 
+// Who owns the value of an expression: 0 somebody else (a place, or a
+// borrowed result), 2 nobody, so it ends with the statement, 1 a selection
+// (`if`, `when`, `?:`) with arms of both kinds.
+fun bcTemporaryOwnership(bc: BorrowCheck, registry: SemanticDeclarationRegistry, program: ProgramNode,
+    expression: ParserExpressionNode, depth: Int) r: Int {
+    if depth > 64 { return 1 }
+    let kind = expression.kind
+    if kind == "StructLiteral" or kind == "ArrayLiteral" or kind == "Await" or
+        kind == "TryPropagate" { return 2 }
+    if kind == "Call" or kind == "MethodCall" {
+        let callee = bcResolveCall(bc, registry, program, expression)
+        if callee.result == "borrow" or callee.result == "ref" or
+            bcCallResultIsCopy(bc, registry, program, expression, callee) { return 0 }
+        return 2
+    }
+    if kind == "Cast" and expression.operands.length() > 0 {
+        if ownershipCastReadsAddress(expression) { return 0 }
+        return bcTemporaryOwnership(bc, registry, program, expression.operands[0], depth + 1)
+    }
+    var merged = -1
+    if kind == "IfExpression" or kind == "WhenExpression" {
+        let arms = initializerArmCount(expression)
+        var arm = 0
+        while arm < arms {
+            let value = initializerArmAt(expression, arm)
+            if not initializerArmDiverges(value) and not nullableGuardNullLiteral(value) {
+                merged = bcMergeTemporaryOwnership(merged,
+                    bcTemporaryOwnership(bc, registry, program, value, depth + 1))
+            }
+            arm = arm + 1
+        }
+    }
+    if (kind == "Elvis" or kind == "NullCoalesce") and expression.operands.length() == 2 {
+        merged = bcTemporaryOwnership(bc, registry, program, expression.operands[0], depth + 1)
+        let fallback = expression.operands[1]
+        let stops = fallback.kind == "Call" and (fallback.callee == "abort" or fallback.callee == "panic")
+        if not stops and not nullableGuardNullLiteral(fallback) {
+            merged = bcMergeTemporaryOwnership(merged,
+                bcTemporaryOwnership(bc, registry, program, fallback, depth + 1))
+        }
+    }
+    if merged < 0 { return 0 }
+    return merged
+}
+fun bcMergeTemporaryOwnership(merged: Int, arm: Int) r: Int {
+    if merged < 0 or merged == arm { return arm }
+    return 1
+}
+
+// `if`, `when` or `?:`, also under a cast.
+fun bcIsSelection(expression: ParserExpressionNode) r: Bool {
+    if expression.kind == "Cast" and expression.operands.length() > 0 and
+        not ownershipCastReadsAddress(expression) { return bcIsSelection(expression.operands[0]) }
+    return expression.kind == "IfExpression" or expression.kind == "WhenExpression" or
+        expression.kind == "Elvis" or expression.kind == "NullCoalesce"
+}
+
+// A call that lends from its receiver or a borrowed argument, where that is
+// a selection with an arm nobody else owns: the borrow may be of that arm.
+fun bcBorrowsFromSelectedTemporary(bc: BorrowCheck, registry: SemanticDeclarationRegistry, program: ProgramNode,
+    expression: ParserExpressionNode, depth: Int) r: Bool {
+    if depth > 64 { return false }
+    if expression.kind == "Cast" and expression.operands.length() > 0 {
+        return bcBorrowsFromSelectedTemporary(bc, registry, program, expression.operands[0], depth + 1)
+    }
+    if expression.kind != "Call" and expression.kind != "MethodCall" { return false }
+    let callee = bcResolveCall(bc, registry, program, expression)
+    if callee.result != "borrow" and callee.result != "ref" { return false }
+    if bcCallResultIsCopy(bc, registry, program, expression, callee) { return false }
+    if bcCallHasReceiver(bc, registry, program, expression) {
+        if expression.operands.length() > 0 and
+            (bcSelectsTemporary(bc, registry, program, expression.operands[0]) or
+                bcBorrowsFromSelectedTemporary(bc, registry, program, expression.operands[0], depth + 1)) {
+            return true
+        }
+        if conventionResultOnlyReceiver(callee.canonical) { return false }
+    }
+    var i = 0
+    while i < expression.arguments.length() {
+        let word = callee.conventionAt(i)
+        if (word == "borrow" or word == "ref") and
+            bcExpressionTypeCopy(bc, registry, program, expression.arguments[i]) != 1 and
+            bcSelectsTemporary(bc, registry, program, expression.arguments[i]) { return true }
+        i = i + 1
+    }
+    return false
+}
+fun bcSelectsTemporary(bc: BorrowCheck, registry: SemanticDeclarationRegistry, program: ProgramNode,
+    expression: ParserExpressionNode) r: Bool {
+    return bcIsSelection(expression) and bcTemporaryOwnership(bc, registry, program, expression, 0) != 0
+}
+
 fun bcIsProjectionOfOwnedTemporary(bc: BorrowCheck, registry: SemanticDeclarationRegistry, program: ProgramNode,
     expression: ParserExpressionNode) r: Bool {
 
@@ -4559,8 +4772,10 @@ fun bcIsProjectionOfOwnedTemporary(bc: BorrowCheck, registry: SemanticDeclaratio
         if bcCallResultIsCopy(bc, registry, program, base, baseCallee) { return false }
         return baseCallee.result != "borrow" and baseCallee.result != "ref"
     }
-    if base.kind == "StructLiteral" or base.kind == "ArrayLiteral" {
-        return true
+    if base.kind == "StructLiteral" or base.kind == "ArrayLiteral" or
+        base.kind == "Await" or base.kind == "TryPropagate" or base.kind == "Cast" or
+        bcIsSelection(base) {
+        return bcTemporaryOwnership(bc, registry, program, base, 0) != 0
     }
     return bcIsProjectionOfOwnedTemporary(bc, registry, program, base)
 }
@@ -4852,11 +5067,36 @@ fun bcModePolymorphicCall(bc: BorrowCheck, registry: SemanticDeclarationRegistry
     if call.kind != "MethodCall" and call.kind != "Call" { return false }
     if bcGlobalModePolymorphicCall(bc, registry, program, call) { return true }
     if not bcCallHasReceiver(bc, registry, program, call) { return false }
+    if bcAssertedPlace(bc, registry, program, call) { return true }
     let callee = bcResolveCall(bc, registry, program, call)
     defer { bcReleaseResolvedCallee(callee) }
     return callee.result == "borrow" and callee.declaredResult == "" and
         callee.canonical != "" and callee.receiver == "borrow" and
         conventionResultOnlyReceiver(callee.canonical)
+}
+
+// `x!!` (or x.unwrap(), x.expect(...)) of a place `x: T?` whose payload is an
+// owned object lends that object as `x` itself would: `node.items!!.push(1)`
+// changes what `node` owns.
+fun bcAssertedPlace(bc: BorrowCheck, registry: SemanticDeclarationRegistry, program: ProgramNode,
+    call: ParserExpressionNode) r: Bool {
+    if call.kind != "MethodCall" or (call.callee != "unwrap" and call.callee != "expect") { return false }
+    var identity = ""
+    var place = ""
+    if call.literalValue == "" and call.operands.length() > 0 {
+        identity = bcDeclaredExpressionIdentity(bc, registry, program, call.operands[0], 0)
+        place = bcPlace(bc, registry, program, call.operands[0])
+    } else {
+        let receiver = bcNameExpression(call.literalValue)
+        identity = bcDeclaredExpressionIdentity(bc, registry, program, receiver, 0)
+        place = bcPlace(bc, registry, program, receiver)
+    }
+    if place == "" or not identity.endsWith("?") { return false }
+    let binding = bcPlaceBinding(bc, place)
+    if binding >= 0 and (bc.bKinds[binding] == 2 or
+        bcFlagSet(bc.bFlags[binding], bcFlagOwnedNullableHeader())) { return false }
+    let payload = identity.substring(0, identity.length() - 1)
+    return ownershipTypeIsCopy(registry, bc.functionCanonical, payload) != 1
 }
 
 // E5 on a nullable payload view (design 10.1): the lookup is called
@@ -5028,7 +5268,7 @@ fun bcEvalPlace(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTyp
 fun bcEvalValue(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTypes: LocalTypeTable, program: ProgramNode, rootBody: BlockNode, expression: ParserExpressionNode,
     action: String) r: Void {
 
-    if bcExpressionIsPlaceKind(expression) {
+    if bcExpressionIsPlaceKind(expression) and not expression.provenValue {
         let place = bcPlace(bc, registry, program, expression)
         let binding = bcPlaceBinding(bc, place)
         if place != "" and binding >= 0 and bc.bKinds[binding] == 1 and
@@ -5173,7 +5413,8 @@ fun bcClosureCaptures(bc: BorrowCheck, registry: SemanticDeclarationRegistry, cl
 }
 
 fun bcCheckClosureBody(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTypes: LocalTypeTable, program: ProgramNode, rootBody: BlockNode, closure: ParserExpressionNode,
-    captures: Array<String>, expectedType: String, inlineCall: Bool) r: Void {
+    captures: Array<String>, contextType: String, inlineCall: Bool) r: Void {
+    let expectedType = if closure.callee != "" { closure.callee } else { contextType }
     let outerCount = bc.bNames.length()
     let activeLoans = Array<Int>()
     var i = 0
@@ -5629,7 +5870,9 @@ fun bcEvalArgument(bc: BorrowCheck, registry: SemanticDeclarationRegistry, local
         existingHeader = bcDeclaredNullableHasHeader(bc, registry, identity, false)
     }
     if not existingHeader and localImplicitNullableConstruction(parameterType, actualType) {
-        if convention == "borrow" and bcIsProjectionOfOwnedTemporary(bc, registry, program, argument) {
+        // A payload that is copied as it is read needs no owner afterwards.
+        if convention == "borrow" and bcTypeCopy(bc, registry, actualType) != 1 and
+            bcIsProjectionOfOwnedTemporary(bc, registry, program, argument) {
             let at = bcPosition(bc.currentLine, bc.currentColumn)
             bcReportHere(bc, "E_BORROW_ESCAPES", "nullable argument " + bcQuote(text) +
                 " borrows a computed owner whose cleanup is not rooted" +
@@ -6288,6 +6531,15 @@ fun bcGlobalIsTracked(bc: BorrowCheck, registry: SemanticDeclarationRegistry, na
     let index = bcGlobalIndex(bc, registry, name)
     if index < 0 or registry.kinds[index] != "Global" { return false }
     let typeName = registry.typeIdentities[index]
+    // An immutable (`let`) global holding a function value cannot be
+    // reassigned or mutated in place, so reading it across calls is safe.
+    if index < registry.declarationDetails.length() and
+        registry.declarationDetails[index].startsWith("L") {
+        let presentType = bcPresentFunctionType(typeName)
+        if bcFunctionValueSignature(bc, registry, presentType, bc.moduleName, 0) != "" {
+            return false
+        }
+    }
     // Synchronisation can permit shared methods, but it does not permit
     // destroying global storage while a returned reference still uses it.
     return bcTypeCopy(bc, registry, typeName) != 1
@@ -9525,7 +9777,7 @@ fun bcCheckReturn(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localT
             // is rooted in a parameter. Only an inferred result may hand a
             // fresh header to the caller.
             var nullableType = bc.returnType
-            if not nullableType.endsWith("?") { nullableType = nullableType + "?" }
+            if not typeRefSpellsNull(nullableType) { nullableType = typeRefWithNull(nullableType) }
             let message = "cannot return " + bcQuote(text) + " as a `" +
                 bc.returnConvention + "` result: its nullable header is a " +
                 "temporary of " + bcQuote(bc.functionName) +
@@ -9665,9 +9917,22 @@ fun bcCheckReturn(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localT
 // generation decide alike. Two refinements for loans: a Copy value is
 // copied and holds no loan, and the kernel's "var from a place" (kind 3,
 // reported by the ownership checker as O5) is still a borrow here.
+// `(if c { a } else { b }).child`: the field stays with the arm selected.
+fun bcReadsNamedSelection(bc: BorrowCheck, registry: SemanticDeclarationRegistry, program: ProgramNode,
+    expression: ParserExpressionNode) r: Bool {
+    var base = expression
+    var depth = 0
+    while depth < 64 and bcExpressionIsPlaceKind(base) and base.kind != "VarExpr" and
+        base.kind != "Variable" and base.operands.length() > 0 {
+        base = base.operands[0]
+        depth = depth + 1
+    }
+    return bcIsSelection(base) and bcTemporaryOwnership(bc, registry, program, base, 0) != 2
+}
+
 fun bcInitializerKind(bc: BorrowCheck, registry: SemanticDeclarationRegistry, program: ProgramNode, expression: ParserExpressionNode)
     r: Int {
-    if ownershipCastReadsAddress(expression) { return 1 }
+    if ownershipCastReadsAddress(expression) or expression.provenValue { return 1 }
 
 
     let kind = expression.kind
@@ -9705,7 +9970,8 @@ fun bcInitializerKind(bc: BorrowCheck, registry: SemanticDeclarationRegistry, pr
             // binding items()[0] silently discards its global/receiver loan.
             if shape == 3 and expression.operands.length() > 0 and
                 bcExpressionTypeCopy(bc, registry, program, expression) != 1 and
-                bcInitializerKind(bc, registry, program, expression.operands[0]) == 2 {
+                (bcInitializerKind(bc, registry, program, expression.operands[0]) == 2 or
+                    bcReadsNamedSelection(bc, registry, program, expression.operands[0])) {
                 return 2
             }
             return 1
@@ -10215,6 +10481,7 @@ fun bcBindInner(bc: BorrowCheck, registry: SemanticDeclarationRegistry, localTyp
         bcCollectHolds(bc, registry, program, initializer, false, paths, exclusives)
         bindingKind = 2
         if bcBorrowCallHasImplicitBoxSource(bc, registry, program, initializer) or
+            bcBorrowsFromSelectedTemporary(bc, registry, program, initializer, 0) or
             (paths.length() == 0 and
                 bcBorrowCallHasTemporarySource(bc, registry, program, initializer)) {
             // A borrow with nothing to borrow from: the result of a call

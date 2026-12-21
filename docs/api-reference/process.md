@@ -45,7 +45,7 @@ let helperStatus = runProgramRequest("/usr/lib/seen/seen-pkg", requestContent)
 | Function | Signature | Description |
 |----------|-----------|-------------|
 | `processFork()` | `r: Int` | Fork process (returns child PID in parent, 0 in child) |
-| `waitPid(pid: Int, flags: Int)` | `r: Int` | Wait for child (0=blocking, 1=WNOHANG) |
+| `waitPid(pid: Int)` | `r: Int` | Wait for child to end |
 | `processExit(code: Int)` | `Void` | Terminate process |
 | `getPid()` | `r: Int` | Get current process ID |
 

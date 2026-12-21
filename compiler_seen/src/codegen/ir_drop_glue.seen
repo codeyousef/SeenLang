@@ -1,3 +1,8 @@
+import codegen.ir_generic_aggregate.{genericAggregatePreparedClassNameImpl}
+import codegen.ir_module_function_identity.{moduleTransparentAliasImpl}
+import codegen.ir_optimization.{closureValueTagImpl}
+import codegen.ir_virtual_dispatch.{virtualDescriptorMethods}
+import codegen.ir_virtual_dispatch.{virtualDescriptorMethodsType}
 import codegen.ir_module_function_identity.{moduleHostedAggregateKeyImpl, moduleMethodReceiverAliasImpl, moduleNativeStringBuilderTypeImpl, moduleSourceOptionIdentityImpl, moduleSourceOptionPayloadImpl, moduleUserDropSpecializationImpl}
 import typechecker.type_ref.{TypeRef, parseTypeRef, typeRefSubstitute}
 // ir_drop_glue.seen - drop glue and scope-exit drops.
@@ -503,7 +508,7 @@ fun dropCanonicalType(typeName: String) r: String {
     // A niche `C?` is C's handle or 0: C's own glue, which skips a null
     // word, owns it (0.24 WP-7).
     let niche = dropNicheNullableClassType(trimmed)
-    if niche != "" { return niche }
+    if niche != "" { return if dropFunctionValueType(niche) { dropFunctionValueIdentity() } else { niche } }
     if trimmed.endsWith("?") {
         let reference = parseTypeRef(trimmed, 0, 0, "")
         defer { reference.free() }
@@ -713,6 +718,12 @@ fun dropRawNullableLinkType(typeName: String) r: Bool {
 // Returns the payload class name, or "" when `typeName` keeps the box.
 fun dropNicheNullableClassType(typeName: String) r: String {
     let spelling = dropTrim(typeName)
+    if spelling == "" or spelling == "Int" or spelling == "Bool" or
+        spelling == "String" or spelling == "Float" or spelling == "Void" or
+        spelling == "Unknown" or spelling == "Char" or spelling == "Unit" or
+        spelling.startsWith("Array<") {
+        return ""
+    }
     if not spelling.endsWith("?") {
         // An alias of a nullable class (`type MaybeHolder = Holder?`) is that
         // nullable: every site, the caller's argument included, must agree.
@@ -724,9 +735,31 @@ fun dropNicheNullableClassType(typeName: String) r: String {
     }
     let declared = dropTrim(spelling.substring(0, spelling.length() - 1))
     if declared == "" or declared.endsWith("?") { return "" }
+    // `dyn T?` is the trait object's own word, 0 for null.
+    if declared.startsWith("dyn ") { return declared }
+    // So is a nullable function, of `((Int) -> Int)?` (not `(Int) -> Int?`).
+    if declared.startsWith("(") or declared.startsWith("fn(") {
+        let reference = parseTypeRef(spelling, 0, 0, "")
+        defer { reference.free() }
+        if reference.valid and reference.nullable and reference.kind == "function" { return declared }
+        return ""
+    }
     // One identity for every spelling of the class (module-qualified,
     // aliased), so two modules naming it differently still agree.
-    let payload = dropCanonicalType(declared)
+    var payload = dropCanonicalType(declared)
+    if payload == dropFunctionValueIdentity() { return moduleTransparentAliasImpl(declared) }
+    // Option<T>? and Result<T, E>? are boxed nullable wrappers, never niche
+    // classes, even when Option<T>/Result<T, E> is materialized as a concrete
+    // generic aggregate class.
+    if payload.startsWith("Option<") or payload.startsWith("seen_std.src.core.option::Option<") or
+        payload.startsWith("Result<") or payload.startsWith("seen_std.src.core.result::Result<") {
+        return ""
+    }
+    // `G<String>` that was prepared as a class of its own is that class.
+    if payload.contains("<") {
+        let concrete = genericAggregatePreparedClassNameImpl(declared, g_moduleFunctionOwner)
+        if concrete != "" { payload = concrete }
+    }
     if payload == "" or payload.endsWith("?") { return "" }
     if payload.contains("<") or payload.contains(" ") or
         payload.contains("[") or payload.contains("(") { return "" }
@@ -746,6 +779,15 @@ fun dropNicheNullableClassType(typeName: String) r: String {
 
 // A nullable whose word is its value with 0 for null: `Link<T>?` (not
 // owning) or a niche `C?` (owning). Never an Option box.
+fun dropNicheOfPayload(payload: String) r: String {
+    if dropFunctionValueType(payload) { return payload }
+    return dropNicheNullableClassType(payload + "?")
+}
+// Whether `typeName` is a nullable function value.
+fun dropNullableFunctionType(typeName: String) r: Bool {
+    return dropFunctionValueType(dropNicheNullableClassType(typeName))
+}
+
 fun dropNullableDirectWordType(typeName: String) r: Bool {
     let spelling = dropTrim(typeName)
     if spelling.startsWith("Link<") and spelling.endsWith(">?") { return true }
@@ -1044,7 +1086,7 @@ fun dropTypeKind(typeName: String) r: Int {
         // A plain view of a niche `C?` (0.24 WP-7) is the borrowed word:
         // it owns no header.
         if not ownershipIsSourceNullableHeader(typeName) and
-            dropNicheNullableClassType(ownershipNullableHeaderPayload(typeName) + "?") != "" {
+            dropNicheOfPayload(ownershipNullableHeaderPayload(typeName)) != "" {
             return 0
         }
         return 4
@@ -1061,10 +1103,31 @@ fun dropTypeKind(typeName: String) r: Int {
     return 0
 }
 
+// Results of selections (`if`, `when`, and the casts over them) that a
+// reading consumer asked for: each is a borrow of the arm that ran. A named
+// arm keeps its owner and a fresh one is a statement temporary of its own,
+// so nobody parks or drops the result. Registers are per function.
+var g_dropLentResults: Array<String> = Array<String>()
+var g_dropLentResultBase: Int = 0
+var g_dropSavedLentResultBases: Array<Int> = Array<Int>()
+fun dropNoteLentResult(valueReg: String) r: Void {
+    if valueReg.startsWith("%") { g_dropLentResults.push(valueReg) }
+}
+fun dropResultIsLent(valueReg: String) r: Bool {
+    var i = g_dropLentResults.length() - 1
+    while i >= g_dropLentResultBase {
+        if g_dropLentResults[i] == valueReg { return true }
+        i = i - 1
+    }
+    return false
+}
+
 // LLVM type of an owner slot of the given kind.
 fun dropSlotLlvmType(kind: Int, typeName: String) r: String {
     if kind == 9 { return "%" + dropPhysicalType(typeName) }
-    if kind == 2 or kind == 10 or kind == 12 { return "ptr" }
+    if kind == 2 or kind == 10 { return "ptr" }
+    // A nullable function is held as the payload's word, like every `C?`.
+    if kind == 12 and dropNicheNullableClassType(typeName) == "" { return "ptr" }
     return "i64"
 }
 
@@ -1189,7 +1252,7 @@ fun dropAppendRegionalWrapper(output: StringBuilder, typeName: String) r: Void {
     output.append("  %deferred = call i1 @seen_region_defer_drop(ptr %p, ptr @\"" +
         dropHierarchyConcreteName(typeName) + ".__region_drop\")\n")
     output.append("  br i1 %deferred, label %done, label %heap\nheap:\n")
-    output.append("  call void @\"" + typeName + ".__region_drop\"(i64 %h)\n")
+    output.append("  call void @\"" + dropHierarchyConcreteName(typeName) + ".__region_drop\"(i64 %h)\n")
     output.append("  br label %done\ndone:\n  ret void\n}\n\n")
 }
 
@@ -3011,13 +3074,14 @@ fun dropAppendHierarchyDescriptor(output: StringBuilder, typeName: String,
         stateBytes = 8 + flagPaths.length()
     }
     output.append("@\"" + dropHierarchyDescriptorName(typeName) +
-        "\" = linkonce_odr constant { ptr, ptr, i64, i64, i64, ptr, i64, ptr } { ptr @\"" +
+        "\" = linkonce_odr constant { ptr, ptr, i64, i64, i64, ptr, i64, ptr" +
+        virtualDescriptorMethodsType(typeName) + " } { ptr @\"" +
         dropHierarchyConcreteName(typeName) + ".__concrete_drop\", ptr @\"" +
         dropHierarchyConcreteName(typeName) + ".__scoped_drop\", i64 ptrtoint (ptr getelementptr (" +
         layout + ", ptr null, i32 1) to i64), i64 ptrtoint (ptr getelementptr ({ i8, " +
         layout + " }, ptr null, i32 0, i32 1) to i64), i64 " + route + ", " + step +
         ", i64 " + stateBytes.toString() + ", ptr @\"" +
-        dropHierarchyConcreteName(typeName) + ".__region_drop\" }\n\n")
+        dropHierarchyConcreteName(typeName) + ".__region_drop\"" + virtualDescriptorMethods(typeName, dropStructNamesTable()) + " }\n\n")
 }
 
 // The temporary unmigrated closure still uses explicit source teardown.
@@ -3137,7 +3201,7 @@ fun dropAppendNullableViewGlue(output: StringBuilder, typeName: String,
             physicalPayload = reference.canonical()
         }
         if not dropRawNullableLinkType(physicalPayload + "?") and
-            dropNicheNullableClassType(physicalPayload + "?") == "" {
+            dropNicheOfPayload(physicalPayload) == "" {
             let innerDescriptor = ownershipNullableHeaderTypeFor(physicalPayload)
             output.append("  %inner.slot = getelementptr { i1, i64 }, ptr %p, i32 0, i32 1\n")
             output.append("  %inner = load i64, ptr %inner.slot\n")
@@ -3543,9 +3607,19 @@ fun emitDropGlueDefinition(output: StringBuilder, typeName: String) r: Void {
         next = next + 1
         if not dropGlueWasEmitted(current) {
             let kind = dropTypeKind(current)
-            if kind >= 1 and kind <= 8 and not
-                (kind == 1 and dropActiveImmutableValueClass(current)) {
+            let emitsRegional = kind >= 1 and kind <= 8 and not
+                (kind == 1 and dropActiveImmutableValueClass(current))
+            let regionalBodyKey = "__region_body:" + dropHierarchyConcreteName(current)
+            let regionalBodyAlreadyEmitted = emitsRegional and dropGlueWasEmitted(regionalBodyKey)
+            if emitsRegional {
                 dropAppendRegionalWrapper(output, current)
+            }
+            if regionalBodyAlreadyEmitted {
+                dropGlueMarkEmitted(current)
+                continue
+            }
+            if emitsRegional {
+                dropGlueMarkEmitted(regionalBodyKey)
             }
             if kind == 1 {
                 dropGlueMarkEmitted(current)
@@ -3599,16 +3673,16 @@ fun emitDropGlueDefinition(output: StringBuilder, typeName: String) r: Void {
             }
             if kind == 12 {
                 // A function value: a plain code pointer owns nothing; an
-                // environment record (bit 0 set) whose second word is a drop
+                // environment record (closureValueTagImpl set) whose second word is a drop
                 // function is an owned escaping closure (ir_closure_driver).
                 // A frame-backed record has no drop function.
                 dropGlueMarkEmitted(current)
                 output.append("define linkonce_odr " + dropGlueDefinitionMarker(current) +
                     " nounwind {\nentry:\n")
-                output.append("  %tag = and i64 %h, 1\n")
+                output.append("  %tag = and i64 %h, " + closureValueTagImpl() + "\n")
                 output.append("  %closure = icmp ne i64 %tag, 0\n")
                 output.append("  br i1 %closure, label %record, label %done\nrecord:\n")
-                output.append("  %base = and i64 %h, -2\n")
+                output.append("  %base = xor i64 %h, " + closureValueTagImpl() + "\n")
                 output.append("  %env = inttoptr i64 %base to ptr\n")
                 output.append("  %dropslot = getelementptr inbounds ptr, ptr %env, i64 1\n")
                 output.append("  %dropfn = load ptr, ptr %dropslot\n")
@@ -3726,7 +3800,7 @@ fun emitDropValue(output: StringBuilder,
         output.append("  call void @llvm.stackrestore(ptr " + stack + ")\n")
         return
     }
-    if kind == 2 or kind == 10 or kind == 12 {
+    if dropSlotLlvmType(kind, typeName) == "ptr" {
         let handleReg = getNextRegFn(codegenRegBox())
         output.append("  " + handleReg + " = ptrtoint ptr " + valueReg +
             " to i64\n")
@@ -4627,6 +4701,7 @@ fun dropTempDiscardSince(mark: Int) r: Void {
 fun dropResetFunctionState() r: Void {
     while g_dropBorrowedCountSlots.length() > g_dropBorrowedCountBase { g_dropBorrowedCountSlots.pop(); g_dropRefHandleTypes.pop() }
     while g_dropBorrowBindingSlots.length() > g_dropBorrowBindingBase { g_dropBorrowBindingSlots.pop() }
+    while g_dropLentResults.length() > g_dropLentResultBase { g_dropLentResults.pop() }
     g_dropExternalDestructorSlot = ""
     g_dropExternalDestructorType = ""
     g_dropDrainCount = g_dropDrainBase
@@ -4735,6 +4810,8 @@ fun dropEnterNestedFunction() r: Void {
     g_dropBorrowedCountBase = g_dropBorrowedCountSlots.length()
     dropPushSavedInt(g_dropSavedBorrowBindingBases, g_dropSavedDepth, g_dropBorrowBindingBase)
     g_dropBorrowBindingBase = g_dropBorrowBindingSlots.length()
+    dropPushSavedInt(g_dropSavedLentResultBases, g_dropSavedDepth, g_dropLentResultBase)
+    g_dropLentResultBase = g_dropLentResults.length()
     dropPushSavedInt(g_dropSavedDrainBases, g_dropSavedDepth, g_dropDrainBase)
     g_dropDrainBase = g_dropDrainCount
     dropPushSavedInt(g_dropSavedInDestructor, g_dropSavedDepth, g_dropInDestructor)
@@ -4815,6 +4892,8 @@ fun dropLeaveNestedFunction() r: Void {
     g_dropSavedDepth = g_dropSavedDepth - 1
     g_dropBorrowedCountBase = g_dropSavedBorrowedCountBases[g_dropSavedDepth]
     g_dropBorrowBindingBase = g_dropSavedBorrowBindingBases[g_dropSavedDepth]
+    while g_dropLentResults.length() > g_dropLentResultBase { g_dropLentResults.pop() }
+    g_dropLentResultBase = g_dropSavedLentResultBases[g_dropSavedDepth]
     g_dropPlaceBase = g_dropSavedPlaceBases[g_dropSavedDepth]
     g_dropDrainBase = g_dropSavedDrainBases[g_dropSavedDepth]
     g_dropInlineReceiverSlot = g_dropSavedInlineReceiverSlots[g_dropSavedDepth]

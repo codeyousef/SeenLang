@@ -1,16 +1,23 @@
 // ir_when_expression_driver.seen - recursive when-expression lowering.
 
+import codegen.ir_when_arm_gen.{conditionalLendsArmsState}
+import codegen.ir_autofree_state.{dropBorrowedRequestReachesState}
+import codegen.ir_drop_glue.{dropGlueActive}
+import codegen.ir_autofree_state.{dropNoteBorrowedSelectionResultState}
+import codegen.ir_when_arm_gen.{lowerLentConditionalArmState}
+import codegen.ir_when_arm_gen.{setBorrowedPlaceSelection}
 import parser.real_parser.{ParserExpressionNode, StatementNode, cloneParserExpression}
 import str.string.{StringBuilder}
 import codegen.ir_autofree_state.{dropInitializerShapeState, dropUsesMemberwiseCopyState, dropNullableElvisMixedState}
 import codegen.ir_codegen_state.{getSharedCodegenState, setBorrowedExpressionRequest}
 import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl, getFeatureBlockBoxImpl, getFeatureDeferCountImpl, getFeatureErrdeferCountImpl, getFeatureErrdeferTempAllocaImpl}
-import codegen.ir_codegen_global_state.{getBoundedActiveVarCountWithGlobalStateImpl, getBlockTerminatedWithGlobalStateImpl, setBlockTerminatedWithGlobalStateImpl, setActiveVarCountWithGlobalStateImpl, bindNarrowedNamesWithGlobalStateImpl}
+import codegen.ir_codegen_global_state.{getBoundedActiveVarCountWithGlobalStateImpl, getBlockTerminatedWithGlobalStateImpl, setBlockTerminatedWithGlobalStateImpl, setActiveVarCountWithGlobalStateImpl}
 import codegen.ir_codegen_metrics_state.{cseClear}
 import codegen.ir_codegen_type_state.{mapTypeState}
-import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, lowerOwningExpression, inferLoweredExpressionType, lowerCallExpression, prepareLoweredCallArgumentsWithDefaults, lowerEnumConstructor, resetLoweringGenerator, resetLoweringSharedModuleScratch, lowerProgramClasses, lowerProgramTopLevelFunctions, lowerPlainLargeClass, lowerClassNode, lowerFunctionNode, lowerClassMethodFromList, setLowerCurrentClassParentName, resetLoweringLocalCodegenState, collectLoweringVariableDeclarations, clearLoweringActiveBindings, lowerBlock, lowerStatement, isLoweringBlockTerminated, beginLoweringNestedScratch, restoreLoweringNestedScratch, currentLoweringFunctionOptions}
+import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, inferLoweredExpressionType, lowerCallExpression, prepareLoweredCallArgumentsWithDefaults, lowerEnumConstructor, resetLoweringGenerator, resetLoweringSharedModuleScratch, lowerProgramClasses, lowerProgramTopLevelFunctions, lowerPlainLargeClass, lowerClassNode, lowerFunctionNode, lowerClassMethodFromList, setLowerCurrentClassParentName, resetLoweringLocalCodegenState, collectLoweringVariableDeclarations, clearLoweringActiveBindings, lowerBlock, lowerStatement, isLoweringBlockTerminated, beginLoweringNestedScratch, restoreLoweringNestedScratch, currentLoweringFunctionOptions}
 import codegen.ir_optimization.{getNextBlockFn}
-import codegen.ir_when_arm_gen.{emitWhenArmGuardImpl, emitWhenPatternBindingsState, prepareBranchResultValueState}
+import codegen.ir_when_arm_gen.{emitWhenArmGuardImpl, emitWhenPatternBindingsState, lowerConditionalArmState}
+import codegen.ir_type_mapping.{isTopLevelNullableTypeImpl}
 import codegen.ir_when_expr_plan.{pushWhenSubjectImpl, popWhenSubjectImpl, planWhenSubjectImpl, shouldEmitWhenArmGuardImpl, planWhenArmResultImpl, shouldStoreWhenArmResultImpl, shouldBranchWhenArmToEndImpl}
 import codegen.ir_when_pattern_gen.{emitWhenPatternBranchState}
 import codegen.ir_binary_driver.{comparisonOperandTypeState, parkFreshNullableComparisonOperandState}
@@ -18,8 +25,7 @@ import codegen.ir_binary_tail_driver.{emitValueEqualityState}
 import codegen.source_coverage_state.{coverSourceBranch}
 import codegen.ir_return_statement_driver.{generateReturnExpressionState}
 import codegen.ir_value_coercion.{coerceValueForLlvmTargetImpl}
-import codegen.ir_enum_ctor_gen.{isEnumVariantStateImpl}
-import codegen.ir_if_statement_driver.{bindNarrowedPathsState}
+import codegen.ir_if_statement_driver.{bindNarrowedSitesState}
 import codegen.ir_stmt_gen.{emitConditionToI1Impl}
 import codegen.ir_when_result_gen.{finalizeWhenResultImpl}
 
@@ -80,9 +86,10 @@ fun emitWhenArmReturnState(ctx: CodegenLoweringContext,
 }
 
 fun emitWhenArmResultState(ctx: CodegenLoweringContext,
-    arm: ParserExpressionNode,
-    resultLlvm: String, owning: Bool) r: String {
+    expr: ParserExpressionNode, index: Int, resultType: String,
+    resultLlvm: String, owning: Bool, lends: Bool, parks: Bool) r: String {
 
+    let arm = expr.arguments[index]
     let resultPlanSeed = planWhenArmResultImpl(arm.operands.length(), "", 0)
     if resultPlanSeed.resultAction == 0 {
         return ""
@@ -108,16 +115,15 @@ fun emitWhenArmResultState(ctx: CodegenLoweringContext,
         lowerAssignmentArmStatementState(ctx, arm.operands, 1)
         return ""
     }
-    var armResultReg: String = ""
-    if owning { armResultReg = lowerOwningExpression(ctx, armResult) }
-    else { armResultReg = lowerExpression(ctx, armResult) }
+    var prepared: String = ""
+    if lends { prepared = lowerLentConditionalArmState(ctx, expr, index, resultType, parks) }
+    else { prepared = lowerConditionalArmState(ctx, expr, index, resultType, owning) }
     if shouldStoreWhenArmResultImpl(getBlockTerminatedWithGlobalStateImpl()) {
-        let armResultType = inferLoweredExpressionType(ctx, armResult)
-        let prepared = prepareBranchResultValueState(ctx, armResult,
-            armResultReg, armResultType, owning)
-        let armStoreReg = coerceValueForLlvmTargetImpl(getSharedCodegenState().output,
+        if isTopLevelNullableTypeImpl(resultType) { return prepared }
+        let armResultType = inferLoweredExpressionType(ctx,
+            expr.arguments[index].operands[1])
+        return coerceValueForLlvmTargetImpl(getSharedCodegenState().output,
             resultLlvm, armResultType, mapTypeState(armResultType), prepared)
-        return armStoreReg
     }
     return ""
 }
@@ -164,29 +170,23 @@ fun emitWhenConditionBranchState(ctx: CodegenLoweringContext,
         armBodyLabel + ", label %" + nextCheckLabel + "\n")
 }
 
-// `is Name` where Name is no enum variant. A capitalized name written
-// without `is` (`Max ->`, `Limits.Max ->`) carries the value it names in
-// arguments[0] and is compared with `==`. Otherwise it is a type test:
-// IsExpression lowering decides it (a `T?` subject holds a value, or the
-// static type matches).
+// `is Name`, or a capitalized name written without `is` (`North ->`,
+// `Limits.Max ->`), which carries the value it names in arguments[0].
+// IsExpression lowering decides both: a value of the subject's enum, the
+// value the name denotes, or a type test.
 fun emitWhenTypeArmTestState(ctx: CodegenLoweringContext,
     patternExpr: ParserExpressionNode, armBodyLabel: String,
     nextCheckLabel: String) r: Void {
 
     let test = ParserExpressionNode.new()
+    test.kind = "IsExpression"
+    test.literalType = "when"
+    test.literalValue = patternExpr.literalValue
+    let subject = ParserExpressionNode.new()
+    subject.kind = "WhenSubject"
+    test.operands.push(subject)
     if patternExpr.arguments.length() > 0 {
-        test.kind = "Binary"
-        test.operator = "=="
-        let subject = ParserExpressionNode.new()
-        subject.kind = "WhenSubject"
-        test.operands.push(subject)
         test.operands.push(cloneParserExpression(patternExpr.arguments[0]))
-    } else {
-        test.kind = "IsExpression"
-        test.literalValue = patternExpr.literalValue
-        let subject = ParserExpressionNode.new()
-        subject.kind = "WhenSubject"
-        test.operands.push(subject)
     }
     emitWhenConditionBranchState(ctx, test, armBodyLabel, nextCheckLabel)
 }
@@ -205,10 +205,7 @@ fun bindWhenArmNarrowingState(ctx: CodegenLoweringContext,
         names.push(parts[i])
         i = i + 1
     }
-    let _ = bindNarrowedNamesWithGlobalStateImpl(getSharedCodegenState().output, getFeatureRegBoxImpl(),
-        getSharedCodegenState().varNames, getSharedCodegenState().varRegs,
-        getSharedCodegenState().varTypes, names, 0, 0, parts[0])
-    bindNarrowedPathsState(ctx, names, 0, 0, parts[0])
+    bindNarrowedSitesState(ctx, names, 0, 0, parts[0])
     return true
 }
 
@@ -216,8 +213,9 @@ fun generateWhenExpressionState(ctx: CodegenLoweringContext,
     expr: ParserExpressionNode,
     enumVariantNames: String,
     enumVariantTags: String, enumVariantFieldTypes: String,
-    enumVariantCount: Int, owningResult: Bool) r: String {
+    enumVariantCount: Int, owningResult: Bool, borrowedResult: Bool) r: String {
 
+    let placeSelection = setBorrowedPlaceSelection(false)
     let subjectPlan = planWhenSubjectImpl(expr.operands.length())
     var subjectReg = subjectPlan.defaultSubjectReg
     var subjectType = subjectPlan.defaultSubjectType
@@ -225,7 +223,8 @@ fun generateWhenExpressionState(ctx: CodegenLoweringContext,
         // The arms only read the subject (none can name it): a fresh `T?`
         // subject (`when find(k)`, `when a?.n`) is a statement temporary.
         let subject = expr.operands[0]
-        let savedBorrow = setBorrowedExpressionRequest(dropNullableElvisMixedState(ctx, subject))
+        let savedBorrow = setBorrowedExpressionRequest(dropGlueActive() and
+            (dropBorrowedRequestReachesState(subject) or dropNullableElvisMixedState(ctx, subject)))
         subjectReg = lowerExpression(ctx, subject)
         setBorrowedExpressionRequest(savedBorrow)
         subjectType = inferLoweredExpressionType(ctx, subject)
@@ -242,8 +241,10 @@ fun generateWhenExpressionState(ctx: CodegenLoweringContext,
     let resultType = inferLoweredExpressionType(ctx, expr)
     var resultLlvm = mapTypeState(resultType)
     if resultLlvm == "void" { resultLlvm = "i64" }
-    let owning = owningResult or resultType == "String" or dropUsesMemberwiseCopyState(resultType) or
-        dropInitializerShapeState(ctx, expr) > 0
+    let lends = not owningResult and (borrowedResult or placeSelection) and
+        conditionalLendsArmsState(resultType)
+    let owning = not lends and (owningResult or resultType == "String" or
+        dropUsesMemberwiseCopyState(resultType) or dropInitializerShapeState(ctx, expr) > 0)
     var incoming: String = ""
 
     var armIdx = 0
@@ -258,8 +259,7 @@ fun generateWhenExpressionState(ctx: CodegenLoweringContext,
                 comparisonOperandTypeState(expr.operands[0], subjectType),
                 patternExpr, armBodyLabel, nextCheckLabel)
         } else if patternExpr.variableName == "Is" and subjectPlan.shouldEvaluateSubject and
-            patternExpr.operands.length() == 0 and
-            not isEnumVariantStateImpl(patternExpr.literalValue, enumVariantNames, enumVariantCount) {
+            patternExpr.operands.length() == 0 {
             emitWhenTypeArmTestState(ctx, patternExpr, armBodyLabel, nextCheckLabel)
         } else {
             emitWhenPatternBranchState(getSharedCodegenState().output, getFeatureRegBoxImpl(),
@@ -278,7 +278,8 @@ fun generateWhenExpressionState(ctx: CodegenLoweringContext,
         emitWhenPatternBindingsWithState(getSharedCodegenState().output, subjectReg, subjectLlvm,
             patternExpr, getSharedCodegenState().varNames, getSharedCodegenState().varRegs, enumVariantNames,
             enumVariantFieldTypes, enumVariantCount)
-        let armValue = emitWhenArmResultState(ctx, arm, resultLlvm, owning)
+        let armValue = emitWhenArmResultState(ctx, expr, armIdx, resultType, resultLlvm,
+            owning, lends, borrowedResult)
         if narrowed { setActiveVarCountWithGlobalStateImpl(narrowedCount) }
         if shouldBranchWhenArmToEndImpl(getBlockTerminatedWithGlobalStateImpl()) {
             // Nested expressions may end in a different basic block. Give
@@ -309,6 +310,8 @@ fun generateWhenExpressionState(ctx: CodegenLoweringContext,
     incoming = incoming + "[ zeroinitializer, %" + fallthrough + " ]"
     cseClear()
     popWhenSubjectImpl()
-    return finalizeWhenResultImpl(getSharedCodegenState().output, getFeatureRegBoxImpl(), endLabel,
+    let merged = finalizeWhenResultImpl(getSharedCodegenState().output, getFeatureRegBoxImpl(), endLabel,
         incoming, resultLlvm)
+    if lends { dropNoteBorrowedSelectionResultState(merged) }
+    return merged
 }

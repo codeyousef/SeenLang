@@ -204,29 +204,6 @@ fun buildFunctionParameterDeclsImpl(fn: FunctionNode, noAliasEnabled: Bool,
     return paramDecls
 }
 
-fun recordPreRegisteredComptimeParameterImpl(fnName: String,
-    paramName: String, paramIdx: Int, preTypeName: String,
-    comptimeParamFuncNamesBox: Array<String>,
-    comptimeParamCountBox: Array<Int>) r: String {
-
-    ensureFunctionParamMetaStringBoxValue(comptimeParamFuncNamesBox)
-    ensureFunctionParamMetaIntBoxValue(comptimeParamCountBox)
-
-    var effectivePreTypeName = preTypeName
-    if effectivePreTypeName.startsWith("comptime:") {
-        if comptimeParamCountBox[0] == 0 or
-            not comptimeParamFuncNamesBox[0].contains(fnName + "|") {
-
-            comptimeParamFuncNamesBox[0] = comptimeParamFuncNamesBox[0] +
-                fnName + ":" + paramIdx.toString() + ":" + paramName + "|"
-            comptimeParamCountBox[0] = comptimeParamCountBox[0] + 1
-        }
-        effectivePreTypeName = effectivePreTypeName.substring(9,
-            effectivePreTypeName.length())
-    }
-    return effectivePreTypeName
-}
-
 fun recordPreRegisteredDefaultParameterImpl(implFuncName: String,
     paramIdx: Int, rawPreTypeName: String, isNullable: Bool,
     funcDefaultsArrBox: Array<String>) r: Void {
@@ -278,8 +255,7 @@ fun recordPreRegisteredDefaultParameterImpl(implFuncName: String,
 
 fun preRegisterFunctionParametersImpl(fn: FunctionNode, implFuncName: String,
     varNames: Array<String>, varRegs: Array<String>, varTypes: Array<String>,
-    activeVarCountBox: Array<Int>, comptimeNamesBox: Array<String>,
-    comptimeCountBox: Array<Int>, funcDefaultsBox: Array<String>,
+    activeVarCountBox: Array<Int>, funcDefaultsBox: Array<String>,
     dynParamFuncsBox: Array<String>, funcParamCountArrBox: Array<String>)
     r: Void {
 
@@ -302,10 +278,10 @@ fun preRegisterFunctionParametersImpl(fn: FunctionNode, implFuncName: String,
         if preTypeName.startsWith("ref:") {
             preTypeName = preTypeName.substring(4, preTypeName.length())
         }
-        let effectivePreTypeName =
-            recordPreRegisteredComptimeParameterImpl(fn.name, param.name,
-                preParamIdx, preTypeName, comptimeNamesBox,
-                comptimeCountBox)
+        var effectivePreTypeName = preTypeName
+        if effectivePreTypeName.startsWith("comptime:") {
+            effectivePreTypeName = effectivePreTypeName.substring(9, effectivePreTypeName.length())
+        }
         recordPreRegisteredDefaultParameterImpl(implFuncName, preParamIdx,
             rawPreTypeName, param.paramType.isNullable, funcDefaultsBox)
         recordPreRegisteredDynParameterImpl(implFuncName, preParamIdx,

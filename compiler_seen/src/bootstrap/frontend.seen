@@ -9,18 +9,22 @@
 import lexer.lexer.{SeenLexer, newSeenLexerCompat}
 import lexer.interfaces.{Token}
 import lexer.token_type.{SeenTokenType}
+import parser.type_parameter_names.{separateShadowedTypeParameters}
 import parser.real_parser.{setParserPreludeForFile}
 import parser.real_parser.{RealParser, ProgramNode, ItemNode, FunctionNode, ClassNode, StatementNode, ParserExpressionNode, BlockNode, ParamNode, TypeNode, AnnotationNode, newRealParserCompat, getUiCallArgName, clearUiCallArgNames, registerUiCallArgName, parserCallHasTrailingLambda, getUiSlotCount, getUiSlotName, getUiSlotBlock, takeUiSlotBlock, restoreUiSlotBlock}
 import typechecker.interfaces.{TypeChecker, newTypeCheckerCompat}
 import typechecker.interfaces.{TypeError}
 import macro.expander.{MacroExpander, newMacroExpanderCompat}
+import codegen.ir_comptime_eval.{ConstantValue, ConstantScope, ConstantStage, constantUnknown, constantLate, constantTargetProperty, evaluateConstant, judgeConstantStage}
+import parser.real_parser.{parserClosureBlockId, takeParserClosureBlockAt, restoreParserClosureBlockAt}
 import bootstrap.dead_code.{collectDeadCodeWarnings, deadFunctionReferencesName}
 import parser.real_parser.{ImportSymbolNode, instantiateImportedTraitDefaultMethods}
 
 fun frontendEmptyProgramNode() r: ProgramNode {
     return ProgramNode{ items: Array<ItemNode>(),
         importedImplTraits: Array<String>(),
-        importedImplTargets: Array<String>() }
+        importedImplTargets: Array<String>(),
+        implBlocks: Array<String>() }
 }
 
 fun frontendUnknownTypeNode() r: TypeNode {
@@ -166,11 +170,13 @@ fun run_frontend(source: String, fileLabel: String, language: String = "en") r: 
     let tokens = lexer.tokenize()
     frontendAddLexerDiagnostics(result, fileLabel, tokens)
     if result.hasErrors() { return result }
+    separateShadowedTypeParameters(tokens)
 
     let parser: RealParser = newRealParserCompat(tokens)
     var ast = parser.parse()
 
     addFacadeDiagnostics(result, fileLabel, ast)
+    resolveCompileTimeStatements(result, fileLabel, ast)
     if result.hasErrors() {
         result.program = ast
         return result
@@ -266,6 +272,7 @@ fun run_frontend_declarations(source: String, fileLabel: String, language: Strin
     let tokens = lexer.tokenize()
     frontendAddLexerDiagnostics(result, fileLabel, tokens)
     if result.hasErrors() { return result }
+    separateShadowedTypeParameters(tokens)
 
     let parser: RealParser = newRealParserCompat(tokens)
     var program = parser.parseDeclarationsOnly()
@@ -1011,26 +1018,6 @@ fun facadeValidateStatement(result: FrontendResult, fileLabel: String,
             "Use parallel_for item in start..end { ... }.")
     }
 
-    if stmt.kind == "ComptimeAssert" or stmt.kind == "ComptimeIf" {
-        if not frontendComptimeExpressionIsSupported(stmt.expression) {
-            facadeAddDiagnostic(result, fileLabel, "error", "E008",
-                stmt.kind + " condition is not supported by the compile-time evaluator.",
-                "Use literals, compile-time bindings, target predicates, or supported deterministic operators.")
-        }
-    }
-
-    if stmt.kind == "ComptimeAssert" and
-        frontendComptimeExpressionIsDefinitelyFalse(stmt.expression) {
-
-        facadeAddDiagnostic(result, fileLabel, "error", "E008",
-            "compile-time assertion failed.",
-            "Fix the assertion condition; comptime assertions never become runtime exits.")
-    }
-
-    if stmt.kind == "ComptimeBlock" {
-        frontendValidateComptimeBlock(result, fileLabel, stmt.thenBranch)
-    }
-
     if stmt.kind == "UiState" or stmt.kind == "UiComputed" or
         stmt.kind == "UiEffect" {
         if not insideComponent {
@@ -1092,101 +1079,311 @@ fun facadeValidateStatement(result: FrontendResult, fileLabel: String,
     }
 }
 
-fun frontendComptimeExpressionIsSupported(expr: ParserExpressionNode) r: Bool {
-    if expr.kind == "Literal" {
-        return expr.literalType == "Int" or expr.literalType == "Bool" or
-            expr.literalType == "String"
-    }
-    if expr.kind == "Variable" or expr.kind == "VarExpr" {
-        return true
-    }
-    if expr.kind == "MemberAccess" {
-        return expr.literalValue == "target"
-    }
-    if expr.kind == "Binary" {
-        if expr.operands.length() != 2 {
-            return false
-        }
-        let op = expr.operator
-        if op != "+" and op != "-" and op != "*" and op != "/" and
-            op != "==" and op != "!=" and op != "<" and op != ">" and
-            op != "<=" and op != ">=" {
+// ---- Compile-time statements ----
+// Judged once, right after parsing, so every later pass sees ordinary code:
+// a `comptime if` whose condition is known keeps its one live branch, and one
+// on a comptime parameter or an immutable global becomes an ordinary `if`,
+// which LLVM folds for each caller. A `comptime { }` block is run here for its
+// assertions and then stays as a block. Only a condition on a type's layout
+// waits for code generation.
 
-            return false
-        }
-        return frontendComptimeExpressionIsSupported(expr.operands[0]) and
-            frontendComptimeExpressionIsSupported(expr.operands[1])
-    }
-    if expr.kind == "Unary" {
-        return expr.operands.length() == 1 and
-            (expr.operator == "-" or expr.operator == "not" or
-                expr.operator == "!") and
-            frontendComptimeExpressionIsSupported(expr.operands[0])
-    }
-    if expr.kind == "Call" {
-        if expr.callee != "sizeof" and expr.callee != "typeFields" and
-            expr.callee != "typeFieldCount" and
-            expr.callee != "typeFieldSize" and expr.callee != "toString" and
-            expr.callee != "typeFieldName" and
-            expr.callee != "typeFieldType" {
+class ComptimePass {
+    var diagnostics: Array<FrontendDiagnostic>
+    var file: String
+    var scope: ConstantScope
+    var steps: Int
 
-            return false
-        }
-        var i = 0
-        while i < expr.arguments.length() {
-            if not frontendComptimeExpressionIsSupported(expr.arguments[i]) {
-                return false
-            }
-            i = i + 1
-        }
-        return true
+    fun report(message: String, hint: String, line: Int, column: Int) r: Void {
+        this.diagnostics.push(frontendDiagnostic(this.file, line, column, "error",
+            encodeDiagMessage(message, "E008", hint, "", 0)))
     }
-    return false
 }
 
-fun frontendComptimeExpressionIsDefinitelyFalse(expr: ParserExpressionNode)
-    r: Bool {
+fun comptimeReportBlocked(pass: ComptimePass, form: String, stage: ConstantStage, line: Int, column: Int) r: Void {
+    var message = form + " is not supported by the compile-time evaluator"
+    if stage.blocker != "" { message = message + ": `" + stage.blocker + "` is not known at compile time" }
+    pass.report(message, "Use literals, compile-time bindings, target predicates and operators on them.", line, column)
+}
 
-    if expr.kind != "Literal" {
+// 1 when the assertion holds, 2 when only code generation can tell, 0 after
+// an error was reported.
+fun comptimeJudgeAssert(pass: ComptimePass, stmt: StatementNode) r: Int {
+    let stage = ConstantStage.new()
+    judgeConstantStage(stmt.expression, pass.scope, stage)
+    if stage.stage == "layout" { return 2 }
+    let value = evaluateConstant(stmt.expression, pass.scope)
+    if value.kind != "Bool" {
+        comptimeReportBlocked(pass, "the `comptime assert` condition", stage, stmt.line, stmt.column)
+        return 0
+    }
+    if value.number == 1 { return 1 }
+    var message = "compile-time assertion failed"
+    if stmt.condition.kind == "Literal" and stmt.condition.literalType == "String" {
+        message = message + ": " + stmt.condition.literalValue
+    }
+    pass.report(message, "", stmt.line, stmt.column)
+    return 0
+}
+
+// Runs a block's statements; false after an error.
+fun comptimeRunBlock(pass: ComptimePass, block: BlockNode) r: Bool {
+    let mark = pass.scope.names.length()
+    var holds = true
+    var i = 0
+    while holds and i < block.statements.length() {
+        holds = comptimeRunStatement(pass, block.statements[i])
+        i = i + 1
+    }
+    pass.scope.leave(mark)
+    return holds
+}
+
+fun comptimeRunValue(pass: ComptimePass, expr: ParserExpressionNode, line: Int, column: Int) r: ConstantValue {
+    let value = evaluateConstant(expr, pass.scope)
+    if value.kind != "" and value.kind != "late" { return value }
+    let stage = ConstantStage.new()
+    judgeConstantStage(expr, pass.scope, stage)
+    comptimeReportBlocked(pass, "a value in a `comptime` block", stage, line, column)
+    return constantUnknown()
+}
+
+fun comptimeRunStatement(pass: ComptimePass, stmt: StatementNode) r: Bool {
+    pass.steps = pass.steps + 1
+    if pass.steps > 1000000 {
+        pass.report("a `comptime` block ran for more than 1000000 steps", "", stmt.line, stmt.column)
         return false
     }
-    if expr.literalType == "Bool" {
-        return expr.literalValue == "false"
+    let kind = stmt.kind
+    if kind == "Let" or kind == "Var" {
+        let value = comptimeRunValue(pass, stmt.initializer, stmt.line, stmt.column)
+        pass.scope.define(stmt.variableName, value)
+        return value.kind != ""
     }
-    if expr.literalType == "Int" {
-        return expr.literalValue == "0"
+    if (kind == "Expression" or kind == "Assignment") and stmt.expression.kind == "Assignment" and
+        stmt.expression.operands.length() > 0 {
+        var name: String = stmt.expression.variableName
+        if name == "" { name = stmt.expression.literalValue }
+        let value = comptimeRunValue(pass, stmt.expression.operands[0], stmt.line, stmt.column)
+        if value.kind == "" { return false }
+        let found = pass.scope.find(name)
+        if found >= 0 { pass.scope.values[found] = value }
+        return true
     }
+    if kind == "While" or kind == "If" or kind == "ComptimeIf" {
+        while true {
+            pass.steps = pass.steps + 1
+            let condition = if kind == "While" {
+                comptimeRunValue(pass, stmt.loopCondition, stmt.line, stmt.column)
+            } else if kind == "If" {
+                comptimeRunValue(pass, stmt.condition, stmt.line, stmt.column)
+            } else { comptimeRunValue(pass, stmt.expression, stmt.line, stmt.column) }
+            if condition.kind == "" or pass.steps > 1000000 { return condition.kind != "" and comptimeRunStatement(pass, stmt) }
+            if kind != "While" {
+                if condition.number == 1 { return comptimeRunBlock(pass, stmt.thenBranch) }
+                return comptimeRunBlock(pass, stmt.elseBranch)
+            }
+            if condition.number == 0 { return true }
+            if not comptimeRunBlock(pass, stmt.loopBody) { return false }
+        }
+    }
+    if kind == "ComptimeBlock" or kind == "Block" { return comptimeRunBlock(pass, stmt.thenBranch) }
+    if kind == "ComptimeAssert" {
+        let judged = comptimeJudgeAssert(pass, stmt)
+        if judged == 2 {
+            pass.report("a type's layout is not known inside a `comptime` block",
+                "Write the `comptime assert` outside the block.", stmt.line, stmt.column)
+        }
+        return judged == 1
+    }
+    pass.report("Unsupported statement in comptime block: " + kind + ".",
+        "Keep compile-time blocks deterministic and limited to supported bindings, assignments, branches, loops and assertions.",
+        stmt.line, stmt.column)
     return false
 }
 
-fun frontendValidateComptimeBlock(result: FrontendResult, fileLabel: String,
-    block: BlockNode) r: Void {
-
+// The block already ran: what is left is ordinary code.
+fun comptimeSettleBlock(block: BlockNode) r: Void {
     var i = 0
     while i < block.statements.length() {
-        let inner = block.statements[i]
-        var supported = false
-        if inner.kind == "Let" or inner.kind == "Var" {
-            supported = frontendComptimeExpressionIsSupported(inner.initializer)
+        comptimeSettleStatement(block.statements[i])
+        i = i + 1
+    }
+}
+
+fun comptimeMakeIf(stmt: StatementNode) r: Void {
+    stmt.kind = "If"
+    stmt.condition = replace(stmt.expression, ParserExpressionNode.new())
+    comptimeFoldTarget(stmt.condition)
+}
+
+fun comptimeSettleStatement(stmt: StatementNode) r: Void {
+    if stmt.kind == "ComptimeIf" { comptimeMakeIf(stmt) }
+    if stmt.kind == "ComptimeAssert" { comptimeDropAssert(stmt) }
+    if stmt.kind == "ComptimeBlock" { stmt.kind = "Block" }
+    comptimeFoldTarget(stmt.initializer)
+    comptimeFoldTarget(stmt.expression)
+    comptimeFoldTarget(stmt.condition)
+    comptimeFoldTarget(stmt.loopCondition)
+    comptimeSettleBlock(stmt.thenBranch)
+    comptimeSettleBlock(stmt.elseBranch)
+    comptimeSettleBlock(stmt.loopBody)
+}
+
+fun comptimeDropAssert(stmt: StatementNode) r: Void {
+    stmt.kind = "Block"
+    stmt.expression = ParserExpressionNode.new()
+    stmt.condition = ParserExpressionNode.new()
+}
+
+// `target.isLinux` exists at compile time only: write its value.
+fun comptimeFoldTarget(expr: ParserExpressionNode) r: Void {
+    if expr.kind == "MemberAccess" and expr.literalValue == "target" {
+        let value = constantTargetProperty(expr.variableName)
+        if value.kind == "" { return }
+        expr.kind = "Literal"
+        expr.literalType = value.kind
+        expr.variableName = ""
+        if value.kind == "Int" { expr.literalValue = value.number.toString() }
+        else if value.number == 1 { expr.literalValue = "true" }
+        else { expr.literalValue = "false" }
+        return
+    }
+    if expr.kind != "Binary" and expr.kind != "Unary" and expr.kind != "Assignment" { return }
+    var i = 0
+    while i < expr.operands.length() {
+        comptimeFoldTarget(expr.operands[i])
+        i = i + 1
+    }
+}
+
+fun comptimeVisitExpression(pass: ComptimePass, expr: ParserExpressionNode) r: Void {
+    if expr.kind == "None" or expr.kind == "" or expr.kind == "Literal" { return }
+    let mark = pass.scope.names.length()
+    var i = 0
+    if expr.kind == "Closure" {
+        while i < expr.arguments.length() {
+            pass.scope.define(expr.arguments[i].literalValue, constantUnknown())
+            i = i + 1
         }
-        if inner.kind == "Assignment" or inner.kind == "Expression" {
-            supported = inner.expression.kind == "Assignment" and
-                inner.expression.operands.length() > 0 and
-                frontendComptimeExpressionIsSupported(inner.expression.operands[0])
+        let id = parserClosureBlockId(expr)
+        if id >= 0 {
+            let body = takeParserClosureBlockAt(id)
+            comptimeVisitBlock(pass, body)
+            restoreParserClosureBlockAt(id, body)
         }
-        if inner.kind == "While" {
-            supported = frontendComptimeExpressionIsSupported(
-                inner.loopCondition)
-            if supported {
-                frontendValidateComptimeBlock(result, fileLabel,
-                    inner.loopBody)
+        i = 0
+    }
+    while i < expr.operands.length() {
+        comptimeVisitExpression(pass, expr.operands[i])
+        i = i + 1
+    }
+    if expr.kind != "Closure" {
+        i = 0
+        while i < expr.arguments.length() {
+            comptimeVisitExpression(pass, expr.arguments[i])
+            i = i + 1
+        }
+        i = 0
+        while i < getUiSlotCount(expr) {
+            let slot = takeUiSlotBlock(expr, i)
+            comptimeVisitBlock(pass, slot)
+            restoreUiSlotBlock(expr, i, slot)
+            i = i + 1
+        }
+    }
+    pass.scope.leave(mark)
+}
+
+fun comptimeVisitBlock(pass: ComptimePass, block: BlockNode) r: Void {
+    let mark = pass.scope.names.length()
+    var i = 0
+    while i < block.statements.length() {
+        comptimeVisitStatement(pass, block.statements[i])
+        i = i + 1
+    }
+    pass.scope.leave(mark)
+}
+
+fun comptimeVisitStatement(pass: ComptimePass, stmt: StatementNode) r: Void {
+    if stmt.kind == "ComptimeBlock" {
+        pass.steps = 0
+        if comptimeRunBlock(pass, stmt.thenBranch) { comptimeSettleStatement(stmt) }
+        return
+    }
+    if stmt.kind == "ComptimeAssert" {
+        if comptimeJudgeAssert(pass, stmt) == 1 { comptimeDropAssert(stmt) }
+        return
+    }
+    if stmt.kind == "ComptimeIf" {
+        let stage = ConstantStage.new()
+        judgeConstantStage(stmt.expression, pass.scope, stage)
+        let value = evaluateConstant(stmt.expression, pass.scope)
+        if value.kind == "Bool" {
+            if value.number == 1 { comptimeVisitBlock(pass, stmt.thenBranch) }
+            else { comptimeVisitBlock(pass, stmt.elseBranch) }
+            return
+        }
+        if stage.stage == "late" { comptimeMakeIf(stmt) }
+        else if stage.stage != "layout" {
+            comptimeReportBlocked(pass, "the `comptime if` condition", stage, stmt.line, stmt.column)
+            return
+        }
+    }
+    comptimeVisitExpression(pass, stmt.initializer)
+    comptimeVisitExpression(pass, stmt.returnValue)
+    comptimeVisitExpression(pass, stmt.expression)
+    comptimeVisitExpression(pass, stmt.condition)
+    comptimeVisitExpression(pass, stmt.loopCondition)
+    let mark = pass.scope.names.length()
+    let binds = stmt.variableName != ""
+    if binds { pass.scope.define(stmt.variableName, constantUnknown()) }
+    comptimeVisitBlock(pass, stmt.thenBranch)
+    comptimeVisitBlock(pass, stmt.elseBranch)
+    comptimeVisitBlock(pass, stmt.loopBody)
+    if stmt.kind != "Let" and stmt.kind != "Var" { pass.scope.leave(mark) }
+}
+
+fun comptimeVisitFunction(pass: ComptimePass, function: FunctionNode) r: Void {
+    let mark = pass.scope.names.length()
+    var i = 0
+    while i < function.params.length() {
+        if function.params[i].paramType.typeName.startsWith("comptime:") {
+            pass.scope.define(function.params[i].name, constantLate())
+        } else { pass.scope.define(function.params[i].name, constantUnknown()) }
+        i = i + 1
+    }
+    comptimeVisitBlock(pass, function.body)
+    pass.scope.leave(mark)
+}
+
+fun resolveCompileTimeStatements(result: FrontendResult, fileLabel: String, program: ProgramNode) r: Void {
+    let pass = ComptimePass{ diagnostics: Array<FrontendDiagnostic>(), file: fileLabel, scope: ConstantScope.new(), steps: 0 }
+    var i = 0
+    while i < program.items.length() {
+        if program.items[i].itemType == "GlobalVar" {
+            if program.items[i].visibility.startsWith("L") {
+                pass.scope.define(program.items[i].name, constantLate())
+            } else { pass.scope.define(program.items[i].name, constantUnknown()) }
+        }
+        i = i + 1
+    }
+    i = 0
+    while i < program.items.length() {
+        let item = program.items[i]
+        if item.itemType == "Function" { comptimeVisitFunction(pass, item.function) }
+        if item.itemType == "Class" {
+            var m = 0
+            while m < item.classNode.methods.length() {
+                comptimeVisitFunction(pass, item.classNode.methods[m])
+                m = m + 1
             }
         }
-        if not supported {
-            facadeAddDiagnostic(result, fileLabel, "error", "E008",
-                "Unsupported statement in comptime block: " + inner.kind + ".",
-                "Keep compile-time blocks deterministic and limited to supported bindings, assignments, and while loops.")
-        }
+        i = i + 1
+    }
+    i = 0
+    while i < pass.diagnostics.length() {
+        let found = pass.diagnostics[i]
+        result.addDiagnostic(frontendDiagnostic(found.file, found.line, found.column, found.severity, found.message))
         i = i + 1
     }
 }
@@ -1262,8 +1459,8 @@ fun frontendAddUnsupportedPayloadEnumDiagnostics(result: FrontendResult,
                     variant.startsWith("$invalid-payload$:") {
 
                     facadeAddDiagnostic(result, fileLabel, "error", "E014",
-                        "Generic and payload enum syntax is not supported by Seen 0.10.",
-                        "Use unit variants in Seen 0.10; payload enums require Seen 0.11.")
+                        "An enum holds plain names: its values carry no data and it takes no type parameters.",
+                        "Declare a trait and one class for each case, or a class with the enum and the data as fields.")
                     reportedUnsupportedPayload = true
                 }
                 vi = vi + 1

@@ -9,6 +9,9 @@
 3. Every non-extern `fun __name(...) {}` with an empty body, which codegen
    skips as runtime-provided (ir_function_gen.seen), has an explicit
    `declare ... @__name(` in ir_declarations.seen.
+4. Every `__name` the code generator declares with a fixed signature is in
+   semanticRuntimeIntrinsicNames(), so a program's own `extern fun __name`
+   is never emitted as a second declaration.
 """
 import re
 import sys
@@ -67,11 +70,23 @@ def skipped_externs_declared():
                                 "codegen but has no declare in ir_declarations.seen")
 
 
+def fixed_declares_are_intrinsics():
+    registry = (SRC / "typechecker/semantic_registry.seen").read_text()
+    body = re.search(r"fun semanticRuntimeIntrinsicNames\(\)[^{]*\{(.*?)\n\}", registry, re.S).group(1)
+    names = set(re.findall(r"__[A-Za-z0-9_]+", body))
+    for path in sorted((SRC / "codegen").rglob("*.seen")):
+        text = "\n".join(line for _, line in code_lines(path.read_text()))
+        for name in sorted(set(re.findall(r'"declare [^"\n]*?@(__[A-Za-z0-9_]+)\(', text)) - names):
+            failures.append(f"{path.relative_to(ROOT)}: @{name} has a fixed declare but is not in "
+                            "semanticRuntimeIntrinsicNames()")
+
+
 token_type_ordinals()
 parser_get_token_type()
 skipped_externs_declared()
+fixed_declares_are_intrinsics()
 for failure in failures:
     print("FAIL:", failure)
 if failures:
     sys.exit(1)
-print("PASS: agent rules (token ordinals, parser token access, skipped extern declares)")
+print("PASS: agent rules (token ordinals, parser token access, skipped extern declares, runtime intrinsics)")

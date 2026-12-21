@@ -1,0 +1,141 @@
+/// WP-12 mock ROCm (HIP) compute provider contract test.
+/// Proves seen/compute stays vendor-neutral: a third backend (GpuBackend.Hip)
+/// plugs into GpuDeviceProvider and GpuResourceProvider without touching
+/// seen_compute, seen_cuda, or seen_vulkan_compute.
+import seen_compute.backend.{GpuBackend, gpuBackendName, gpuBackendFromName}
+import seen_compute.error.{GpuError, gpuFailure}
+import seen_compute.memory_kind.{GpuMemoryKind}
+import seen_compute.provider.{GpuDeviceProvider, gpuReleaseProvider}
+import seen_compute.resource_provider.{GpuNativeBlock, GpuResourceProvider, GpuResourceProviderHandle}
+import core.result.{Result, Ok, Err}
+
+var g_rocmProvidersReleased: Int = 0
+var g_rocmResourcesReleased: Int = 0
+var g_rocmBlocksDestroyed: Int = 0
+
+class MockRocmResourceProvider {
+    var devId: UInt64
+    var ctxId: UInt64
+    var nextHandle: UInt64
+}
+
+impl GpuResourceProvider for MockRocmResourceProvider {
+    fun backend() r: GpuBackend { return GpuBackend.Hip }
+    fun identity() r: UInt64 { return this.devId }
+    fun contextIdentity() r: UInt64 { return this.ctxId }
+    fun bindingAlignment() r: UInt64 { return 256 as UInt64 }
+
+    fun createBlock(capacity: UInt64, commitLimit: UInt64,
+        kind: GpuMemoryKind) r: Result<GpuNativeBlock, GpuError> {
+        if capacity > commitLimit {
+            return Err<GpuNativeBlock, GpuError>(
+                gpuFailure("rocm.oom", "hipMalloc", "requested capacity exceeds commitLimit"))
+        }
+        let h = this.nextHandle
+        let blk = GpuNativeBlock{
+            buffer: h,
+            memory: h + (1000 as UInt64),
+            capacity: capacity,
+            committedBytes: capacity,
+            bindingAlignment: 256 as UInt64,
+            kind: kind,
+            hostVisible: kind != GpuMemoryKind.DeviceLocal,
+            hostCoherent: kind == GpuMemoryKind.HostCoherent or kind == GpuMemoryKind.Unified
+        }
+        return Ok<GpuNativeBlock, GpuError>(blk)
+    }
+
+    fun destroyBlock(borrow block: GpuNativeBlock) r: Result<Bool, GpuError> {
+        if block.buffer == (0 as UInt64) {
+            return Err<Bool, GpuError>(gpuFailure("rocm.invalid", "hipFree", "null buffer handle"))
+        }
+        g_rocmBlocksDestroyed = g_rocmBlocksDestroyed + 1
+        return Ok<Bool, GpuError>(true)
+    }
+
+    fun release(own this) r: Void {
+        g_rocmResourcesReleased = g_rocmResourcesReleased + 1
+        this.free()
+    }
+}
+
+class MockRocmDeviceProvider {
+    var devId: UInt64
+}
+
+impl GpuDeviceProvider for MockRocmDeviceProvider {
+    fun backend() r: GpuBackend { return GpuBackend.Hip }
+    fun identity() r: UInt64 { return this.devId }
+
+    fun createContext(ordinal: Int) r: Result<UInt64, GpuError> {
+        if ordinal < 0 {
+            return Err<UInt64, GpuError>(gpuFailure("rocm.ordinal", "hipCtxCreate", "negative ordinal"))
+        }
+        return Ok<UInt64, GpuError>((0xA000 + ordinal) as UInt64)
+    }
+
+    fun destroyContext(native: UInt64) r: Result<Bool, GpuError> {
+        if native == (0 as UInt64) {
+            return Err<Bool, GpuError>(gpuFailure("rocm.ctx", "hipCtxDestroy", "null context"))
+        }
+        return Ok<Bool, GpuError>(true)
+    }
+
+    fun resources(native: UInt64, ordinal: Int) r: Result<GpuResourceProviderHandle, GpuError> {
+        let res = MockRocmResourceProvider{
+            devId: this.devId,
+            ctxId: native,
+            nextHandle: (0x5000 + ordinal) as UInt64
+        }
+        return Ok<GpuResourceProviderHandle, GpuError>(GpuResourceProviderHandle.create(res))
+    }
+
+    fun release(own this) r: Void {
+        g_rocmProvidersReleased = g_rocmProvidersReleased + 1
+        this.free()
+    }
+}
+
+fun main() r: Int {
+    let parsed = gpuBackendFromName("hip")
+    if parsed.isErr() { println("FAIL: hip backend name rejected"); return 1 }
+    if gpuBackendName(parsed.unwrap()) != "hip" { println("FAIL: hip backend roundtrip"); return 2 }
+
+    let provider: dyn GpuDeviceProvider = MockRocmDeviceProvider{devId: 42 as UInt64}
+    if provider.backend() != GpuBackend.Hip { println("FAIL: wrong backend"); return 3 }
+    if provider.identity() != (42 as UInt64) { println("FAIL: wrong identity"); return 4 }
+
+    let ctxRes = provider.createContext(0)
+    if ctxRes.isErr() { println("FAIL: createContext"); return 5 }
+    let ctxId = ctxRes.unwrap()
+
+    let handleRes = provider.resources(ctxId, 0)
+    if handleRes.isErr() { println("FAIL: resources"); return 6 }
+    let handle = handleRes.intoOk()
+    if handle.value.backend() != GpuBackend.Hip { println("FAIL: resource backend"); return 7 }
+    if handle.value.bindingAlignment() != (256 as UInt64) { println("FAIL: alignment"); return 8 }
+
+    // Over-limit request must fail cleanly without committing memory.
+    let oom = handle.value.createBlock(4096 as UInt64, 1024 as UInt64, GpuMemoryKind.DeviceLocal)
+    if not oom.isErr() { println("FAIL: expected OOM"); return 9 }
+
+    // Valid block allocation + explicit destruction.
+    let blkRes = handle.value.createBlock(1024 as UInt64, 4096 as UInt64, GpuMemoryKind.HostCoherent)
+    if blkRes.isErr() { println("FAIL: createBlock"); return 10 }
+    let blk = blkRes.intoOk()
+    let destroyed = handle.value.destroyBlock(blk)
+    if destroyed.isErr() { println("FAIL: destroyBlock"); return 11 }
+    blk.free()
+
+    handle.release()
+    let ctxDestroyed = provider.destroyContext(ctxId)
+    if ctxDestroyed.isErr() { println("FAIL: destroyContext"); return 12 }
+    gpuReleaseProvider(provider)
+
+    if g_rocmBlocksDestroyed != 1 or g_rocmResourcesReleased != 1 or g_rocmProvidersReleased != 1 {
+        println("FAIL: cleanup counts blocks={g_rocmBlocksDestroyed} res={g_rocmResourcesReleased} dev={g_rocmProvidersReleased}")
+        return 13
+    }
+    println("PASS: mock ROCm (HIP) compute provider contract")
+    return 0
+}

@@ -1,3 +1,5 @@
+import codegen.ir_drop_glue.{dropNullableFunctionType}
+import codegen.ir_virtual_dispatch.{emitVirtualMethodCallee}
 import codegen.ir_btree_helper_dispatch.{emitBTreeMapHelperMethodImpl}
 import codegen.ir_generic_aggregate.{genericAggregateIsTrustedResultImpl, genericAggregateLoweredResultTypeImpl}
 import codegen.ir_module_function_identity.{g_moduleFunctionOwner}
@@ -25,7 +27,6 @@ import codegen.ir_method_receiver.{quoteIdentIfNeededImpl}
 import codegen.ir_type_dispatch.{emitHashMapHelperMethodImpl, emitHashMapMethodImpl, emitMapMethodImpl, emitStringHashMapFallibleMethodImpl}
 import str.string.{StringBuilder}
 import codegen.ir_generic_aggregate.{genericAggregateNativeCollectionBaseImpl}
-import codegen.ir_module_function_identity.{g_moduleFunctionOwner}
 import codegen.ir_codegen_state.{codegenRegBox}
 import codegen.ir_string_layout.{emitStringPanicImpl}
 
@@ -598,7 +599,7 @@ fun tryGenerateSpecializedInstanceMethodWithTypesImpl(output: StringBuilder,
         let innerType = extractOptionInnerTypeImpl(receiverType, returnTypeStr)
         // A nullable Link or function value is its direct word (null when
         // absent), never a header.
-        let functionPayload = dropFunctionValueTypeState(innerType)
+        let functionPayload = dropFunctionValueTypeState(innerType) or dropNullableFunctionType(receiverType)
         // A niche `C?` (0.24 WP-7) is likewise C's handle or 0.
         if isLinkTypeName(innerType) or functionPayload or
             dropNullableDirectWordType(receiverType) {
@@ -814,8 +815,10 @@ fun emitPreparedFinalMethodDispatchState(output: StringBuilder,
     }
 
     if shouldEmitUserMethod {
-        let result = emitUserMethodCallImpl(output,
-            quoteIdentIfNeededImpl(funcName), llvmReturnType,
+        var callee = emitVirtualMethodCallee(output, instanceTypeName, methodName, receiverLlvmType,
+            normalizedReceiverReg)
+        if callee == "" { callee = quoteIdentIfNeededImpl(funcName) }
+        let result = emitUserMethodCallImpl(output, callee, llvmReturnType,
             receiverLlvmType, normalizedReceiverReg, argRegs, argTypeStrs, 0)
         // Generic method bodies keep their declared word ABI. Restore the
         // instantiated value representation before expression consumers use it.

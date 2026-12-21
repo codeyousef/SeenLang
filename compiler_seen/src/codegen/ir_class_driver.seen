@@ -4,13 +4,12 @@ import codegen.ir_module_function_identity.{g_moduleFunctionOwner}
 
 import parser.real_parser.{ClassNode, FunctionNode}
 import str.string.{StringBuilder}
-import codegen.ir_class_gen_support.{shouldSkipSourceClassMethodImpl, emitInheritedClassMethodThunksImpl, isTraitClassNodeImpl}
-import codegen.ir_class_generated_features.{emitGeneratedClassDecoratorMethodsImpl}
-import codegen.ir_class_gen_support.{prepareGeneratedClassDecoratorSnapshotImpl}
+import codegen.ir_class_gen_support.{shouldSkipSourceClassMethodImpl, isTraitClassNodeImpl}
+import codegen.ir_class_gen_support.{hasHotReloadMarkerMethodImpl}
 import codegen.ir_class_type_alias_state.{emitTraitVtableTypeState, tryHandleTypeAliasClassState}
 import codegen.ir_codegen_state.{getSharedCodegenState}
-import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl, setFeatureCurrentClassParentNameImpl}
-import codegen.ir_codegen_global_state.{getStringConstantPrefixWithGlobalStateImpl, getGlobalStructNamesImpl, getGlobalStructSizesImpl, getGlobalStructMethodNamesImpl, getGlobalStructMethodRetTypesImpl, getGlobalFuncNamesImpl, getGlobalFuncRetTypesImpl}
+import codegen.ir_codegen_feature_state.{setFeatureCurrentClassParentNameImpl}
+import codegen.ir_codegen_global_state.{getGlobalStructNamesImpl, getGlobalStructMethodNamesImpl, getGlobalStructMethodRetTypesImpl, getGlobalFuncNamesImpl, getGlobalFuncRetTypesImpl}
 import codegen.ir_codegen_global_state.{registerClassTraitImplsWithGlobalStateImpl}
 import codegen.ir_decl_features.{generateHotReloadMethodsImpl}
 import codegen.ir_decl_registry.{registerFunctionStateImpl}
@@ -102,20 +101,17 @@ fun generatePlainLargeClassState(ctx: CodegenLoweringContext,
 fun generateClassState(ctx: CodegenLoweringContext,
     classNode: ClassNode, reprCClassNames: String,
     typeAliasNames: String, typeAliasTargets: String, typeAliasCount: Int,
-    enumTypeNames: String, binaryClassNames: String, binaryVersions: String,
-    binaryEndianness: String, binaryClassCount: Int) r: Void {
+    enumTypeNames: String) r: Void {
 
     generateClassFromCodegenState(ctx, classNode,
         reprCClassNames, typeAliasNames, typeAliasTargets, typeAliasCount,
-        enumTypeNames, binaryClassNames, binaryVersions, binaryEndianness,
-        binaryClassCount)
+        enumTypeNames)
 }
 
 fun generateClassFromCodegenState(ctx: CodegenLoweringContext,
     classNode: ClassNode, reprCClassNames: String,
     typeAliasNames: String, typeAliasTargets: String, typeAliasCount: Int,
-    enumTypeNames: String, binaryClassNames: String, binaryVersions: String,
-    binaryEndianness: String, binaryClassCount: Int) r: Void {
+    enumTypeNames: String) r: Void {
 
     let className = classNode.name
     if className == "" or genericBoundTemplateImpl(className, g_moduleFunctionOwner) {
@@ -133,26 +129,11 @@ fun generateClassFromCodegenState(ctx: CodegenLoweringContext,
 
     let isStringBuilder = className == "StringBuilder"
 
-    let decoratorSnapshot =
-        prepareGeneratedClassDecoratorSnapshotImpl(classNode)
     generateRegularClassMethodsState(ctx, classNode, isStringBuilder)
     registerClassTraitImplsWithGlobalStateImpl(className)
 
-    if decoratorSnapshot.isHotReload == 1 {
+    if hasHotReloadMarkerMethodImpl(classNode) {
         generateHotReloadMethodsImpl(getSharedCodegenState().output, classNode)
     }
-
-    emitGeneratedClassDecoratorMethodsImpl(getSharedCodegenState().output, classNode,
-        decoratorSnapshot.decoratorFlags, decoratorSnapshot.packetId,
-        getGlobalStructNamesImpl(), getGlobalStructSizesImpl(),
-        getGlobalStructMethodNamesImpl(), getGlobalStructMethodRetTypesImpl(),
-        getGlobalFuncNamesImpl(), getGlobalFuncRetTypesImpl(),
-        getSharedCodegenState().stringConstants, getStringConstantPrefixWithGlobalStateImpl(),
-        binaryClassNames, binaryVersions, binaryEndianness, binaryClassCount)
-    emitInheritedClassMethodThunksImpl(getSharedCodegenState().output, getFeatureRegBoxImpl(),
-        classNode, getGlobalStructNamesImpl(), getGlobalStructMethodNamesImpl(),
-        getGlobalStructMethodRetTypesImpl(), reprCClassNames, typeAliasNames,
-        typeAliasTargets, typeAliasCount, enumTypeNames)
-
     setFeatureCurrentClassParentNameImpl("")
 }

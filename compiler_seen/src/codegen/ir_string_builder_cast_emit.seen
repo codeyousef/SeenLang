@@ -72,6 +72,14 @@ fun emitStringBuilderMethodImpl(output: StringBuilder,
     return ""
 }
 
+fun castIntegerLlvmType(typeName: String) r: String {
+    if typeName == "Int" or typeName == "UInt64" { return "i64" }
+    if typeName == "Int32" or typeName == "UInt32" { return "i32" }
+    if typeName == "Int16" or typeName == "UInt16" { return "i16" }
+    if typeName == "Int8" or typeName == "UInt8" { return "i8" }
+    return ""
+}
+
 ///
 ============================================================
 emitCastExprImpl — type cast dispatch table
@@ -89,6 +97,11 @@ fun emitCastExprImpl(output: StringBuilder, regBox: Array<Int>, innerReg: String
     if castTarget == "Float64" { castTarget = "Float" }
     if innerType == "Int64" { innerType = "Int" }
     if castTarget == "Int64" { castTarget = "Int" }
+    if innerType == "UInt" { innerType = "UInt64" }
+    if castTarget == "UInt" { castTarget = "UInt64" }
+    // A Char is a word that holds its code point.
+    if innerType == "Char" { innerType = "Int" }
+    if castTarget == "Char" { castTarget = "Int" }
     let cReg = getNextRegFn(regBox)
     // Use flag-based pattern (no early returns from nested ifs — stage1 safe)
     var castDone = 0
@@ -162,17 +175,30 @@ fun emitCastExprImpl(output: StringBuilder, regBox: Array<Int>, innerReg: String
         castResultReg = cReg
         castDone = 1
     }
-    // Int -> Bool
-    if castDone == 0 and innerType == "Int" and castTarget == "Bool" {
-        output.append("  " + cReg + " = trunc i64 " + innerReg + " to i1\n")
+    // Any integer -> Bool: whether it is not zero.
+    if castDone == 0 and castTarget == "Bool" and innerType != "Bool" {
+        let width = castIntegerLlvmType(innerType)
+        if width != "" {
+            output.append("  " + cReg + " = icmp ne " + width + " " + innerReg + ", 0\n")
+            castResultReg = cReg
+            castDone = 1
+        }
+    }
+    // Bool -> Float and Float32: 1.0 or 0.0
+    if castDone == 0 and innerType == "Bool" and (castTarget == "Float" or castTarget == "Float32") {
+        let floating = if castTarget == "Float" { "double" } else { "float" }
+        output.append("  " + cReg + " = uitofp i1 " + innerReg + " to " + floating + "\n")
         castResultReg = cReg
         castDone = 1
     }
-    // Bool -> Int
-    if castDone == 0 and innerType == "Bool" and castTarget == "Int" {
-        output.append("  " + cReg + " = zext i1 " + innerReg + " to i64\n")
-        castResultReg = cReg
-        castDone = 1
+    // Bool -> any integer: 1 or 0.
+    if castDone == 0 and innerType == "Bool" and castTarget != "Bool" {
+        let width = castIntegerLlvmType(castTarget)
+        if width != "" {
+            output.append("  " + cReg + " = zext i1 " + innerReg + " to " + width + "\n")
+            castResultReg = cReg
+            castDone = 1
+        }
     }
     // ptr -> Int
     if castDone == 0 and innerType == "ptr" and castTarget == "Int" {

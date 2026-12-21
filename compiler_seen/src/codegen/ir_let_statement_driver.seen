@@ -1,3 +1,7 @@
+import codegen.ir_autofree_state.{dropBoxOwnedAsDynState}
+import codegen.ir_autofree_state.{castBoxesValueState}
+import codegen.ir_autofree_state.{castMakesTraitObjectState}
+import codegen.ir_optimization.{getNextRegFn}
 import codegen.ir_codegen_state.{getSharedCodegenState}
 import env.env.{getOrDefault}
 import codegen.ir_module_function_identity.{prepareModuleFunctionValueExpressionImpl}
@@ -14,7 +18,7 @@ import parser.real_parser.{StatementNode}
 import str.string.{StringBuilder}
 import codegen.ir_autofree_state.{dropPrepareLetSlotState, dropNoteLetBindingState, dropLetBindsBuilderViewState, dropStringTakeValueState, dropStatementDeclaredWithVarState, dropCastIsHandleViewState, dropNullableElvisOwnsArmsState}
 import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl}
-import codegen.ir_codegen_global_state.{getPendingArrayLiteralTypeWithGlobalStateImpl, setPendingArrayLiteralTypeWithGlobalStateImpl, prepareLetStatementPlanWithGlobalStateImpl, resolveLetPreAllocatedRegWithGlobalStateImpl, getBoundedActiveVarCountWithGlobalStateImpl, setActiveVarCountWithGlobalStateImpl, getGlobalStructNamesImpl, narrowedValueRegWithGlobalStateImpl, narrowedValueTypeWithGlobalStateImpl, narrowPayloadTypeImpl, boxOwnedValueAsDynState, dynBoxTargetTypeImpl}
+import codegen.ir_codegen_global_state.{getPendingArrayLiteralTypeWithGlobalStateImpl, setPendingArrayLiteralTypeWithGlobalStateImpl, prepareLetStatementPlanWithGlobalStateImpl, resolveLetPreAllocatedRegWithGlobalStateImpl, getBoundedActiveVarCountWithGlobalStateImpl, setActiveVarCountWithGlobalStateImpl, getGlobalStructNamesImpl, narrowedValueRegWithGlobalStateImpl, narrowedValueTypeWithGlobalStateImpl, narrowPayloadTypeImpl, dynBoxTargetTypeImpl}
 import codegen.ir_codegen_type_state.{mapTypeState, isClassTypeState, isDataTypeState, getDataTypeSizeState}
 import codegen.ir_type_mapping.{normalizeDeclaredTypeNodeImpl, isTopLevelNullableTypeImpl}
 import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, lowerOwningExpression, inferLoweredExpressionType, lowerCallExpression, prepareLoweredCallArgumentsWithDefaults, lowerEnumConstructor, resetLoweringGenerator, resetLoweringSharedModuleScratch, lowerProgramClasses, lowerProgramTopLevelFunctions, lowerPlainLargeClass, lowerClassNode, lowerFunctionNode, lowerClassMethodFromList, setLowerCurrentClassParentName, resetLoweringLocalCodegenState, collectLoweringVariableDeclarations, clearLoweringActiveBindings, lowerBlock, lowerStatement, isLoweringBlockTerminated, beginLoweringNestedScratch, restoreLoweringNestedScratch, currentLoweringFunctionOptions}
@@ -85,6 +89,7 @@ fun emitLetStatementInitializerState(ctx: CodegenLoweringContext,
         // arm moves into the binding.
         if (dropStatementDeclaredWithVarState(stmt) and not dropCastIsHandleViewState(ctx, stmt.initializer)) or
             stmt.initializer.kind == "Closure" or
+            castMakesTraitObjectState(ctx, stmt.initializer) or castBoxesValueState(ctx, stmt.initializer) or
             dropNullableElvisOwnsArmsState(ctx, stmt.initializer) or
             dropLetElvisOwnsState(ctx, stmt) { valueReg = lowerOwningExpression(ctx, stmt.initializer) }
         else { valueReg = lowerExpression(ctx, stmt.initializer) }
@@ -129,7 +134,7 @@ fun emitLetStatementInitializerState(ctx: CodegenLoweringContext,
     // `let x: dyn Trait = A{..}` (or `dyn Trait?`) boxes the concrete class
     // handle into the trait's fat pointer {data, vtable}, matching dyn
     // returns and arguments; a nullable local then boxes that trait object.
-    var dynValueReg = boxOwnedValueAsDynState(getSharedCodegenState().output,
+    var dynValueReg = dropBoxOwnedAsDynState(getSharedCodegenState().output,
         varType, initializerType, valueReg)
     var dynValueType = initializerType
     if dynValueReg != valueReg { dynValueType = dynBoxTargetTypeImpl(varType) }

@@ -1,0 +1,636 @@
+import math.math.{sin, cos, sqrt}
+import model_asset.{HMODEL_GPU_VERTEX_FLOATS, HMODEL_GPU_VERTEX_TANGENT_OFFSET, HMODEL_VERTEX_FLOATS, HMODEL_VERTEX_TANGENT_OFFSET, ModelAnimationChannel, ModelAsset, ModelInstance, ModelPoseNode, ModelPrimitive, ModelSkinPose, ModelSkinPoseJoint, modelMat4Identity, modelMat4Multiply}
+
+// Reusable CPU pose evaluation and skeletal deformation for HMDL instances.
+
+pub let MODEL_ANIMATION_PATH_TRANSLATION = 0
+pub let MODEL_ANIMATION_PATH_ROTATION = 1
+pub let MODEL_ANIMATION_PATH_SCALE = 2
+pub let MODEL_ANIMATION_INTERPOLATION_LINEAR = 0
+pub let MODEL_ANIMATION_INTERPOLATION_STEP = 1
+pub let MODEL_ANIMATION_INTERPOLATION_CUBIC = 2
+// Authored clips rarely end exactly on their first pose, so looping one pops at
+// the seam. The tail of a looping clip eases into that pose instead.
+pub let MODEL_ANIMATION_LOOP_BLEND_MAX_SECONDS = 0.25
+pub let MODEL_ANIMATION_LOOP_BLEND_MAX_FRACTION = 0.125
+
+pub class ModelAnimationSpan {
+    var firstKey: Int
+    var secondKey: Int
+    var amount: Float
+    var seconds: Float
+
+    static fun single(key: Int) r: ModelAnimationSpan {
+        return ModelAnimationSpan {
+            firstKey: key,
+            secondKey: key,
+            amount: 0.0,
+            seconds: 0.0
+        }
+    }
+}
+
+pub fun modelPoseLocalMatrix(pose: ModelPoseNode) r: Array<Float> {
+    var x = pose.rotationX
+    var y = pose.rotationY
+    var z = pose.rotationZ
+    var w = pose.rotationW
+    let length = (x * x + y * y + z * z + w * w).sqrt()
+    if length > 0.000001 {
+        x = x / length
+        y = y / length
+        z = z / length
+        w = w / length
+    } else {
+        x = 0.0
+        y = 0.0
+        z = 0.0
+        w = 1.0
+    }
+
+    let xx = x * x
+    let yy = y * y
+    let zz = z * z
+    let xy = x * y
+    let xz = x * z
+    let yz = y * z
+    let wx = w * x
+    let wy = w * y
+    let wz = w * z
+    var matrix = modelMat4Identity()
+    matrix.set(0, (1.0 - 2.0 * (yy + zz)) * pose.scaleX)
+    matrix.set(1, (2.0 * (xy + wz)) * pose.scaleX)
+    matrix.set(2, (2.0 * (xz - wy)) * pose.scaleX)
+    matrix.set(4, (2.0 * (xy - wz)) * pose.scaleY)
+    matrix.set(5, (1.0 - 2.0 * (xx + zz)) * pose.scaleY)
+    matrix.set(6, (2.0 * (yz + wx)) * pose.scaleY)
+    matrix.set(8, (2.0 * (xz + wy)) * pose.scaleZ)
+    matrix.set(9, (2.0 * (yz - wx)) * pose.scaleZ)
+    matrix.set(10, (1.0 - 2.0 * (xx + yy)) * pose.scaleZ)
+    matrix.set(12, pose.translationX)
+    matrix.set(13, pose.translationY)
+    matrix.set(14, pose.translationZ)
+    return matrix
+}
+
+pub fun modelMat4AffineInverse(matrix: Array<Float>) r: Array<Float> {
+    let m00 = matrix.get(0)
+    let m01 = matrix.get(4)
+    let m02 = matrix.get(8)
+    let m10 = matrix.get(1)
+    let m11 = matrix.get(5)
+    let m12 = matrix.get(9)
+    let m20 = matrix.get(2)
+    let m21 = matrix.get(6)
+    let m22 = matrix.get(10)
+    let determinant =
+        m00 * (m11 * m22 - m12 * m21) -
+        m01 * (m10 * m22 - m12 * m20) +
+        m02 * (m10 * m21 - m11 * m20)
+    // Only a truly singular matrix falls back. A plain 0.01 scale, as glTF
+    // exports from centimetre rigs carry, has a determinant of exactly 1e-6;
+    // the old 1e-6 cut-off treated it as singular, so a skinned mesh under
+    // such a node rendered at a hundredth of its size.
+    if determinant > -0.000000000000000000000001 && determinant < 0.000000000000000000000001 {
+        return modelMat4Identity()
+    }
+    let inverseDeterminant = 1.0 / determinant
+    let i00 = (m11 * m22 - m12 * m21) * inverseDeterminant
+    let i01 = (m02 * m21 - m01 * m22) * inverseDeterminant
+    let i02 = (m01 * m12 - m02 * m11) * inverseDeterminant
+    let i10 = (m12 * m20 - m10 * m22) * inverseDeterminant
+    let i11 = (m00 * m22 - m02 * m20) * inverseDeterminant
+    let i12 = (m02 * m10 - m00 * m12) * inverseDeterminant
+    let i20 = (m10 * m21 - m11 * m20) * inverseDeterminant
+    let i21 = (m01 * m20 - m00 * m21) * inverseDeterminant
+    let i22 = (m00 * m11 - m01 * m10) * inverseDeterminant
+    let tx = matrix.get(12)
+    let ty = matrix.get(13)
+    let tz = matrix.get(14)
+    var result = modelMat4Identity()
+    result.set(0, i00)
+    result.set(4, i01)
+    result.set(8, i02)
+    result.set(1, i10)
+    result.set(5, i11)
+    result.set(9, i12)
+    result.set(2, i20)
+    result.set(6, i21)
+    result.set(10, i22)
+    result.set(12, -(i00 * tx + i01 * ty + i02 * tz))
+    result.set(13, -(i10 * tx + i11 * ty + i12 * tz))
+    result.set(14, -(i20 * tx + i21 * ty + i22 * tz))
+    return result
+}
+
+pub fun modelInstancePreparePose(instance: ModelInstance, asset: ModelAsset) r: Int {
+    if asset.nodes.length() <= 0 { return 0 }
+    if instance.poseNodes.length() != asset.nodes.length() {
+        instance.poseNodes = Array<ModelPoseNode>()
+        for nodeIndex in 0..asset.nodes.length() {
+            instance.poseNodes.push(ModelPoseNode.fromNode(asset.nodes.get(nodeIndex)))
+        }
+    }
+    if instance.skinPoses.length() != asset.skins.length() {
+        instance.skinPoses = Array<ModelSkinPose>()
+        for skinIndex in 0..asset.skins.length() {
+            var pose = ModelSkinPose.new()
+            let skin = asset.skins.get(skinIndex)
+            for jointIndex in 0..skin.joints.length() {
+                pose.joints.push(ModelSkinPoseJoint.new())
+            }
+            instance.skinPoses.push(pose)
+        }
+    }
+    if instance.skinnedGpuVertices.length() != asset.gpuVertices.length() {
+        instance.skinnedGpuVertices = Array<Float>()
+        for valueIndex in 0..asset.gpuVertices.length() {
+            instance.skinnedGpuVertices.push(asset.gpuVertices.get(valueIndex))
+        }
+    }
+    return 1
+}
+
+pub fun modelAnimationFindSpan(channel: ModelAnimationChannel, time: Float) r: ModelAnimationSpan {
+    if channel.keyCount <= 1 { return ModelAnimationSpan.single(0) }
+    if time <= channel.times.get(0) { return ModelAnimationSpan.single(0) }
+    let lastKey = channel.keyCount - 1
+    if time >= channel.times.get(lastKey) { return ModelAnimationSpan.single(lastKey) }
+    var low = 0
+    var high = lastKey
+    while high - low > 1 {
+        let middle = (low + high) / 2
+        if channel.times.get(middle) <= time {
+            low = middle
+        } else {
+            high = middle
+        }
+    }
+    let firstTime = channel.times.get(low)
+    let secondTime = channel.times.get(high)
+    let seconds = secondTime - firstTime
+    var amount = 0.0
+    if seconds > 0.000001 {
+        amount = (time - firstTime) / seconds
+    }
+    if channel.interpolation == MODEL_ANIMATION_INTERPOLATION_STEP {
+        amount = 0.0
+    }
+    return ModelAnimationSpan {
+        firstKey: low,
+        secondKey: high,
+        amount: amount,
+        seconds: seconds
+    }
+}
+
+pub fun modelAnimationValueAt(
+    channel: ModelAnimationChannel,
+    key: Int,
+    cubicPart: Int,
+    component: Int
+) r: Float {
+    var outputIndex = key
+    if channel.interpolation == MODEL_ANIMATION_INTERPOLATION_CUBIC {
+        outputIndex = key * 3 + cubicPart
+    }
+    return channel.values.get(outputIndex * channel.valueWidth + component)
+}
+
+pub fun modelAnimationSampleComponent(
+    channel: ModelAnimationChannel,
+    span: ModelAnimationSpan,
+    component: Int
+) r: Float {
+    let first = modelAnimationValueAt(channel, span.firstKey, 1, component)
+    if span.firstKey == span.secondKey { return first }
+    let second = modelAnimationValueAt(channel, span.secondKey, 1, component)
+    if channel.interpolation == MODEL_ANIMATION_INTERPOLATION_STEP {
+        return first
+    }
+    let amount = span.amount
+    if channel.interpolation != MODEL_ANIMATION_INTERPOLATION_CUBIC {
+        return first + (second - first) * amount
+    }
+    let amount2 = amount * amount
+    let amount3 = amount2 * amount
+    let firstTangent = modelAnimationValueAt(
+        channel, span.firstKey, 2, component) * span.seconds
+    let secondTangent = modelAnimationValueAt(
+        channel, span.secondKey, 0, component) * span.seconds
+    return (2.0 * amount3 - 3.0 * amount2 + 1.0) * first +
+        (amount3 - 2.0 * amount2 + amount) * firstTangent +
+        (-2.0 * amount3 + 3.0 * amount2) * second +
+        (amount3 - amount2) * secondTangent
+}
+
+pub fun modelAnimationApplyRotation(
+    pose: ModelPoseNode,
+    channel: ModelAnimationChannel,
+    span: ModelAnimationSpan
+) {
+    if channel.valueWidth < 4 { return }
+    var x = modelAnimationValueAt(channel, span.firstKey, 1, 0)
+    var y = modelAnimationValueAt(channel, span.firstKey, 1, 1)
+    var z = modelAnimationValueAt(channel, span.firstKey, 1, 2)
+    var w = modelAnimationValueAt(channel, span.firstKey, 1, 3)
+    if span.firstKey != span.secondKey {
+        if channel.interpolation == MODEL_ANIMATION_INTERPOLATION_CUBIC {
+            x = modelAnimationSampleComponent(channel, span, 0)
+            y = modelAnimationSampleComponent(channel, span, 1)
+            z = modelAnimationSampleComponent(channel, span, 2)
+            w = modelAnimationSampleComponent(channel, span, 3)
+        } else {
+            if channel.interpolation != MODEL_ANIMATION_INTERPOLATION_STEP {
+                var secondX = modelAnimationValueAt(channel, span.secondKey, 1, 0)
+                var secondY = modelAnimationValueAt(channel, span.secondKey, 1, 1)
+                var secondZ = modelAnimationValueAt(channel, span.secondKey, 1, 2)
+                var secondW = modelAnimationValueAt(channel, span.secondKey, 1, 3)
+                let dot = x * secondX + y * secondY + z * secondZ + w * secondW
+                if dot < 0.0 {
+                    secondX = -secondX
+                    secondY = -secondY
+                    secondZ = -secondZ
+                    secondW = -secondW
+                }
+                x = x + (secondX - x) * span.amount
+                y = y + (secondY - y) * span.amount
+                z = z + (secondZ - z) * span.amount
+                w = w + (secondW - w) * span.amount
+            }
+        }
+    }
+    let length = (x * x + y * y + z * z + w * w).sqrt()
+    if length > 0.000001 {
+        pose.rotationX = x / length
+        pose.rotationY = y / length
+        pose.rotationZ = z / length
+        pose.rotationW = w / length
+    }
+}
+
+pub fun modelAnimationApplyChannel(
+    pose: ModelPoseNode,
+    channel: ModelAnimationChannel,
+    time: Float
+) {
+    let span = modelAnimationFindSpan(channel, time)
+    if channel.path == MODEL_ANIMATION_PATH_ROTATION {
+        modelAnimationApplyRotation(pose, channel, span)
+        return
+    }
+    if channel.valueWidth < 3 { return }
+    let x = modelAnimationSampleComponent(channel, span, 0)
+    let y = modelAnimationSampleComponent(channel, span, 1)
+    let z = modelAnimationSampleComponent(channel, span, 2)
+    if channel.path == MODEL_ANIMATION_PATH_TRANSLATION {
+        pose.translationX = x
+        pose.translationY = y
+        pose.translationZ = z
+    } else {
+        if channel.path == MODEL_ANIMATION_PATH_SCALE {
+            pose.scaleX = x
+            pose.scaleY = y
+            pose.scaleZ = z
+        }
+    }
+}
+
+pub fun modelResolvePoseWorldMatrices(instance: ModelInstance, asset: ModelAsset) r: Int {
+    let nodeCount = asset.nodes.length()
+    var resolved = Array<Int>()
+    for index in 0..nodeCount { resolved.push(0) }
+    var remaining = nodeCount
+    var pass = 0
+    while remaining > 0 {
+        if pass > nodeCount { return 0 }
+        var progressed = 0
+        for nodeIndex in 0..nodeCount {
+            if resolved.get(nodeIndex) == 0 {
+                let parentIndex = asset.nodes.get(nodeIndex).parentIndex
+                let localMatrix = modelPoseLocalMatrix(instance.poseNodes.get(nodeIndex))
+                if parentIndex < 0 {
+                    instance.poseNodes[nodeIndex].worldMatrix = localMatrix
+                    resolved.set(nodeIndex, 1)
+                    remaining = remaining - 1
+                    progressed = 1
+                } else {
+                    if parentIndex >= nodeCount { return 0 }
+                    if resolved.get(parentIndex) == 1 {
+                        let worldMatrix = modelMat4Multiply(
+                            instance.poseNodes.get(parentIndex).worldMatrix,
+                            localMatrix
+                        )
+                        instance.poseNodes[nodeIndex].worldMatrix = worldMatrix
+                        resolved.set(nodeIndex, 1)
+                        remaining = remaining - 1
+                        progressed = 1
+                    }
+                }
+            }
+        }
+        if progressed == 0 { return 0 }
+        pass = pass + 1
+    }
+    return 1
+}
+
+pub fun modelUpdateSkinPoseMatrices(instance: ModelInstance, asset: ModelAsset) r: Int {
+    for skinIndex in 0..asset.skins.length() {
+        let skin = asset.skins.get(skinIndex)
+        if instance.skinPoses.get(skinIndex).joints.length() != skin.joints.length() { return 0 }
+        for jointIndex in 0..skin.joints.length() {
+            let joint = skin.joints.get(jointIndex)
+            if joint.nodeIndex < 0 || joint.nodeIndex >= instance.poseNodes.length() {
+                return 0
+            }
+            let jointMatrix = modelMat4Multiply(
+                instance.poseNodes.get(joint.nodeIndex).worldMatrix,
+                joint.inverseBindMatrix
+            )
+            instance.skinPoses[skinIndex].joints[jointIndex].matrix = jointMatrix
+        }
+    }
+    return 1
+}
+
+pub fun modelSkinPrimitive(
+    instance: ModelInstance,
+    asset: ModelAsset,
+    primitive: ModelPrimitive
+) r: Int {
+    let node = asset.nodes.get(primitive.nodeIndex)
+    if node.skinIndex < 0 || node.skinIndex >= instance.skinPoses.length() {
+        return 1
+    }
+    let skinPose = instance.skinPoses.get(node.skinIndex)
+    let inverseMesh = modelMat4AffineInverse(
+        instance.poseNodes.get(primitive.nodeIndex).worldMatrix)
+    let endVertex = primitive.firstVertex + primitive.vertexCount
+    var vertexIndex = primitive.firstVertex
+    while vertexIndex < endVertex {
+        let sourceOffset = vertexIndex * HMODEL_VERTEX_FLOATS
+        let outputOffset = vertexIndex * HMODEL_GPU_VERTEX_FLOATS
+        let px = asset.vertices.get(sourceOffset)
+        let py = asset.vertices.get(sourceOffset + 1)
+        let pz = asset.vertices.get(sourceOffset + 2)
+        let nx = asset.vertices.get(sourceOffset + 3)
+        let ny = asset.vertices.get(sourceOffset + 4)
+        let nz = asset.vertices.get(sourceOffset + 5)
+        let tx = asset.vertices.get(
+            sourceOffset + HMODEL_VERTEX_TANGENT_OFFSET)
+        let ty = asset.vertices.get(
+            sourceOffset + HMODEL_VERTEX_TANGENT_OFFSET + 1)
+        let tz = asset.vertices.get(
+            sourceOffset + HMODEL_VERTEX_TANGENT_OFFSET + 2)
+        let tangentW = asset.vertices.get(
+            sourceOffset + HMODEL_VERTEX_TANGENT_OFFSET + 3)
+        var skinnedX = 0.0
+        var skinnedY = 0.0
+        var skinnedZ = 0.0
+        var skinnedNormalX = 0.0
+        var skinnedNormalY = 0.0
+        var skinnedNormalZ = 0.0
+        var skinnedTangentX = 0.0
+        var skinnedTangentY = 0.0
+        var skinnedTangentZ = 0.0
+        for influence in 0..4 {
+            let jointIndex = asset.vertices.get(sourceOffset + 12 + influence) as Int
+            let weight = asset.vertices.get(sourceOffset + 16 + influence)
+            if weight > 0.0 && jointIndex >= 0 && jointIndex < skinPose.joints.length() {
+                let matrix = skinPose.joints.get(jointIndex).matrix
+                skinnedX = skinnedX + (
+                    matrix.get(0) * px + matrix.get(4) * py +
+                    matrix.get(8) * pz + matrix.get(12)
+                ) * weight
+                skinnedY = skinnedY + (
+                    matrix.get(1) * px + matrix.get(5) * py +
+                    matrix.get(9) * pz + matrix.get(13)
+                ) * weight
+                skinnedZ = skinnedZ + (
+                    matrix.get(2) * px + matrix.get(6) * py +
+                    matrix.get(10) * pz + matrix.get(14)
+                ) * weight
+                skinnedNormalX = skinnedNormalX + (
+                    matrix.get(0) * nx + matrix.get(4) * ny + matrix.get(8) * nz
+                ) * weight
+                skinnedNormalY = skinnedNormalY + (
+                    matrix.get(1) * nx + matrix.get(5) * ny + matrix.get(9) * nz
+                ) * weight
+                skinnedNormalZ = skinnedNormalZ + (
+                    matrix.get(2) * nx + matrix.get(6) * ny + matrix.get(10) * nz
+                ) * weight
+                skinnedTangentX = skinnedTangentX + (
+                    matrix.get(0) * tx + matrix.get(4) * ty + matrix.get(8) * tz
+                ) * weight
+                skinnedTangentY = skinnedTangentY + (
+                    matrix.get(1) * tx + matrix.get(5) * ty + matrix.get(9) * tz
+                ) * weight
+                skinnedTangentZ = skinnedTangentZ + (
+                    matrix.get(2) * tx + matrix.get(6) * ty + matrix.get(10) * tz
+                ) * weight
+            }
+        }
+        let meshX =
+            inverseMesh.get(0) * skinnedX + inverseMesh.get(4) * skinnedY +
+            inverseMesh.get(8) * skinnedZ + inverseMesh.get(12)
+        let meshY =
+            inverseMesh.get(1) * skinnedX + inverseMesh.get(5) * skinnedY +
+            inverseMesh.get(9) * skinnedZ + inverseMesh.get(13)
+        let meshZ =
+            inverseMesh.get(2) * skinnedX + inverseMesh.get(6) * skinnedY +
+            inverseMesh.get(10) * skinnedZ + inverseMesh.get(14)
+        var meshNormalX =
+            inverseMesh.get(0) * skinnedNormalX +
+            inverseMesh.get(4) * skinnedNormalY +
+            inverseMesh.get(8) * skinnedNormalZ
+        var meshNormalY =
+            inverseMesh.get(1) * skinnedNormalX +
+            inverseMesh.get(5) * skinnedNormalY +
+            inverseMesh.get(9) * skinnedNormalZ
+        var meshNormalZ =
+            inverseMesh.get(2) * skinnedNormalX +
+            inverseMesh.get(6) * skinnedNormalY +
+            inverseMesh.get(10) * skinnedNormalZ
+        let normalLength = (
+            meshNormalX * meshNormalX +
+            meshNormalY * meshNormalY +
+            meshNormalZ * meshNormalZ
+        ).sqrt()
+        if normalLength > 0.000001 {
+            meshNormalX = meshNormalX / normalLength
+            meshNormalY = meshNormalY / normalLength
+            meshNormalZ = meshNormalZ / normalLength
+        }
+        var meshTangentX =
+            inverseMesh.get(0) * skinnedTangentX +
+            inverseMesh.get(4) * skinnedTangentY +
+            inverseMesh.get(8) * skinnedTangentZ
+        var meshTangentY =
+            inverseMesh.get(1) * skinnedTangentX +
+            inverseMesh.get(5) * skinnedTangentY +
+            inverseMesh.get(9) * skinnedTangentZ
+        var meshTangentZ =
+            inverseMesh.get(2) * skinnedTangentX +
+            inverseMesh.get(6) * skinnedTangentY +
+            inverseMesh.get(10) * skinnedTangentZ
+        // Keep the tangent orthogonal to the skinned normal. A zero source
+        // tangent stays zero and selects the fragment derivative fallback.
+        let tangentProjection =
+            meshTangentX * meshNormalX +
+            meshTangentY * meshNormalY +
+            meshTangentZ * meshNormalZ
+        meshTangentX = meshTangentX - meshNormalX * tangentProjection
+        meshTangentY = meshTangentY - meshNormalY * tangentProjection
+        meshTangentZ = meshTangentZ - meshNormalZ * tangentProjection
+        let tangentLength = (
+            meshTangentX * meshTangentX +
+            meshTangentY * meshTangentY +
+            meshTangentZ * meshTangentZ
+        ).sqrt()
+        var meshTangentW = 0.0
+        if tangentLength > 0.000001 &&
+           (tangentW > 0.5 || tangentW < -0.5) {
+            meshTangentX = meshTangentX / tangentLength
+            meshTangentY = meshTangentY / tangentLength
+            meshTangentZ = meshTangentZ / tangentLength
+            meshTangentW = tangentW
+        } else {
+            meshTangentX = 0.0
+            meshTangentY = 0.0
+            meshTangentZ = 0.0
+        }
+        instance.skinnedGpuVertices.set(outputOffset, meshX)
+        instance.skinnedGpuVertices.set(outputOffset + 1, meshY)
+        instance.skinnedGpuVertices.set(outputOffset + 2, meshZ)
+        instance.skinnedGpuVertices.set(outputOffset + 3, meshNormalX)
+        instance.skinnedGpuVertices.set(outputOffset + 4, meshNormalY)
+        instance.skinnedGpuVertices.set(outputOffset + 5, meshNormalZ)
+        instance.skinnedGpuVertices.set(
+            outputOffset + HMODEL_GPU_VERTEX_TANGENT_OFFSET,
+            meshTangentX
+        )
+        instance.skinnedGpuVertices.set(
+            outputOffset + HMODEL_GPU_VERTEX_TANGENT_OFFSET + 1,
+            meshTangentY
+        )
+        instance.skinnedGpuVertices.set(
+            outputOffset + HMODEL_GPU_VERTEX_TANGENT_OFFSET + 2,
+            meshTangentZ
+        )
+        instance.skinnedGpuVertices.set(
+            outputOffset + HMODEL_GPU_VERTEX_TANGENT_OFFSET + 3,
+            meshTangentW
+        )
+        vertexIndex = vertexIndex + 1
+    }
+    return 1
+}
+
+pub fun modelAnimationLoopBlendWeight(instance: ModelInstance, duration: Float) r: Float {
+    if instance.loopAnimation != 1 { return 0.0 }
+    if duration <= 0.0 { return 0.0 }
+    var window = duration * MODEL_ANIMATION_LOOP_BLEND_MAX_FRACTION
+    if window > MODEL_ANIMATION_LOOP_BLEND_MAX_SECONDS {
+        window = MODEL_ANIMATION_LOOP_BLEND_MAX_SECONDS
+    }
+    let amount = (instance.animationTime - (duration - window)) / window
+    if amount <= 0.0 { return 0.0 }
+    if amount >= 1.0 { return 1.0 }
+    return amount * amount * (3.0 - 2.0 * amount)
+}
+
+pub fun modelAnimationBlendRotationTo(
+    pose: ModelPoseNode,
+    targetX: Float,
+    targetY: Float,
+    targetZ: Float,
+    targetW: Float,
+    weight: Float
+) {
+    var sign = 1.0
+    let dot = pose.rotationX * targetX + pose.rotationY * targetY +
+        pose.rotationZ * targetZ + pose.rotationW * targetW
+    if dot < 0.0 { sign = -1.0 }
+    let x = pose.rotationX + (targetX * sign - pose.rotationX) * weight
+    let y = pose.rotationY + (targetY * sign - pose.rotationY) * weight
+    let z = pose.rotationZ + (targetZ * sign - pose.rotationZ) * weight
+    let w = pose.rotationW + (targetW * sign - pose.rotationW) * weight
+    let length = (x * x + y * y + z * z + w * w).sqrt()
+    if length > 0.000001 {
+        pose.rotationX = x / length
+        pose.rotationY = y / length
+        pose.rotationZ = z / length
+        pose.rotationW = w / length
+    }
+}
+
+pub fun modelAnimationApplyChannelBlendedToStart(
+    pose: ModelPoseNode,
+    channel: ModelAnimationChannel,
+    time: Float,
+    weight: Float
+) {
+    modelAnimationApplyChannel(pose, channel, 0.0)
+    let startTranslationX = pose.translationX
+    let startTranslationY = pose.translationY
+    let startTranslationZ = pose.translationZ
+    let startRotationX = pose.rotationX
+    let startRotationY = pose.rotationY
+    let startRotationZ = pose.rotationZ
+    let startRotationW = pose.rotationW
+    let startScaleX = pose.scaleX
+    let startScaleY = pose.scaleY
+    let startScaleZ = pose.scaleZ
+    modelAnimationApplyChannel(pose, channel, time)
+    if channel.path == MODEL_ANIMATION_PATH_ROTATION {
+        modelAnimationBlendRotationTo(
+            pose, startRotationX, startRotationY, startRotationZ, startRotationW, weight)
+        return
+    }
+    if channel.path == MODEL_ANIMATION_PATH_TRANSLATION {
+        pose.translationX = pose.translationX + (startTranslationX - pose.translationX) * weight
+        pose.translationY = pose.translationY + (startTranslationY - pose.translationY) * weight
+        pose.translationZ = pose.translationZ + (startTranslationZ - pose.translationZ) * weight
+        return
+    }
+    if channel.path == MODEL_ANIMATION_PATH_SCALE {
+        pose.scaleX = pose.scaleX + (startScaleX - pose.scaleX) * weight
+        pose.scaleY = pose.scaleY + (startScaleY - pose.scaleY) * weight
+        pose.scaleZ = pose.scaleZ + (startScaleZ - pose.scaleZ) * weight
+    }
+}
+
+pub fun modelAnimationEvaluate(instance: ModelInstance, asset: ModelAsset) r: Int {
+    if instance.animationIndex < 0 || instance.animationIndex >= asset.animations.length() {
+        return 0
+    }
+    if modelInstancePreparePose(instance, asset) == 0 { return 0 }
+    for nodeIndex in 0..asset.nodes.length() {
+        instance.poseNodes[nodeIndex].reset(asset.nodes.get(nodeIndex))
+    }
+    let clip = asset.animations.get(instance.animationIndex)
+    let loopBlend = modelAnimationLoopBlendWeight(instance, clip.duration)
+    for channelIndex in 0..clip.channels.length() {
+        let channel = clip.channels.get(channelIndex)
+        if channel.nodeIndex >= 0 && channel.nodeIndex < instance.poseNodes.length() {
+            let animationTime = instance.animationTime
+            ref pose = instance.poseNodes[channel.nodeIndex]
+            if loopBlend > 0.0 {
+                modelAnimationApplyChannelBlendedToStart(
+                    pose, channel, animationTime, loopBlend)
+            } else {
+                modelAnimationApplyChannel(pose, channel, animationTime)
+            }
+        }
+    }
+    if modelResolvePoseWorldMatrices(instance, asset) == 0 { return 0 }
+    if modelUpdateSkinPoseMatrices(instance, asset) == 0 { return 0 }
+    for primitiveIndex in 0..asset.primitives.length() {
+        if modelSkinPrimitive(instance, asset, asset.primitives.get(primitiveIndex)) == 0 {
+            return 0
+        }
+    }
+    instance.poseDirty = 1
+    return 1
+}

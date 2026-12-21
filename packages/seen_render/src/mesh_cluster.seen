@@ -1,0 +1,117 @@
+// Reusable meshlet/cluster metadata helpers.
+
+pub let SEEN_RENDER_MESH_CLUSTER_DEFAULT_MAX_TRIANGLES = 64
+pub let SEEN_RENDER_MESH_CLUSTER_MIN_TRIANGLES = 8
+
+pub class SeenRenderMeshClusterMeta {
+    var firstIndex: Int
+    var indexCount: Int
+    var firstVertex: Int
+    var vertexCount: Int
+    var centerX: Float
+    var centerY: Float
+    var centerZ: Float
+    var radius: Float
+    var lod: Int
+    var flags: Int
+
+    static fun new(firstIndex: Int, indexCount: Int, firstVertex: Int, vertexCount: Int, centerX: Float, centerY: Float, centerZ: Float, radius: Float, lod: Int, flags: Int) r: SeenRenderMeshClusterMeta {
+        return SeenRenderMeshClusterMeta {
+            firstIndex: firstIndex,
+            indexCount: indexCount,
+            firstVertex: firstVertex,
+            vertexCount: vertexCount,
+            centerX: centerX,
+            centerY: centerY,
+            centerZ: centerZ,
+            radius: radius,
+            lod: lod,
+            flags: flags
+        }
+    }
+}
+
+pub class SeenRenderMeshClusterStats {
+    var clusterCount: Int
+    var triangleCount: Int
+    var indexCount: Int
+    var maxTrianglesPerCluster: Int
+    var estimatedVertexCount: Int
+}
+
+pub fun seen_render_mesh_cluster_sanitize_max_triangles(maxTriangles: Int) r: Int {
+    if maxTriangles < SEEN_RENDER_MESH_CLUSTER_MIN_TRIANGLES {
+        return SEEN_RENDER_MESH_CLUSTER_MIN_TRIANGLES
+    }
+    return maxTriangles
+}
+
+pub fun seen_render_mesh_cluster_triangle_count(indexCount: Int) r: Int {
+    if indexCount <= 0 {
+        return 0
+    }
+    return indexCount / 3
+}
+
+pub fun seen_render_mesh_cluster_count(indexCount: Int, maxTriangles: Int) r: Int {
+    let triangles = seen_render_mesh_cluster_triangle_count(indexCount)
+    if triangles <= 0 {
+        return 0
+    }
+    let maxTris = seen_render_mesh_cluster_sanitize_max_triangles(maxTriangles)
+    return (triangles + maxTris - 1) / maxTris
+}
+
+pub fun seen_render_mesh_cluster_first_index(clusterIndex: Int, maxTriangles: Int) r: Int {
+    if clusterIndex <= 0 {
+        return 0
+    }
+    let maxTris = seen_render_mesh_cluster_sanitize_max_triangles(maxTriangles)
+    return clusterIndex * maxTris * 3
+}
+
+pub fun seen_render_mesh_cluster_index_count(indexCount: Int, maxTriangles: Int, clusterIndex: Int) r: Int {
+    if indexCount <= 0 {
+        return 0
+    }
+    if clusterIndex < 0 {
+        return 0
+    }
+    let first = seen_render_mesh_cluster_first_index(clusterIndex, maxTriangles)
+    if first >= indexCount {
+        return 0
+    }
+    let maxIndices = seen_render_mesh_cluster_sanitize_max_triangles(maxTriangles) * 3
+    let remaining = indexCount - first
+    if remaining < maxIndices {
+        return remaining
+    }
+    return maxIndices
+}
+
+pub fun seen_render_mesh_cluster_estimated_vertex_count(indexCount: Int) r: Int {
+    return seen_render_mesh_cluster_triangle_count(indexCount) * 3
+}
+
+pub fun seen_render_mesh_cluster_chunk_radius(chunkWorldSize: Float, lod: Int) r: Float {
+    var radius = chunkWorldSize * 0.8660254
+    if lod >= 2 {
+        radius = radius * 1.15
+    }
+    if lod >= 3 {
+        radius = radius * 1.30
+    }
+    return radius
+}
+
+pub fun seen_render_mesh_cluster_stats(indexCount: Int, maxTriangles: Int) r: SeenRenderMeshClusterStats {
+    let maxTris = seen_render_mesh_cluster_sanitize_max_triangles(maxTriangles)
+    let tris = seen_render_mesh_cluster_triangle_count(indexCount)
+    return SeenRenderMeshClusterStats {
+        clusterCount: seen_render_mesh_cluster_count(indexCount, maxTris),
+        triangleCount: tris,
+        indexCount: indexCount,
+        maxTrianglesPerCluster: maxTris,
+        estimatedVertexCount: seen_render_mesh_cluster_estimated_vertex_count(indexCount)
+    }
+}

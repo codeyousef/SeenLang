@@ -272,11 +272,11 @@ and `clear`. Pops and reads return `Option`.
 Inline-storage vector that avoids heap allocation for small sizes:
 
 ```seen
-let sv = seen_small_vec_new(8)   // inline capacity of 8
-seen_small_vec_push_i64(sv, 42)
-let val = seen_small_vec_get_i64(sv, 0)
-let len = seen_small_vec_length(sv)
-seen_small_vec_clear(sv)
+let small = SmallVec<Int>(8)     // inline capacity of 8
+small.push(42)
+let value = small.get(0)
+let count = small.length()
+small.clear()
 ```
 
 Falls back to heap when inline capacity is exceeded.

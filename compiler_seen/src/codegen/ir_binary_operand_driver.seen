@@ -1,15 +1,21 @@
 // ir_binary_operand_driver.seen - shared binary operand lowering helpers.
 
+import parser.real_parser.{cloneParserExpression}
+import codegen.ir_autofree_state.{dropStringTypeIsEnum}
+import codegen.ir_codegen_type_state.{isClassTypeState}
+import codegen.ir_link_gen.{isLinkTypeName}
+import codegen.ir_codegen_type_state.{isDataTypeState}
 import parser.real_parser.{ParserExpressionNode}
 import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl}
 import codegen.ir_codegen_state.{getSharedCodegenState}
 import codegen.ir_literal_gen.{generateLiteralFree}
 import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpressionInto, inferLoweredExpressionType}
 import codegen.ir_optimization.{getNextRegFn}
-import codegen.ir_string_concat_emit.{exprHasStringConcatMarkerImpl, coerceStringConcatPieceRegImpl}
+import codegen.ir_string_concat_emit.{exprHasStringConcatMarkerImpl}
+import codegen.ir_string_interp_gen.{convertInterpolatedValueToStringImpl}
 import codegen.ir_variable_driver.{generateVariableState}
 import codegen.ir_autofree_state.{dropStringNoteFreshPieceState}
-import codegen.ir_codegen_global_state.{narrowedValueRegWithGlobalStateImpl, narrowedValueTypeWithGlobalStateImpl, narrowDataPayloadLlvmTypeImpl}
+import codegen.ir_codegen_global_state.{narrowedValueRegWithGlobalStateImpl, narrowedValueTypeWithGlobalStateImpl}
 
 fun lowerBinaryOperandState(ctx: CodegenLoweringContext,
     expr: ParserExpressionNode) r: String {
@@ -22,7 +28,7 @@ fun lowerBinaryOperandState(ctx: CodegenLoweringContext,
         // own lowering.
         let narrowedType = narrowedValueTypeWithGlobalStateImpl(getSharedCodegenState().varNames,
             getSharedCodegenState().varTypes, expr)
-        if narrowedType != "" and narrowDataPayloadLlvmTypeImpl(narrowedType) == "" {
+        if narrowedType != "" and not isDataTypeState(narrowedType) {
             let narrowedReg = narrowedValueRegWithGlobalStateImpl(getSharedCodegenState().output,
                 getFeatureRegBoxImpl(), getSharedCodegenState().varNames, getSharedCodegenState().varRegs,
                 narrowedType, expr)
@@ -36,6 +42,26 @@ fun lowerBinaryOperandState(ctx: CodegenLoweringContext,
         return litReg
     }
     return lowerExpressionInto(ctx, expr)
+}
+
+// `expr` where its text is wanted: joined with `+`, interpolated or printed.
+// A T? ("null" or its payload's text), an enum value and a class object are
+// read through `expr.toString()`; a scalar or String is converted in place.
+fun textValueNeedsCallState(ctx: CodegenLoweringContext, expr: ParserExpressionNode) r: Bool {
+    let valueType = inferLoweredExpressionType(ctx, expr)
+    if valueType == "" or valueType == "String" or valueType == "Null" or isLinkTypeName(valueType) or
+        valueType.startsWith("(") or valueType.startsWith("fn(") { return false }
+    return valueType.endsWith("?") or dropStringTypeIsEnum(valueType) or
+        isClassTypeState(valueType) or isDataTypeState(valueType)
+}
+
+fun textValueCallExpression(expr: ParserExpressionNode) r: ParserExpressionNode {
+    let call = ParserExpressionNode.new()
+    call.kind = "MethodCall"
+    call.callee = "toString"
+    call.variableName = "toString"
+    call.operands.push(cloneParserExpression(expr))
+    return call
 }
 
 // A piece of a flattened concatenation is a leaf of the `+` tree walked in
@@ -65,7 +91,8 @@ fun collectStringConcatPieceTypesState(ctx: CodegenLoweringContext,
             false)
         return
     }
-    pieceTypes.push(inferLoweredExpressionType(ctx, expr))
+    if textValueNeedsCallState(ctx, expr) { pieceTypes.push("String") }
+    else { pieceTypes.push(inferLoweredExpressionType(ctx, expr)) }
 }
 
 // cursor[0] is the index of the next piece; resultBox[0] the folded value.
@@ -81,9 +108,12 @@ fun emitStringConcatPiecesState(ctx: CodegenLoweringContext,
         return
     }
     let pieceIdx = cursor[0]
-    let pieceReg = lowerBinaryOperandState(ctx, expr)
-    let pieceStrReg = coerceStringConcatPieceRegImpl(getSharedCodegenState().output,
-        getFeatureRegBoxImpl(), pieceReg, pieceTypes[pieceIdx])
+    var pieceReg: String = ""
+    if textValueNeedsCallState(ctx, expr) { pieceReg = lowerExpressionInto(ctx, textValueCallExpression(expr)) }
+    else { pieceReg = lowerBinaryOperandState(ctx, expr) }
+    let pieceStrReg = if pieceTypes[pieceIdx] == "String" { pieceReg } else {
+        convertInterpolatedValueToStringImpl(getSharedCodegenState().output, pieceReg, pieceTypes[pieceIdx])
+    }
     if pieceStrReg != pieceReg {
         // A converted piece is a fresh String (E6).
         dropStringNoteFreshPieceState(getSharedCodegenState().output, pieceStrReg)

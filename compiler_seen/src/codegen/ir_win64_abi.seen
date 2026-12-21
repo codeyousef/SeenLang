@@ -269,6 +269,15 @@ fun w64PrefixWords(prefix: String, linkage: Bool) r: String {
     return result
 }
 
+// The extension a definition promises for its scalar result, kept on its C
+// ABI entry point.
+fun w64ReturnExtension(prefix: String, wrapperReturn: String, returnType: String) r: String {
+    if wrapperReturn != returnType { return "" }
+    if w64HasWord(prefix, "zeroext") { return "zeroext " }
+    if w64HasWord(prefix, "signext") { return "signext " }
+    return ""
+}
+
 fun w64NaiveName(name: String) r: String {
     if name.startsWith("\"") { return "\"__seen_w64n." + name.substring(1, name.length()) }
     return "__seen_w64n." + name
@@ -513,8 +522,10 @@ fun w64EmitWrapper(sig: W64Signature, names: Array<String>,
             body.append("  ret " + retType + " %w64.r\n")
         }
     }
+    let cReturn = w64CReturn(retType, retClass)
     out.append("define " + w64PrefixWords(sig.prefix, true) +
-        w64CReturn(retType, retClass) + " @" + sig.name + "(" +
+        w64ReturnExtension(sig.prefix, cReturn, retType) +
+        cReturn + " @" + sig.name + "(" +
         w64CParams(sig, retClass, names, bodies, true) + ") {\n")
     out.append(body.toString())
     out.append("}\n")
@@ -867,8 +878,10 @@ fun sysvEmitWrapper(sig: W64Signature, plan: String, out: StringBuilder)
             body.append("  ret " + retType + " %sv.r\n")
         }
     }
+    let cReturn = sysvCReturn(sig, plan)
     out.append("define " + w64PrefixWords(sig.prefix, true) +
-        sysvCReturn(sig, plan) + " @" + sig.name + "(" +
+        w64ReturnExtension(sig.prefix, cReturn, retType) +
+        cReturn + " @" + sig.name + "(" +
         sysvCParams(sig, plan, true) + ") {\n")
     out.append(body.toString())
     out.append("}\n")

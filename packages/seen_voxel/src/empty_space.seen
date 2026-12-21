@@ -1,0 +1,390 @@
+import seen_mem.memory.{MemView, memViewAlloc, memViewFree, memViewNull}
+
+// Empty-space fields over voxel bricks, for skipping air when tracing rays.
+//
+// A brick is 4x4x4 voxels. Two structures are built from it:
+//
+// Chunk brick mask: one bit per brick of a 32^3 chunk (8^3 bricks), set when
+// the brick holds any non-zero voxel byte. It is stored as 32 words that each
+// use their low 16 bits, so no word ever needs the sign bit.
+//
+// Brick field: one packed word per brick of a cubic grid. An empty brick
+// stores an axis-aligned box of empty bricks around itself (nested
+// axis-aligned distance fields, after NAADF, Eurographics 2026) plus a
+// Chebyshev radius to the nearest blocked brick. A ray inside the brick can
+// jump straight to the box exit; the radius is a true lower bound on the
+// distance to anything solid, so it can drive cone-style soft occlusion.
+//
+// Packed word layout (always a non-negative 32-bit value):
+//   bits  0-3  -x extent    bits  4-7  +x extent
+//   bits  8-11 -y extent    bits 12-15 +y extent
+//   bits 16-19 -z extent    bits 20-23 +z extent
+//   bit  24    blocked (brick holds a voxel, or its chunk is not resident)
+//   bits 25-28 Chebyshev radius in bricks: every brick within this many
+//              bricks on each axis is empty (or outside the grid)
+// Extents count bricks beyond the cell itself, so a zero word is a 1x1x1 box.
+// Cells outside the grid count as empty: a ray that leaves the grid has left
+// the traced volume, so the field never needs to know what lies there.
+
+pub let SEEN_VOXEL_BRICK_VOXELS = 4
+pub let SEEN_VOXEL_CHUNK_VOXELS = 32
+pub let SEEN_VOXEL_CHUNK_BRICKS = 8
+pub let SEEN_VOXEL_CHUNK_BRICK_COUNT = 512
+pub let SEEN_VOXEL_CHUNK_BRICK_MASK_WORDS = 32
+pub let SEEN_VOXEL_CHUNK_BRICK_MASK_BYTES = 128
+pub let SEEN_VOXEL_CHUNK_BRICK_MASK_BITS_PER_WORD = 16
+pub let SEEN_VOXEL_FIELD_MAX_EXTENT = 15
+pub let SEEN_VOXEL_FIELD_BLOCKED_BIT = 16777216
+pub let SEEN_VOXEL_FIELD_RADIUS_SHIFT = 25
+
+pub fun seen_voxel_chunk_brick_index(bx: Int, by: Int, bz: Int) r: Int {
+    return bx + by * SEEN_VOXEL_CHUNK_BRICKS + bz * SEEN_VOXEL_CHUNK_BRICKS * SEEN_VOXEL_CHUNK_BRICKS
+}
+
+// True when the 4x4x4 brick at (bx, by, bz) of a 32^3 chunk holds any
+// non-zero byte. A brick row of four voxels is one aligned 32-bit word.
+pub fun seen_voxel_chunk_brick_occupied(chunk: MemView, bx: Int, by: Int, bz: Int) r: Bool {
+    let x0 = bx * SEEN_VOXEL_BRICK_VOXELS
+    let y0 = by * SEEN_VOXEL_BRICK_VOXELS
+    let z0 = bz * SEEN_VOXEL_BRICK_VOXELS
+    var z = z0
+    while z < z0 + SEEN_VOXEL_BRICK_VOXELS {
+        var y = y0
+        while y < y0 + SEEN_VOXEL_BRICK_VOXELS {
+            let offset = x0 + y * SEEN_VOXEL_CHUNK_VOXELS + z * SEEN_VOXEL_CHUNK_VOXELS * SEEN_VOXEL_CHUNK_VOXELS
+            if chunk.loadI32(offset) != 0 {
+                return true
+            }
+            y = y + 1
+        }
+        z = z + 1
+    }
+    return false
+}
+
+// Writes the 32-word brick mask of a 32^3 chunk to out (128 bytes).
+// Brick b = bx + by*8 + bz*64 lives in word b/16, bit b%16.
+pub fun seen_voxel_chunk_brick_mask_write(chunk: MemView, out: MemView) {
+    var word = 0
+    while word < SEEN_VOXEL_CHUNK_BRICK_MASK_WORDS {
+        out.storeI32(word * 4, 0)
+        word = word + 1
+    }
+    if chunk.isNull() {
+        return
+    }
+    var bz = 0
+    while bz < SEEN_VOXEL_CHUNK_BRICKS {
+        var by = 0
+        while by < SEEN_VOXEL_CHUNK_BRICKS {
+            var bx = 0
+            while bx < SEEN_VOXEL_CHUNK_BRICKS {
+                if seen_voxel_chunk_brick_occupied(chunk, bx, by, bz) {
+                    let b = seen_voxel_chunk_brick_index(bx, by, bz)
+                    let w = b / SEEN_VOXEL_CHUNK_BRICK_MASK_BITS_PER_WORD
+                    let bit = b - w * SEEN_VOXEL_CHUNK_BRICK_MASK_BITS_PER_WORD
+                    let current = out.loadI32(w * 4)
+                    out.storeI32(w * 4, current | (1 << bit))
+                }
+                bx = bx + 1
+            }
+            by = by + 1
+        }
+        bz = bz + 1
+    }
+}
+
+pub fun seen_voxel_chunk_brick_mask_test(mask: MemView, bx: Int, by: Int, bz: Int) r: Bool {
+    let b = seen_voxel_chunk_brick_index(bx, by, bz)
+    let w = b / SEEN_VOXEL_CHUNK_BRICK_MASK_BITS_PER_WORD
+    let bit = b - w * SEEN_VOXEL_CHUNK_BRICK_MASK_BITS_PER_WORD
+    return ((mask.loadI32(w * 4) >> bit) & 1) != 0
+}
+
+pub fun seen_voxel_field_pack(negX: Int, posX: Int, negY: Int, posY: Int, negZ: Int, posZ: Int, radius: Int) r: Int {
+    return negX | (posX << 4) | (negY << 8) | (posY << 12) | (negZ << 16) | (posZ << 20) | (radius << SEEN_VOXEL_FIELD_RADIUS_SHIFT)
+}
+
+pub fun seen_voxel_field_extent(word: Int, slot: Int) r: Int {
+    return (word >> (slot * 4)) & 15
+}
+
+pub fun seen_voxel_field_radius(word: Int) r: Int {
+    return (word >> SEEN_VOXEL_FIELD_RADIUS_SHIFT) & 15
+}
+
+pub fun seen_voxel_field_blocked(word: Int) r: Bool {
+    return (word & SEEN_VOXEL_FIELD_BLOCKED_BIT) != 0
+}
+
+// Builds the brick field of an axis^3 brick grid. Callers mark bricks with
+// setBlocked/setChunkMask, then call build to write axis^3 packed words.
+pub class SeenVoxelBrickField {
+    var axis: Int
+    var blocked: MemView
+    var sat: MemView
+
+    static fun new(axis: Int) r: SeenVoxelBrickField {
+        let cells = axis * axis * axis
+        let satAxis = axis + 1
+        return SeenVoxelBrickField {
+            axis: axis,
+            blocked: memViewAlloc(cells),
+            sat: memViewAlloc(satAxis * satAxis * satAxis * 4)
+        }
+    }
+
+    // Releases the raw grids (not Seen objects; automatic drop does not own
+    // them). No copy of either view is used afterwards.
+    fun destroy() {
+        unsafe {
+            if not this.blocked.isNull() { memViewFree(this.blocked) }
+            if not this.sat.isNull() { memViewFree(this.sat) }
+        }
+        this.blocked = memViewNull()
+        this.sat = memViewNull()
+    }
+
+    fun cellIndex(x: Int, y: Int, z: Int) r: Int {
+        return x + y * this.axis + z * this.axis * this.axis
+    }
+
+    fun fillBlocked(value: Int) {
+        let cells = this.axis * this.axis * this.axis
+        var i = 0
+        while i < cells {
+            this.blocked.storeU8(i, value)
+            i = i + 1
+        }
+    }
+
+    fun setBlocked(x: Int, y: Int, z: Int, value: Int) {
+        this.blocked.storeU8(this.cellIndex(x, y, z), value)
+    }
+
+    fun isBlocked(x: Int, y: Int, z: Int) r: Bool {
+        return this.blocked.loadU8(this.cellIndex(x, y, z)) != 0
+    }
+
+    // Copies a chunk's 8^3 brick mask into the grid with its first brick at
+    // (bx0, by0, bz0).
+    fun setChunkMask(bx0: Int, by0: Int, bz0: Int, mask: MemView) {
+        var bz = 0
+        while bz < SEEN_VOXEL_CHUNK_BRICKS {
+            var by = 0
+            while by < SEEN_VOXEL_CHUNK_BRICKS {
+                var bx = 0
+                while bx < SEEN_VOXEL_CHUNK_BRICKS {
+                    var value = 0
+                    if seen_voxel_chunk_brick_mask_test(mask, bx, by, bz) {
+                        value = 1
+                    }
+                    this.setBlocked(bx0 + bx, by0 + by, bz0 + bz, value)
+                    bx = bx + 1
+                }
+                by = by + 1
+            }
+            bz = bz + 1
+        }
+    }
+
+    fun satIndex(x: Int, y: Int, z: Int) r: Int {
+        let satAxis = this.axis + 1
+        return (x + y * satAxis + z * satAxis * satAxis) * 4
+    }
+
+    fun satAt(x: Int, y: Int, z: Int) r: Int {
+        return this.sat.loadI32(this.satIndex(x, y, z))
+    }
+
+    // Summed-volume table: sat(x, y, z) counts blocked cells with all
+    // coordinates below (x, y, z). Row zero on each axis stays zero.
+    fun buildSat() {
+        let satAxis = this.axis + 1
+        var i = 0
+        while i < satAxis * satAxis * satAxis {
+            this.sat.storeI32(i * 4, 0)
+            i = i + 1
+        }
+        var z = 1
+        while z < satAxis {
+            var y = 1
+            while y < satAxis {
+                var x = 1
+                while x < satAxis {
+                    var cell = 0
+                    if this.isBlocked(x - 1, y - 1, z - 1) {
+                        cell = 1
+                    }
+                    let sum = cell
+                        + this.satAt(x - 1, y, z) + this.satAt(x, y - 1, z) + this.satAt(x, y, z - 1)
+                        - this.satAt(x - 1, y - 1, z) - this.satAt(x - 1, y, z - 1) - this.satAt(x, y - 1, z - 1)
+                        + this.satAt(x - 1, y - 1, z - 1)
+                    this.sat.storeI32(this.satIndex(x, y, z), sum)
+                    x = x + 1
+                }
+                y = y + 1
+            }
+            z = z + 1
+        }
+    }
+
+    // Blocked cells inside the inclusive box, clipped to the grid.
+    fun blockedInBox(x0: Int, x1: Int, y0: Int, y1: Int, z0: Int, z1: Int) r: Int {
+        var ax = x0
+        var ay = y0
+        var az = z0
+        var bx = x1
+        var by = y1
+        var bz = z1
+        if ax < 0 { ax = 0 }
+        if ay < 0 { ay = 0 }
+        if az < 0 { az = 0 }
+        if bx > this.axis - 1 { bx = this.axis - 1 }
+        if by > this.axis - 1 { by = this.axis - 1 }
+        if bz > this.axis - 1 { bz = this.axis - 1 }
+        if ax > bx { return 0 }
+        if ay > by { return 0 }
+        if az > bz { return 0 }
+        // Corner offsets into the summed-volume table, upper corners exclusive.
+        let sy = (this.axis + 1) * 4
+        let sz = sy * (this.axis + 1)
+        let p = this.sat
+        let lx = ax * 4
+        let hx = (bx + 1) * 4
+        let ly = ay * sy
+        let hy = (by + 1) * sy
+        let lz = az * sz
+        let hz = (bz + 1) * sz
+        return p.loadI32(hx + hy + hz)
+            - p.loadI32(lx + hy + hz)
+            - p.loadI32(hx + ly + hz)
+            - p.loadI32(hx + hy + lz)
+            + p.loadI32(lx + ly + hz)
+            + p.loadI32(lx + hy + lz)
+            + p.loadI32(hx + ly + lz)
+            - p.loadI32(lx + ly + lz)
+    }
+
+    // Largest r <= 15 with the cube of half-size r around the cell empty.
+    // Emptiness only shrinks as r grows, so a binary search is exact.
+    fun chebyshevRadius(x: Int, y: Int, z: Int) r: Int {
+        var lo = 0
+        var hi = SEEN_VOXEL_FIELD_MAX_EXTENT
+        while lo < hi {
+            let mid = (lo + hi + 1) / 2
+            if this.blockedInBox(x - mid, x + mid, y - mid, y + mid, z - mid, z + mid) == 0 {
+                lo = mid
+            } else {
+                hi = mid - 1
+            }
+        }
+        return lo
+    }
+
+    // Grows one face of the box [x0..x1]x[y0..y1]x[z0..z1] by up to `room`
+    // cells, binary searching the thickest empty slab beyond the face.
+    // axisSel: 0 x, 1 y, 2 z. dirSel: -1 toward lower coordinates, +1 higher.
+    fun growFace(x0: Int, x1: Int, y0: Int, y1: Int, z0: Int, z1: Int, axisSel: Int, dirSel: Int, room: Int) r: Int {
+        var lo = 0
+        var hi = room
+        while lo < hi {
+            let mid = (lo + hi + 1) / 2
+            var ax = x0
+            var bx = x1
+            var ay = y0
+            var by = y1
+            var az = z0
+            var bz = z1
+            if axisSel == 0 {
+                if dirSel < 0 {
+                    ax = x0 - mid
+                    bx = x0 - 1
+                } else {
+                    ax = x1 + 1
+                    bx = x1 + mid
+                }
+            }
+            if axisSel == 1 {
+                if dirSel < 0 {
+                    ay = y0 - mid
+                    by = y0 - 1
+                } else {
+                    ay = y1 + 1
+                    by = y1 + mid
+                }
+            }
+            if axisSel == 2 {
+                if dirSel < 0 {
+                    az = z0 - mid
+                    bz = z0 - 1
+                } else {
+                    az = z1 + 1
+                    bz = z1 + mid
+                }
+            }
+            if this.blockedInBox(ax, bx, ay, by, az, bz) == 0 {
+                lo = mid
+            } else {
+                hi = mid - 1
+            }
+        }
+        return lo
+    }
+
+    // Packed word for one cell: the Chebyshev cube, then each face in turn
+    // pushed out as far as an empty slab allows. Every step keeps the whole
+    // box empty, so the result is always valid; it is not always the largest
+    // possible box, which only costs a few extra jumps.
+    fun cellWord(x: Int, y: Int, z: Int) r: Int {
+        if this.isBlocked(x, y, z) {
+            return SEEN_VOXEL_FIELD_BLOCKED_BIT
+        }
+        let radius = this.chebyshevRadius(x, y, z)
+        let maxE = SEEN_VOXEL_FIELD_MAX_EXTENT
+        if radius >= maxE {
+            return seen_voxel_field_pack(maxE, maxE, maxE, maxE, maxE, maxE, radius)
+        }
+        var nx = radius
+        var px = radius
+        var ny = radius
+        var py = radius
+        var nz = radius
+        var pz = radius
+        // Horizontal faces first: ground-hugging air is wide, not tall.
+        nx = nx + this.growFace(x - nx, x + px, y - ny, y + py, z - nz, z + pz, 0, -1, maxE - nx)
+        px = px + this.growFace(x - nx, x + px, y - ny, y + py, z - nz, z + pz, 0, 1, maxE - px)
+        nz = nz + this.growFace(x - nx, x + px, y - ny, y + py, z - nz, z + pz, 2, -1, maxE - nz)
+        pz = pz + this.growFace(x - nx, x + px, y - ny, y + py, z - nz, z + pz, 2, 1, maxE - pz)
+        py = py + this.growFace(x - nx, x + px, y - ny, y + py, z - nz, z + pz, 1, 1, maxE - py)
+        ny = ny + this.growFace(x - nx, x + px, y - ny, y + py, z - nz, z + pz, 1, -1, maxE - ny)
+        return seen_voxel_field_pack(nx, px, ny, py, nz, pz, radius)
+    }
+
+    // Writes the packed words of z-slices [z0, z1) to out (x fastest,
+    // laid out for the whole grid). Call buildSat first; slices are
+    // independent, so a build can be spread across frames.
+    fun buildSlices(out: MemView, z0: Int, z1: Int) {
+        var zEnd = z1
+        if zEnd > this.axis { zEnd = this.axis }
+        var z = z0
+        while z < zEnd {
+            var y = 0
+            while y < this.axis {
+                var x = 0
+                while x < this.axis {
+                    out.storeI32(this.cellIndex(x, y, z) * 4, this.cellWord(x, y, z))
+                    x = x + 1
+                }
+                y = y + 1
+            }
+            z = z + 1
+        }
+    }
+
+    // Writes all axis^3 packed words (x fastest) to out.
+    fun build(out: MemView) {
+        this.buildSat()
+        this.buildSlices(out, 0, this.axis)
+    }
+}

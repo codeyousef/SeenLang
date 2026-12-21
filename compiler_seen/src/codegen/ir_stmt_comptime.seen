@@ -1,277 +1,51 @@
-// ir_stmt_comptime.seen - comptime statement helper utilities
+// ir_stmt_comptime.seen - constants that need the program's type layouts.
 
-import parser.real_parser.{ParserExpressionNode}
-import str.string.{StringBuilder}
-import codegen.ir_comptime_eval.{registerComptimeVarStateImpl, updateComptimeVarStateImpl, registerComptimeStrVarStateImpl, lookupComptimeVarImpl, evaluateConstExprStrImpl, evaluateConstExprImpl, parseSimpleIntImpl}
-import codegen.ir_codegen_feature_state.{registerComptimeVarWithFeatureStateImpl, updateComptimeVarWithFeatureStateImpl, registerComptimeStrVarWithFeatureStateImpl, evaluateConstExprStrWithFeatureStateImpl, evaluateConstExprWithFeatureStateImpl, lookupComptimeVarWithFeatureStateImpl}
+import parser.real_parser.{ParserExpressionNode, cloneParserExpression}
+import codegen.ir_call_meta.{typeQueryStorageState}
+import codegen.ir_codegen_global_state.{getGlobalStructNamesImpl, getGlobalStructLayoutsImpl, getGlobalStructSizesImpl}
+import codegen.ir_comptime_eval.{ConstantValue, ConstantScope, evaluateConstant}
+import codegen.ir_type_layout.{getLlvmTypeSizeImpl, getLlvmTypeAlignImpl}
 
-class ComptimeRegistryStateSnapshot {
-    var comptimeNames: String
-    var comptimeValues: String
-    var comptimeCount: Int
-    var comptimeStrNames: String
-    var comptimeStrValues: String
-    var comptimeStrCount: Int
-
-    static fun new() r: ComptimeRegistryStateSnapshot {
-        return ComptimeRegistryStateSnapshot{
-            comptimeNames: "",
-            comptimeValues: "",
-            comptimeCount: 0,
-            comptimeStrNames: "",
-            comptimeStrValues: "",
-            comptimeStrCount: 0
-        }
+// Writes the value of every sizeof and alignof into the tree.
+fun foldTypeQueriesState(expr: ParserExpressionNode) r: Void {
+    var i = 0
+    while i < expr.operands.length() {
+        foldTypeQueriesState(expr.operands[i])
+        i = i + 1
     }
-}
-
-fun captureComptimeRegistryStateImpl(comptimeNames: String,
-    comptimeValues: String, comptimeCount: Int, comptimeStrNames: String,
-    comptimeStrValues: String, comptimeStrCount: Int)
-    r: ComptimeRegistryStateSnapshot {
-
-    let snapshot = ComptimeRegistryStateSnapshot.new()
-    snapshot.comptimeNames = comptimeNames
-    snapshot.comptimeValues = comptimeValues
-    snapshot.comptimeCount = comptimeCount
-    snapshot.comptimeStrNames = comptimeStrNames
-    snapshot.comptimeStrValues = comptimeStrValues
-    snapshot.comptimeStrCount = comptimeStrCount
-    return snapshot
-}
-
-fun registerComptimeVarSnapshotImpl(name: String, value: Int,
-    comptimeNames: String, comptimeValues: String, comptimeCount: Int,
-    comptimeStrNames: String, comptimeStrValues: String,
-    comptimeStrCount: Int) r: ComptimeRegistryStateSnapshot {
-
-    let comptimeNamesBox = Array<String>()
-    comptimeNamesBox.push(comptimeNames)
-    let comptimeValuesBox = Array<String>()
-    comptimeValuesBox.push(comptimeValues)
-    let comptimeCountBox = Array<Int>()
-    comptimeCountBox.push(comptimeCount)
-    registerComptimeVarStateImpl(name, value, comptimeNamesBox,
-        comptimeValuesBox, comptimeCountBox)
-    return captureComptimeRegistryStateImpl(comptimeNamesBox[0],
-        comptimeValuesBox[0], comptimeCountBox[0], comptimeStrNames,
-        comptimeStrValues, comptimeStrCount)
-}
-
-fun updateComptimeVarSnapshotImpl(name: String, value: Int,
-    comptimeNames: String, comptimeValues: String, comptimeCount: Int,
-    comptimeStrNames: String, comptimeStrValues: String,
-    comptimeStrCount: Int) r: ComptimeRegistryStateSnapshot {
-
-    let comptimeValuesBox = Array<String>()
-    comptimeValuesBox.push(comptimeValues)
-    updateComptimeVarStateImpl(name, value, comptimeNames,
-        comptimeValuesBox, comptimeCount)
-    return captureComptimeRegistryStateImpl(comptimeNames,
-        comptimeValuesBox[0], comptimeCount, comptimeStrNames,
-        comptimeStrValues, comptimeStrCount)
-}
-
-fun registerComptimeStrVarSnapshotImpl(name: String, value: String,
-    comptimeNames: String, comptimeValues: String, comptimeCount: Int,
-    comptimeStrNames: String, comptimeStrValues: String,
-    comptimeStrCount: Int) r: ComptimeRegistryStateSnapshot {
-
-    let comptimeStrNamesBox = Array<String>()
-    comptimeStrNamesBox.push(comptimeStrNames)
-    let comptimeStrValuesBox = Array<String>()
-    comptimeStrValuesBox.push(comptimeStrValues)
-    let comptimeStrCountBox = Array<Int>()
-    comptimeStrCountBox.push(comptimeStrCount)
-    registerComptimeStrVarStateImpl(name, value, comptimeStrNamesBox,
-        comptimeStrValuesBox, comptimeStrCountBox)
-    return captureComptimeRegistryStateImpl(comptimeNames, comptimeValues,
-        comptimeCount, comptimeStrNamesBox[0], comptimeStrValuesBox[0],
-        comptimeStrCountBox[0])
-}
-
-fun applyComptimeRegistryStateSnapshotImpl(state: ComptimeRegistryStateSnapshot)
-    r: Void {
-}
-
-fun registerComptimeVarState(name: String, value: Int) r: Void {
-    registerComptimeVarWithFeatureStateImpl(name, value)
-}
-
-fun updateComptimeVarState(name: String, value: Int) r: Void {
-    updateComptimeVarWithFeatureStateImpl(name, value)
-}
-
-fun registerComptimeStrVarState(name: String, value: String) r: Void {
-    registerComptimeStrVarWithFeatureStateImpl(name, value)
-}
-
-fun evaluateConstExprStrState(expr: ParserExpressionNode) r: String {
-    return evaluateConstExprStrWithFeatureStateImpl(expr)
-}
-
-fun evaluateConstExprState(expr: ParserExpressionNode) r: Int {
-    return evaluateConstExprWithFeatureStateImpl(expr)
-}
-
-fun lookupComptimeVarState(name: String) r: Int {
-    return lookupComptimeVarWithFeatureStateImpl(name)
-}
-
-fun parseSimpleIntState(s: String) r: Int {
-    return parseSimpleIntImpl(s)
-}
-
-fun classifyComptimeStatementKindImpl(stmtKind: String) r: Int {
-    if stmtKind == "Let" or stmtKind == "Var" {
-        return 1
+    let size = expr.callee.startsWith("sizeof<")
+    if expr.kind != "Call" or not size and not expr.callee.startsWith("alignof<") { return }
+    let open = expr.callee.indexOf("<", 0)
+    let storage = typeQueryStorageState(expr.callee.substring(open + 1, expr.callee.length() - 1))
+    let value = if size {
+        getLlvmTypeSizeImpl(storage, getGlobalStructNamesImpl(), getGlobalStructLayoutsImpl(), getGlobalStructSizesImpl())
+    } else {
+        getLlvmTypeAlignImpl(storage, getGlobalStructNamesImpl(), getGlobalStructLayoutsImpl(), getGlobalStructSizesImpl())
     }
-    if stmtKind == "Assignment" or stmtKind == "Expression" {
-        return 2
+    if value <= 0 { return }
+    expr.kind = "Literal"
+    expr.literalType = "Int"
+    expr.literalValue = value.toString()
+}
+
+fun evaluateConstantState(expr: ParserExpressionNode) r: ConstantValue {
+    let folded = cloneParserExpression(expr)
+    foldTypeQueriesState(folded)
+    return evaluateConstant(folded, ConstantScope.new())
+}
+
+// The condition of a `comptime if` or `comptime assert`.
+fun constantConditionState(expr: ParserExpressionNode, form: String) r: Bool {
+    let value = evaluateConstantState(expr)
+    if value.kind != "Bool" {
+        abort("error[E008]: `" + form + "` condition is not supported by the compile-time evaluator")
     }
-    if stmtKind == "While" {
-        return 3
-    }
-    return 0
+    return value.number == 1
 }
 
-fun shouldProcessComptimeLetImpl(action: Int) r: Bool {
-    return action == 1
-}
-
-fun shouldRegisterComptimeIntValueImpl(value: Int) r: Bool {
-    return value != -9999999
-}
-
-fun shouldRegisterComptimeStringValueImpl(value: String) r: Bool {
-    return value != "__EVAL_FAIL__"
-}
-
-fun shouldProcessComptimeAssignmentImpl(action: Int,
-    exprKind: String) r: Bool {
-
-    return action == 2 and exprKind == "Assignment"
-}
-
-fun shouldApplyComptimeAssignmentUpdateImpl(targetName: String,
-    value: Int) r: Bool {
-
-    return targetName != "" and value != -9999999
-}
-
-fun shouldProcessComptimeWhileImpl(action: Int) r: Bool {
-    return action == 3
-}
-
-fun shouldContinueComptimeWhileImpl(condVal: Int) r: Bool {
-    return condVal != 0 and condVal != -9999999
-}
-
-fun shouldEmitRuntimeComptimeStatementImpl(action: Int) r: Bool {
-    // Compile-time blocks are never a runtime fallback. Unsupported
-    // statements are rejected by the frontend before lowering.
-    return false
-}
-
-fun resolveComptimeAssignmentTargetImpl(assignExpr: ParserExpressionNode)
-    r: String {
-
-    if assignExpr.variableName != "" {
-        return assignExpr.variableName
-    }
-    return assignExpr.literalValue
-}
-
-fun emitComptimeIntNoteImpl(output: StringBuilder, prefix: String, name: String,
-    value: Int) r: Void {
-
-    output.append("  ; comptime " + prefix + name + " = " + value.toString() +
-        "\n")
-}
-
-fun emitComptimeStringNoteImpl(output: StringBuilder, prefix: String,
-    name: String, value: String) r: Void {
-
-    output.append("  ; comptime " + prefix + name + " = \"" + value + "\"\n")
-}
-
-fun emitComptimeWhileUnrolledNoteImpl(output: StringBuilder, iterCount: Int)
-    r: Void {
-
-    output.append("  ; comptime while unrolled " + iterCount.toString() +
-        " iterations\n")
-}
-
-fun resolveComptimeAssertMessageImpl(conditionExpr: ParserExpressionNode)
-    r: String {
-
-    if conditionExpr.kind == "Literal" and
-        conditionExpr.literalType == "String" {
-        return conditionExpr.literalValue
-    }
-    return "comptime assertion failed"
-}
-
-fun emitComptimeAssertFailureNoteImpl(output: StringBuilder, msg: String)
-    r: Void {
-
-    output.append("  ; COMPTIME ASSERT FAILED: " + msg + "\n")
-}
-
-fun emitComptimeAssertAbortImpl(output: StringBuilder, msgReg: String)
-    r: Void {
-
-    output.append("  " + msgReg +
-        " = call %SeenString @seen_cstr_to_str(ptr @.str.comptime_assert)\n")
-    output.append("  call void @println(%SeenString " + msgReg + ")\n")
-    output.append("  call void @exit(i64 1)\n")
-}
-
-fun emitComptimeAssertPassedNoteImpl(output: StringBuilder) r: Void {
-    output.append("  ; comptime assert passed\n")
-}
-
-fun classifyComptimeAssertResultImpl(condVal: Int) r: Int {
-    if condVal == -9999999 {
-        return 0
-    }
-    if condVal == 0 {
-        return 1
-    }
-    return 2
-}
-
-fun classifyComptimeIfBranchImpl(condVal: Int, elseStatementCount: Int) r: Int {
-    if condVal == -9999999 {
-        return 0
-    }
-    if condVal != 0 {
-        return 1
-    }
-    if elseStatementCount > 0 {
-        return 2
-    }
-    return 3
-}
-
-fun shouldGenerateComptimeIfThenImpl(branchKind: Int) r: Bool {
-    return branchKind == 1
-}
-
-fun shouldGenerateComptimeIfElseImpl(branchKind: Int) r: Bool {
-    return branchKind == 2
-}
-
-fun emitComptimeIfBranchNoteImpl(output: StringBuilder, branchKind: Int)
-    r: Void {
-
-    if branchKind == 1 {
-        output.append("  ; comptime if: true branch\n")
-        return
-    }
-    if branchKind == 2 {
-        output.append("  ; comptime if: false branch (else)\n")
-        return
-    }
-    output.append("  ; comptime if: false, no else branch — eliminated\n")
+// A vector lane index; -1 when it is not a constant.
+fun constantLaneState(expr: ParserExpressionNode) r: Int {
+    let value = evaluateConstantState(expr)
+    if value.kind != "Int" { return -1 }
+    return value.number
 }

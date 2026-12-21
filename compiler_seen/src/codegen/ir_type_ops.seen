@@ -8,8 +8,9 @@ import codegen.ir_optimization.{getNextRegFn, safetyDefinedArithmeticImpl, safet
 import codegen.ir_type_ops_comparison.{emitComparisonBinaryOpImpl}
 import codegen.ir_literal_gen.{normalizeDoubleLiteralForLlvmImpl}
 import codegen.ir_binary_plan.{rightShiftOpcodeForSeenTypeImpl,
-import codegen.ir_codegen_state.{codegenRegBox}
     rightShiftCountMaskForSeenTypeImpl}
+import codegen.ir_codegen_state.{codegenRegBox}
+import codegen.ir_string_interp_gen.{convertInterpolatedValueToStringImpl}
 
 ///
 ============================================================
@@ -72,34 +73,8 @@ fun emitBinaryOpImpl(output: StringBuilder, boundsLabelBox: Array<Int>,
 
     if operator == "+" {
         if leftType == "String" or rightType == "String" or leftType == "Char" or rightType == "Char" {
-            var leftStrReg = leftReg
-            var rightStrReg = rightReg
-            if leftType == "Char" {
-                leftStrReg = getNextRegFn(codegenRegBox())
-                output.append("  " + leftStrReg + " = call %SeenString @seen_char_to_str(i64 " + leftReg + ")\n")
-            }
-            if leftType != "Char" and leftType == "Int" {
-                leftStrReg = getNextRegFn(codegenRegBox())
-                output.append("  " + leftStrReg + " = call %SeenString @seen_int_to_string(i64 " + leftReg + ")\n")
-            }
-            if leftType == "Float" {
-                leftStrReg = getNextRegFn(codegenRegBox())
-                let doubleLeftReg = normalizeDoubleLiteralForLlvmImpl(leftReg)
-                output.append("  " + leftStrReg + " = call %SeenString @seen_float_to_string(double " + doubleLeftReg + ")\n")
-            }
-            if rightType == "Char" {
-                rightStrReg = getNextRegFn(codegenRegBox())
-                output.append("  " + rightStrReg + " = call %SeenString @seen_char_to_str(i64 " + rightReg + ")\n")
-            }
-            if rightType != "Char" and rightType == "Int" {
-                rightStrReg = getNextRegFn(codegenRegBox())
-                output.append("  " + rightStrReg + " = call %SeenString @seen_int_to_string(i64 " + rightReg + ")\n")
-            }
-            if rightType == "Float" {
-                rightStrReg = getNextRegFn(codegenRegBox())
-                let doubleRightReg = normalizeDoubleLiteralForLlvmImpl(rightReg)
-                output.append("  " + rightStrReg + " = call %SeenString @seen_float_to_string(double " + doubleRightReg + ")\n")
-            }
+            let leftStrReg = convertInterpolatedValueToStringImpl(output, leftReg, leftType)
+            let rightStrReg = convertInterpolatedValueToStringImpl(output, rightReg, rightType)
             let resultReg = getNextRegFn(codegenRegBox())
             output.append("  " + resultReg + " = call %SeenString @seen_str_concat_ss(%SeenString " + leftStrReg + ", %SeenString " + rightStrReg + ")\n")
             if rightExprKind == "Literal" and rightLiteralValue == "" {

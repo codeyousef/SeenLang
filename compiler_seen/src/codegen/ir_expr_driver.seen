@@ -1,3 +1,7 @@
+import codegen.ir_binary_operand_driver.{textValueCallExpression}
+import codegen.ir_binary_operand_driver.{textValueNeedsCallState}
+import codegen.ir_when_arm_gen.{emitOptionTypedPayloadState}
+import codegen.ir_codegen_global_state.{narrowPayloadTypeImpl}
 import codegen.ir_autofree_state.{dropNullableHeaderProducedState, dropStringAcquireBorrowedResultState, dropStringNoteFreshPieceState}
 // ir_expr_driver.seen - recursive expression lowering dispatch.
 
@@ -17,11 +21,11 @@ import codegen.ir_call_driver.{generateCallState}
 import codegen.ir_closure_driver.{generateClosureState, generateUiCallbackState}
 import codegen.ir_assignment_driver.{generateOwnershipIntrinsicState, generateRawOwnerOperationState}
 import codegen.ir_expr_type_driver.{codegenOwnershipIntrinsicKind, codegenRawOwnerOperationKind}
-import codegen.ir_codegen_feature_state.{getFeaturePanicOnOverflowImpl, getFeatureAsyncFuncNamesImpl, getFeatureAsyncFuncRetTypesImpl, getFeatureAsyncFuncCountImpl, getFeatureCurrentClassParentNameImpl, getFeatureComptimeParamFuncNamesImpl, getFeatureComptimeParamCountImpl, getFeatureInsideUnsafeImpl, getFeatureBoundsCheckEnabledImpl, getFeatureBoundsCheckLabelCountImpl, setFeatureBoundsCheckLabelCountImpl, getFeatureEnumVariantNamesImpl, getFeatureEnumVariantTagsImpl, getFeatureEnumVariantFieldTypesImpl, getFeatureEnumVariantFieldCountsImpl, getFeatureEnumVariantParentImpl, getFeatureEnumVariantCountImpl, getFeatureRegBoxImpl, getFeatureBlockBoxImpl}
+import codegen.ir_codegen_feature_state.{getFeaturePanicOnOverflowImpl, getFeatureAsyncFuncNamesImpl, getFeatureAsyncFuncRetTypesImpl, getFeatureAsyncFuncCountImpl, getFeatureCurrentClassParentNameImpl, getFeatureInsideUnsafeImpl, getFeatureBoundsCheckEnabledImpl, getFeatureBoundsCheckLabelCountImpl, setFeatureBoundsCheckLabelCountImpl, getFeatureEnumVariantNamesImpl, getFeatureEnumVariantTagsImpl, getFeatureEnumVariantFieldTypesImpl, getFeatureEnumVariantFieldCountsImpl, getFeatureEnumVariantParentImpl, getFeatureEnumVariantCountImpl, getFeatureRegBoxImpl, getFeatureBlockBoxImpl}
 import codegen.ir_codegen_global_state.{getCurrentFunctionReturnTypeWithGlobalStateImpl, getGlobalStructNamesImpl}
 import codegen.ir_codegen_metrics_state.{g_branchesEliminated, g_constantsFolded, g_stringsDeduped, g_inductionVarName}
 import codegen.ir_codegen_state.{getSharedCodegenState, takeOwningExpressionRequest, takeBorrowedExpressionRequest, setBorrowedMethodCallNode}
-import codegen.ir_conditional_expr_driver.{generateIfExpressionState, generateElvisState, generateSafeValueState, generateSafeChainUnwrapState, generateSafeNullComparisonState, generateNullableToStringCallState, generateNullableTextState}
+import codegen.ir_conditional_expr_driver.{generateIfExpressionState, generateElvisState, generateSafeValueState, generateSafeChainUnwrapState, generateSafeNullComparisonState, generateNullableToStringCallState}
 import codegen.ir_enum_ctor_gen.{generateEnumConstructorState}
 import codegen.ir_index_access_driver.{generateIndexAccessState}
 import codegen.ir_literal_gen.{generateLiteralFree}
@@ -36,7 +40,6 @@ import codegen.ir_unary_driver.{generateUnaryState}
 import codegen.ir_variable_driver.{generateVariableState}
 import codegen.ir_when_expression_driver.{generateWhenExpressionState}
 import codegen.ir_when_expr_plan.{currentWhenSubjectRegImpl}
-import codegen.ir_codegen_type_state.{mapTypeState}
 import codegen.ir_expr_type_driver.{normalizeLinkReceiverState, isLinkBuiltinCallState, isSafeValueNodeState, isSafeChainUnwrapState}
 import codegen.ir_link_gen.{linkFieldTypeIsCopy, linkLoweringActive, isLinkTypeName, isLinkableClassName, isLinkDerefNode, makeLinkVariableNode, linkIsSimpleReceiverName, linkBaseTypeName, linkBuiltinMethodMutates, linkMarkReceiverSpine, linkPinDepth, emitLinkPinReleasesDownTo, emitLinkCheckedAccess, emitLinkMakeInline, emitLinkMakeChecked, emitLinkIsAlive, emitLinkableFree}
 import codegen.ir_optimization.{getNextRegFn}
@@ -52,8 +55,6 @@ class ExpressionDriverState {
     var constantsFolded: Int
     var branchesEliminated: Int
     var stringsDeduped: Int
-    var comptimeParamCount: Int
-    var comptimeParamFuncNames: String
     var insideUnsafe: Int
     var currentClassParentName: String
     var asyncFuncNames: String
@@ -75,8 +76,6 @@ class ExpressionDriverState {
             constantsFolded: 0,
             branchesEliminated: 0,
             stringsDeduped: 0,
-            comptimeParamCount: 0,
-            comptimeParamFuncNames: "",
             insideUnsafe: 0,
             currentClassParentName: "",
             asyncFuncNames: "",
@@ -101,8 +100,6 @@ fun loadExpressionDriverStateFromGlobals() r: ExpressionDriverState {
     state.constantsFolded = g_constantsFolded
     state.branchesEliminated = g_branchesEliminated
     state.stringsDeduped = g_stringsDeduped
-    state.comptimeParamCount = getFeatureComptimeParamCountImpl()
-    state.comptimeParamFuncNames = getFeatureComptimeParamFuncNamesImpl()
     state.insideUnsafe = getFeatureInsideUnsafeImpl()
     state.currentClassParentName = getFeatureCurrentClassParentNameImpl()
     state.asyncFuncNames = getFeatureAsyncFuncNamesImpl()
@@ -135,8 +132,24 @@ fun generateExpressionWithGlobalState(ctx: CodegenLoweringContext,
     return generateExpressionFromCodegenState(ctx, expr)
 }
 
+// A proved read of a T? outside a reserved smart cast slot: load the payload
+// from the nullable itself.
+fun generateProvenReadState(ctx: CodegenLoweringContext,
+    expr: ParserExpressionNode) r: String {
+
+    expr.provenValue = false
+    let nullableType: String = inferLoweredExpressionType(ctx, expr)
+    let valueReg = generateExpressionFromCodegenState(ctx, expr)
+    expr.provenValue = true
+    let payload = narrowPayloadTypeImpl(nullableType)
+    if payload == "" { return valueReg }
+    return emitOptionTypedPayloadState(getSharedCodegenState().output, valueReg, payload)
+}
+
 fun generateExpressionFromCodegenState(ctx: CodegenLoweringContext,
     expr: ParserExpressionNode) r: String {
+
+    if expr.provenValue { return generateProvenReadState(ctx, expr) }
 
     let owningResult = takeOwningExpressionRequest()
     let borrowedResult = takeBorrowedExpressionRequest()
@@ -202,12 +215,11 @@ fun generateStringInterpolationState(ctx: CodegenLoweringContext,
             state))
         if i < numExprs {
             let interpExpr = expr.operands[i]
-            // A `T?` reads as "null" or its payload's text (Kotlin).
-            let nullableText = generateNullableTextState(ctx, interpExpr)
-            if nullableText != "" {
-                dropStringNoteFreshPieceState(getSharedCodegenState().output, nullableText)
+            // `null` or the payload of a T? (Kotlin), and what an enum value
+            // or an object answers to toString().
+            if textValueNeedsCallState(ctx, interpExpr) {
                 exprTypes.push("String")
-                exprRegs.push(nullableText)
+                exprRegs.push(generateExpressionFromCodegenState(ctx, textValueCallExpression(interpExpr)))
             } else {
                 exprTypes.push(inferLoweredExpressionType(ctx, interpExpr))
                 var interpReg: String = ""
@@ -268,10 +280,10 @@ fun generateConditionalExpressionState(ctx: CodegenLoweringContext,
     if expr.kind == "WhenExpression" {
         return generateWhenExpressionState(ctx, expr, state.enumVariantNames,
             state.enumVariantTags, state.enumVariantFieldTypes,
-            state.enumVariantCount, owningResult)
+            state.enumVariantCount, owningResult, borrowedResult)
     }
     if expr.kind == "IfExpression" {
-        return generateIfExpressionState(ctx, expr, owningResult)
+        return generateIfExpressionState(ctx, expr, owningResult, borrowedResult)
     }
     return ""
 }

@@ -330,18 +330,40 @@ fun narrowBlockAssignsImpl(block: BlockNode, name: String) r: Bool {
 fun narrowRewriteExprImpl(expr: ParserExpressionNode, name: String,
     newName: String, payloadMembers: Array<String>) r: Void {
 
-    if expr.kind == "Closure" or expr.kind == "UiCallback" { return }
+    if expr.kind == "Closure" or expr.kind == "UiCallback" or narrowArmBindsImpl(expr, name) { return }
     // A narrowed field path reads the unwrapped slot wherever it is used,
     // as a receiver or as a value; only a write to the path itself and an
     // Option-box member keep the original place.
-    if name.indexOf(".", 0) >= 0 {
+    let marked = narrowListHasImpl(payloadMembers, narrowWholeReadsMark())
+    if name.indexOf(".", 0) >= 0 or marked {
         if narrowPathOfImpl(expr) == name {
-            narrowPathNodeToSlotImpl(expr, newName)
+            if expr.provenValue or not marked { narrowPathNodeToSlotImpl(expr, newName) }
             return
         }
         narrowRewritePathOperandsImpl(expr, name, newName, payloadMembers)
         return
     }
+    narrowRewriteReceiverImpl(expr, name, newName, payloadMembers)
+    var i = 0
+    while i < expr.operands.length() {
+        narrowRewriteExprImpl(expr.operands[i], name, newName, payloadMembers)
+        i = i + 1
+    }
+    i = 0
+    while i < expr.arguments.length() {
+        narrowRewriteExprImpl(expr.arguments[i], name, newName, payloadMembers)
+        i = i + 1
+    }
+}
+
+// The entry of a payload's member list for a payload that is copied when
+// read: the plain reads the checker proved present (provenValue) are a T,
+// not only the receivers.
+fun narrowWholeReadsMark() r: String { return "@value" }
+
+fun narrowRewriteReceiverImpl(expr: ParserExpressionNode, name: String,
+    newName: String, payloadMembers: Array<String>) r: Void {
+
     if (expr.kind == "MemberAccess" or expr.kind == "MethodCall") and
         expr.literalValue == name {
         var member = expr.variableName
@@ -357,16 +379,34 @@ fun narrowRewriteExprImpl(expr: ParserExpressionNode, name: String,
             g_narrowPayloadRewrites = g_narrowPayloadRewrites + 1
         }
     }
+    // `x[i]` and `v in x` read the container itself.
+    if expr.kind == "IndexAccess" and expr.operands.length() > 1 {
+        narrowContainerToSlotImpl(expr.operands[0], name, newName)
+    }
+    if expr.kind == "Binary" and expr.operator == "in" and expr.operands.length() == 2 {
+        narrowContainerToSlotImpl(expr.operands[1], name, newName)
+    }
+}
+
+fun narrowContainerToSlotImpl(container: ParserExpressionNode, name: String, newName: String) r: Void {
+    if (container.kind != "VarExpr" and container.kind != "Variable") or
+        narrowPathOfImpl(container) != name { return }
+    narrowPathNodeToSlotImpl(container, newName)
+    g_narrowPayloadRewrites = g_narrowPayloadRewrites + 1
+}
+
+
+// A `when` arm whose pattern binds `name` reads its own binding.
+fun narrowArmBindsImpl(arm: ParserExpressionNode, name: String) r: Bool {
+    if arm.kind != "PatternArm" or arm.operands.length() == 0 { return false }
+    let pattern = arm.operands[0]
     var i = 0
-    while i < expr.operands.length() {
-        narrowRewriteExprImpl(expr.operands[i], name, newName, payloadMembers)
+    while i < pattern.operands.length() {
+        if pattern.operands[i].kind == "PatternField" and
+            pattern.operands[i].literalValue == name { return true }
         i = i + 1
     }
-    i = 0
-    while i < expr.arguments.length() {
-        narrowRewriteExprImpl(expr.arguments[i], name, newName, payloadMembers)
-        i = i + 1
-    }
+    return false
 }
 
 fun narrowPathNodeToSlotImpl(node: ParserExpressionNode, newName: String)
@@ -374,13 +414,17 @@ fun narrowPathNodeToSlotImpl(node: ParserExpressionNode, newName: String)
     node.kind = "VarExpr"
     node.variableName = newName
     node.literalValue = ""
+    node.provenValue = false
+    node.lastUse = false
     node.operands = Array<ParserExpressionNode>()
 }
 
 fun narrowRewritePathOperandsImpl(expr: ParserExpressionNode, name: String,
     newName: String, payloadMembers: Array<String>) r: Void {
 
-    if expr.kind == "Closure" or expr.kind == "UiCallback" { return }
+    if expr.kind == "Closure" or expr.kind == "UiCallback" or narrowArmBindsImpl(expr, name) { return }
+    let marked = narrowListHasImpl(payloadMembers, narrowWholeReadsMark())
+    if name.indexOf(".", 0) < 0 { narrowRewriteReceiverImpl(expr, name, newName, payloadMembers) }
     // `x.f.isSome()` keeps reading the Option box of `x.f`.
     var keepFirstOperand = false
     if (expr.kind == "MemberAccess" or expr.kind == "MethodCall") and
@@ -405,7 +449,8 @@ fun narrowRewritePathOperandsImpl(expr: ParserExpressionNode, name: String,
     while i < expr.operands.length() {
         let operand = expr.operands[i]
         if narrowPathOfImpl(operand) == name {
-            if not nullComparison and not (i == 0 and keepFirstOperand) {
+            if (marked and operand.provenValue) or
+                (not marked and not nullComparison and not (i == 0 and keepFirstOperand)) {
                 narrowPathNodeToSlotImpl(operand, newName)
             }
         } else {
@@ -420,7 +465,8 @@ fun narrowRewritePathOperandsImpl(expr: ParserExpressionNode, name: String,
     let places = narrowOperationPlaceCountImpl(expr)
     while i < expr.arguments.length() {
         let argument = expr.arguments[i]
-        if i < places and narrowPathOfImpl(argument) == name {
+        if narrowPathOfImpl(argument) == name and
+            (i < places or (marked and not argument.provenValue)) {
             i = i + 1
             continue
         }
@@ -465,6 +511,9 @@ fun narrowRewriteStatementsImpl(block: BlockNode, start: Int, name: String,
         }
         if narrowStatementIsLoopImpl(stmt) {
             if narrowStatementAssignsImpl(stmt, name) { return true }
+            if stmt.kind == "ForIn" and name.indexOf(".", 0) < 0 {
+                narrowContainerToSlotImpl(stmt.expression, name, newName)
+            }
             if stmt.kind == "ForIn" and stmt.variableName == name {
                 narrowRewriteExprImpl(stmt.expression, name, newName, payloadMembers)
                 i = i + 1
@@ -785,6 +834,11 @@ fun fpFlagsImpl() r: String {
     if g_fpFastGlobal == 1 or g_fpFastFunction == 1 { return "fast " }
     return ""
 }
+
+// Marks a function value that is a capturing closure's record rather than a
+// function: bit 62, which no user-space address has on any target. A C
+// function may start at any byte, so no low bit is free.
+fun closureValueTagImpl() r: String { return "4611686018427387904" }
 
 fun getNextRegFn(box: Array<Int>) r: String {
     let reg = "%" + box[0].toString()

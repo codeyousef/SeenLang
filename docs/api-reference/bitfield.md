@@ -22,7 +22,7 @@ Four bitfield sizes are available:
 ```seen
 let bf = Bitfield8.new(0xFF)
 let bf = Bitfield8.zero()
-let bf = Bitfield8.fromBits(1, 0, 1, 1, 0, 0, 1, 0)
+let bf = Bitfield8.fromBits(true, false, true, true, false, false, true, false)
 ```
 
 Convenience constructors:
@@ -40,10 +40,10 @@ All types share the same methods:
 
 | Method | Return | Description |
 |--------|--------|-------------|
-| `getBit(index: Int)` | `Int` | Get bit at position (0 or 1) |
-| `setBit(index: Int, value: Int)` | `Bitfield*` | Set bit, return new |
+| `getBit(index: Int)` | `Bool` | Whether the bit at the position is set |
+| `setBit(index: Int, value: Bool)` | `Void` | Set or clear the bit in place |
 | `getField(start: Int, length: Int)` | `Int` | Extract bit field |
-| `setField(start: Int, length: Int, value: Int)` | `Bitfield*` | Set bit field, return new |
+| `setField(start: Int, length: Int, value: Int)` | `Void` | Set bit field in place |
 
 ## Bitwise Operations
 
@@ -103,15 +103,15 @@ fun pow2(n: Int) r: Int  // 2^n
 
 ```seen
 let flags = Bitfield8.zero()
-let flags = flags.setBit(0, 1)  // set bit 0
-let flags = flags.setBit(3, 1)  // set bit 3
+flags.setBit(0, true)           // set bit 0
+flags.setBit(3, true)           // set bit 3
 println(flags.toBinaryString()) // "00001001"
-println("Bit 0: {flags.getBit(0)}")  // 1
+println("Bit 0: {flags.getBit(0)}")  // true
 println("Ones: {flags.countOnes()}")  // 2
 
 // Network packet header
 let header = bitfield32(0)
-let header = header.setField(0, 4, 6)   // version = 6
-let header = header.setField(4, 8, 128) // traffic class
+header.setField(0, 4, 6)   // version = 6
+header.setField(4, 8, 128) // traffic class
 let network = header.toBigEndian()
 ```

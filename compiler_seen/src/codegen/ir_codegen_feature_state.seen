@@ -1,3 +1,5 @@
+import codegen.ir_module_function_identity.{moduleParentRow}
+import codegen.ir_module_function_identity.{setModuleParentRows}
 import codegen.ir_module_function_identity.{moduleTransparentAliasImpl}
 import codegen.ir_string_collect.{typeNameListContainsImpl}
 // Consumes the complete mutable builder through the native class-handle ABI.
@@ -12,7 +14,6 @@ import parser.real_parser.{ParserExpressionNode, FunctionNode, StatementNode, Cl
 import str.string.{StringBuilder}
 import codegen.ir_codegen_state.{codegenReprCClassNames, setCodegenReprCClassNames, CodegenState, resetFunctionLoweringOptions, g_regBox, g_blockBox, g_floatParamFuncNames, g_floatParamParamIdxs, setCodegenCurrentFunctionReturnType, setCodegenCurrentClassName, codegenActiveVarCount, setCodegenActiveVarCount}
 import codegen.ir_decl_registry.{DeclarationPassState, isAsyncFunctionStateImpl, getAsyncDeclaredRetTypeStateImpl}
-import codegen.ir_decl_registry.{lookupParentClassStateImpl}
 import codegen.ir_function_decorators.{prepareFunctionAttributeStateSnapshotImpl, prepareFunctionDecoratorPreflightSnapshotImpl, tryHandleIntrinsicFunctionGenerationStateImpl}
 import codegen.ir_function_lifecycle.{shouldReturnAfterFunctionDecoratorPreflightImpl, planFunctionIntrinsicFlowImpl}
 import codegen.ir_function_scratch.{resetLocalCodegenStateImpl}
@@ -24,7 +25,6 @@ import codegen.ir_trait_registry.{appendDynTraitNameImpl}
 import codegen.ir_class_type_decorators.{ClassTypeDecoratorScanSnapshot, prepareClassTypeDecoratorScanSnapshotImpl}
 import codegen.ir_class_type_layout.{ClassTypeAliasStateSnapshot, prepareClassTypeAliasStateSnapshotImpl, emitClassTypeFieldsImpl}
 import codegen.ir_struct_layout_build.{StructLayoutRegistrationSnapshot, prepareStructLayoutRegistrationSnapshotImpl, setStructLayoutReprCClassNamesImpl}
-import codegen.ir_comptime_eval.{registerComptimeVarStateImpl, updateComptimeVarStateImpl, registerComptimeStrVarStateImpl, lookupComptimeVarImpl, evaluateConstExprStrImpl, evaluateConstExprImpl}
 import codegen.ir_module_emit.{emitTraitVtableConstantsImpl, emitGeneratedClosuresImpl, emitGlobalConstructorsImpl, emitTBAAMetadataImpl}
 import codegen.ir_bitfield_access.{findBitfieldWidthImpl}
 import codegen.source_coverage_state.{setBoundsSiteChecksEnabled}
@@ -66,9 +66,6 @@ var g_initFuncNames: String = ""
 var g_initFuncCount: Int = 0
 var g_pforCount: Int = 0
 
-var g_comptimeNames: String = ""
-var g_comptimeValues: String = ""
-var g_comptimeCount: Int = 0
 
 var g_intrinsicFuncNames: String = ""
 var g_intrinsicLlvmNames: String = ""
@@ -156,8 +153,7 @@ fun setFeatureBoundsCheckLabelCountImpl(count: Int) r: Void { g_boundsCheckLabel
 fun getFeatureCurrentClassParentNameImpl() r: String { return g_currentClassParentName }
 fun setFeatureCurrentClassParentNameImpl(parentName: String) r: Void { g_currentClassParentName = parentName }
 fun lookupClassParentWithFeatureStateImpl(childName: String) r: String {
-    return lookupParentClassStateImpl(childName, g_inheritanceChildNames,
-        g_inheritanceParentNames, g_inheritanceCount)
+    return moduleParentRow(childName)
 }
 /// Reserve before recursive lowering; callbacks share one module-owned ID space.
 fun reserveFeatureClosureIdImpl() r: Int {
@@ -207,8 +203,6 @@ fun clearFeatureGeneratedDefinitionsImpl() r: Void {
 }
 fun getFeatureInheritanceChildNamesImpl() r: String { return g_inheritanceChildNames }
 fun getFeatureInheritanceParentNamesImpl() r: String { return g_inheritanceParentNames }
-fun getFeatureComptimeParamCountImpl() r: Int { return g_comptimeParamCount }
-fun getFeatureComptimeParamFuncNamesImpl() r: String { return g_comptimeParamFuncNames }
 fun getFeatureInsideUnsafeImpl() r: Int { return g_insideUnsafe }
 fun getFeatureAsyncFuncNamesImpl() r: String { return g_asyncFuncNames }
 fun getFeatureAsyncFuncRetTypesImpl() r: String { return g_asyncFuncRetTypes }
@@ -440,12 +434,7 @@ fun findFeatureBitfieldWidthImpl(bitfieldKey: String) r: Int {
 var g_gpuBufferClasses: String = ""
 var g_gpuBufferLayouts: String = ""
 
-var g_comptimeStrNames: String = ""
-var g_comptimeStrValues: String = ""
-var g_comptimeStrCount: Int = 0
 
-var g_comptimeParamFuncNames: String = ""
-var g_comptimeParamCount: Int = 0
 
 var g_gpuShaderNames: String = ""
 var g_gpuShaderStages: String = ""
@@ -605,10 +594,6 @@ fun prepareFunctionPreBodyWithFeatureStateImpl(state: CodegenState,
 
     let activeVarCountBox = Array<Int>()
     activeVarCountBox.push(codegenActiveVarCount())
-    let comptimeNamesBox = Array<String>()
-    comptimeNamesBox.push(g_comptimeParamFuncNames)
-    let comptimeCountBox = Array<Int>()
-    comptimeCountBox.push(g_comptimeParamCount)
     let funcDefaultsBox = Array<String>()
     funcDefaultsBox.push(g_funcDefaultsArr)
     let dynParamFuncsBox = Array<String>()
@@ -617,13 +602,10 @@ fun prepareFunctionPreBodyWithFeatureStateImpl(state: CodegenState,
     funcParamCountBox.push(g_funcParamCountArr)
 
     preRegisterFunctionParametersImpl(fn, implFuncName, state.varNames,
-        state.varRegs, state.varTypes, activeVarCountBox, comptimeNamesBox,
-        comptimeCountBox, funcDefaultsBox, dynParamFuncsBox,
+        state.varRegs, state.varTypes, activeVarCountBox, funcDefaultsBox, dynParamFuncsBox,
         funcParamCountBox)
 
     setCodegenActiveVarCount(activeVarCountBox[0])
-    g_comptimeParamFuncNames = comptimeNamesBox[0]
-    g_comptimeParamCount = comptimeCountBox[0]
     g_funcDefaultsArr = funcDefaultsBox[0]
     setDynParameterMetadataImpl(dynParamFuncsBox[0])
     g_funcParamCountArr = funcParamCountBox[0]
@@ -792,6 +774,7 @@ fun prepareStructLayoutRegistrationWithFeatureStateImpl(classNode: ClassNode,
     g_inheritanceChildNames = layoutSnapshot.inheritanceChildNames
     g_inheritanceParentNames = layoutSnapshot.inheritanceParentNames
     g_inheritanceCount = layoutSnapshot.inheritanceCount
+    setModuleParentRows(g_inheritanceChildNames, g_inheritanceParentNames)
     g_bitfieldKeys = layoutSnapshot.bitfieldKeys
     g_bitfieldWidths = layoutSnapshot.bitfieldWidths
     g_bitfieldOffsets = layoutSnapshot.bitfieldOffsets
@@ -799,64 +782,6 @@ fun prepareStructLayoutRegistrationWithFeatureStateImpl(classNode: ClassNode,
     return layoutSnapshot
 }
 
-fun registerComptimeVarWithFeatureStateImpl(name: String, value: Int)
-    r: Void {
-
-    let comptimeNamesBox = Array<String>()
-    comptimeNamesBox.push(g_comptimeNames)
-    let comptimeValuesBox = Array<String>()
-    comptimeValuesBox.push(g_comptimeValues)
-    let comptimeCountBox = Array<Int>()
-    comptimeCountBox.push(g_comptimeCount)
-    registerComptimeVarStateImpl(name, value, comptimeNamesBox,
-        comptimeValuesBox, comptimeCountBox)
-    g_comptimeNames = comptimeNamesBox[0]
-    g_comptimeValues = comptimeValuesBox[0]
-    g_comptimeCount = comptimeCountBox[0]
-}
-
-fun updateComptimeVarWithFeatureStateImpl(name: String, value: Int) r: Void {
-    let comptimeValuesBox = Array<String>()
-    comptimeValuesBox.push(g_comptimeValues)
-    updateComptimeVarStateImpl(name, value, g_comptimeNames,
-        comptimeValuesBox, g_comptimeCount)
-    g_comptimeValues = comptimeValuesBox[0]
-}
-
-fun registerComptimeStrVarWithFeatureStateImpl(name: String,
-    value: String) r: Void {
-
-    let comptimeStrNamesBox = Array<String>()
-    comptimeStrNamesBox.push(g_comptimeStrNames)
-    let comptimeStrValuesBox = Array<String>()
-    comptimeStrValuesBox.push(g_comptimeStrValues)
-    let comptimeStrCountBox = Array<Int>()
-    comptimeStrCountBox.push(g_comptimeStrCount)
-    registerComptimeStrVarStateImpl(name, value, comptimeStrNamesBox,
-        comptimeStrValuesBox, comptimeStrCountBox)
-    g_comptimeStrNames = comptimeStrNamesBox[0]
-    g_comptimeStrValues = comptimeStrValuesBox[0]
-    g_comptimeStrCount = comptimeStrCountBox[0]
-}
-
-fun evaluateConstExprStrWithFeatureStateImpl(expr: ParserExpressionNode) r: String {
-
-    return evaluateConstExprStrImpl(expr, g_comptimeNames, g_comptimeValues,
-        g_comptimeCount, g_comptimeStrNames, g_comptimeStrValues,
-        g_comptimeStrCount)
-}
-
-fun evaluateConstExprWithFeatureStateImpl(expr: ParserExpressionNode) r: Int {
-
-    return evaluateConstExprImpl(expr, g_comptimeNames, g_comptimeValues,
-        g_comptimeCount, g_comptimeStrNames, g_comptimeStrValues,
-        g_comptimeStrCount)
-}
-
-fun lookupComptimeVarWithFeatureStateImpl(name: String) r: Int {
-    return lookupComptimeVarImpl(name, g_comptimeNames, g_comptimeValues,
-        g_comptimeCount)
-}
 
 fun resetFeatureBootstrapStateImpl() r: Void {
     g_deferExprs = Array<ParserExpressionNode>()
@@ -876,14 +801,6 @@ fun resetFeatureModuleScratchStateImpl() r: Void {
     g_errdeferExprs = Array<ParserExpressionNode>()
     g_initFuncNames = ""
     g_initFuncCount = 0
-    // Comptime bindings are scoped to one module lowering pass. Reset both
-    // registries so values, especially Strings, cannot leak across modules.
-    g_comptimeNames = ""
-    g_comptimeValues = ""
-    g_comptimeCount = 0
-    g_comptimeStrNames = ""
-    g_comptimeStrValues = ""
-    g_comptimeStrCount = 0
 }
 
 fun setPanicOnOverflowStateImpl(enabled: Bool) r: Void {

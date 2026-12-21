@@ -7,7 +7,6 @@ import parser.real_parser.{ParserExpressionNode}
 import codegen.ir_drop_glue.{dropTempMark, dropGlueActive}
 import codegen.ir_autofree_state.{dropAfterCallState, dropPushCallPreparationState, dropPopCallPreparationState}
 import codegen.ir_call_builtin_plan.{planMetaBuiltinCallImpl}
-import codegen.ir_call_comptime_param.{applyComptimeParamSpecializationState}
 import codegen.ir_call_implicit_this_driver.{tryGenerateImplicitThisCallState}
 import codegen.ir_call_args_driver.{prepareCallArgumentsWithDefaultsState}
 import codegen.ir_call_low_level_driver.{tryGenerateLowLevelBuiltinCallState}
@@ -18,7 +17,7 @@ import codegen.ir_call_runtime.{emitResultRuntimeBuiltinCallImpl}
 import codegen.ir_generic_call_type.{genericCallWordTypeNameImpl, findGenericCallTypeImpl}
 import codegen.ir_value_coercion.{reifyErasedWordImpl, coerceValueForLlvmTargetImpl}
 import codegen.ir_call_runtime_driver.{tryGenerateRuntimeBuiltinCallState, tryGenerateMathBuiltinCallState, tryGenerateCommandRuntimeBridgeCallState, tryGenerateWrappingArithmeticCallState}
-import codegen.ir_codegen_feature_state.{getFeatureAsyncFuncNamesImpl, getFeatureAsyncFuncCountImpl, getFeatureBoundsCheckEnabledImpl, getFeatureBoundsCheckLabelCountImpl, setFeatureBoundsCheckLabelCountImpl, getFeatureComptimeParamFuncNamesImpl, getFeatureComptimeParamCountImpl, getFeatureCurrentClassParentNameImpl, getFeatureEnumVariantCountImpl, getFeatureEnumVariantFieldCountsImpl, getFeatureEnumVariantNamesImpl, getFeatureInsideUnsafeImpl, getDefaultFillArgRegsImpl, getDefaultFillArgTypeStrsImpl, getFeatureRegBoxImpl, pushDefaultFillArgImpl, setDefaultFillArgImpl, copyDefaultFillArgRegsImpl, copyDefaultFillArgTypeStrsImpl}
+import codegen.ir_codegen_feature_state.{getFeatureAsyncFuncNamesImpl, getFeatureAsyncFuncCountImpl, getFeatureBoundsCheckEnabledImpl, getFeatureBoundsCheckLabelCountImpl, setFeatureBoundsCheckLabelCountImpl, getFeatureCurrentClassParentNameImpl, getFeatureEnumVariantCountImpl, getFeatureEnumVariantFieldCountsImpl, getFeatureEnumVariantNamesImpl, getFeatureInsideUnsafeImpl, getDefaultFillArgRegsImpl, getDefaultFillArgTypeStrsImpl, getFeatureRegBoxImpl, pushDefaultFillArgImpl, setDefaultFillArgImpl, copyDefaultFillArgRegsImpl, copyDefaultFillArgTypeStrsImpl}
 import codegen.ir_codegen_global_state.{getBoundedActiveVarCountWithGlobalStateImpl, getFunctionReturnTypeWithGlobalStateImpl, getGlobalFuncNamesImpl}
 import codegen.ir_codegen_state.{getSharedCodegenState}
 import codegen.ir_codegen_type_state.{mapTypeState}
@@ -70,8 +69,7 @@ fun generateCallFromCodegenState(ctx: CodegenLoweringContext,
     let dropCallTempMark = dropTempMark()
     let result = generateCallState(ctx, expr, boundsSiteDebugAssertEnabled(),
         getFeatureBoundsCheckLabelCountImpl(),
-        getFeatureComptimeParamCountImpl(),
-        getFeatureComptimeParamFuncNamesImpl(), getFeatureInsideUnsafeImpl(),
+        getFeatureInsideUnsafeImpl(),
         getFeatureCurrentClassParentNameImpl(), getFeatureAsyncFuncNamesImpl(),
         getFeatureAsyncFuncCountImpl(), getFeatureEnumVariantNamesImpl(),
         getFeatureEnumVariantFieldCountsImpl(),
@@ -225,7 +223,6 @@ fun generatePromoteCallState(ctx: CodegenLoweringContext,
 fun generateCallState(ctx: CodegenLoweringContext,
     expr: ParserExpressionNode,
     boundsCheckEnabled: Int, boundsCheckLabelCount: Int,
-    comptimeParamCount: Int, comptimeParamFuncNames: String,
     insideUnsafe: Int, currentClassParentName: String,
     asyncFuncNames: String, asyncFuncCount: Int,
     enumVariantNames: String, enumVariantFieldCounts: String,
@@ -300,8 +297,6 @@ fun generateCallState(ctx: CodegenLoweringContext,
     // Indirect lexical calls and implicit receiver methods have already won.
     // Use one native identity for the target and all declaration metadata.
     funcName = resolveModuleFreeFunctionSymbolImpl(funcName)
-    applyComptimeParamSpecializationState(getSharedCodegenState().output, comptimeParamCount,
-        comptimeParamFuncNames, funcName, expr)
 
     // The runtime wrapping primitives are reserved names: lowered inline
     // even though the stdlib declares them as runtime externs.

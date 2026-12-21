@@ -5,10 +5,18 @@ All notable changes to the Seen compiler will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.24.0] - Unreleased
+## [0.24.0] - 2026-12-21
 
 ### Added
 
+- `--target wasm32` (`wasm32-unknown-unknown`) freestanding WebAssembly codegen
+  with `seen_runtime/seen_runtime_wasm.c`, Node.js/browser host runtime
+  (`seen_runtime/seen_wasm_runtime.js`), and `packages/seen_platform_web`.
+- `packages/seen_platform_darwin` for macOS using direct `objc_msgSend`, Metal,
+  CoreAudio, and GameController FFI with zero Objective-C shim.
+- Extracted `packages/seen_mem`, `packages/seen_voxel`, `packages/seen_vk`
+  (pure-Seen readback with zero C shim), `packages/seen_render`, and
+  `packages/seen_facade` for graphics and UI workloads.
 - `Seen.settings.toml` with `include-builds`: a composite build, as in Gradle.
   A dependency whose package is an included build uses that local source in
   place of the registry release. It replaces path + version dependencies.
@@ -19,6 +27,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   unrelated to the declared one is rejected. The checker accepted it and the
   program then read one class with the layout of another.
 - `E_MISSING_RETURN`: a function with a result type must return on every path.
+- `super.m()` calls the superclass's method, and `override` is required on a
+  method that replaces one (`E_OVERRIDE`).
+- `dyn T?`, a trait object that may be null.
+- `E_TYPE_BOUND`: a type argument must implement the traits its parameter
+  names (`<X: T>`), and a bound must name a trait that exists.
+- `Option.take()` moves the payload out and leaves `None`; `Result.takeOk()`
+  moves the `Ok` value out of a result held in a field.
+- A trailing closure's parameter may have a type: `{ x: Int -> x + 1 }`.
+- `xs!![0] = v` and `o.f!!.g = v` write through a checked nullable.
+- `x ?: return abort("...")` and an `abort` arm of `if` or `when` need no value.
+- A construction takes its type arguments from its values: `Pair{a: 1, b: "x"}`
+  is a `Pair<Int, String>`.
 - `Array<T>.withCapacity(n)`, an empty array with room for `n` elements.
 - `E_RESERVED_TYPE_NAME`: a type cannot be named `Int`, `String` or another
   scalar. A class may be named `List` or `Array`.
@@ -51,15 +71,83 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Type arguments and enums are compared when values are checked: an
   `Array<Int>` is not an `Array<String>`, an enum is not an `Int`.
 - Optimized x86-64 Linux builds with `--fast-math` use glibc's vector math.
+- A value that may be null is rejected (`E_NULLABLE_UNCHECKED`) wherever a
+  plain one is needed, for every type. `Int?`, `Float?`, `Bool?`, `String?`
+  and nullable data structs were accepted and gave an address. The arms of a
+  `when` expression are checked too.
+- Two numbers of different types take the wider type: `Int + Int8` is an
+  `Int`. It was an `Int8` before, so `1000 + b` lost its upper bits. A literal
+  still takes the type of the number beside it.
+- A call through a superclass runs the object's own method. It ran the
+  superclass's before, whatever the object was.
+- A trait is not a type of its own: write `dyn T` or `<X: T>`
+  (`E_TRAIT_VALUE`).
+- Mistakes that used to compile, stop in the linker or print an internal error
+  are located errors: an undefined function, duplicate or missing
+  declarations, a wrong `impl`, an integer literal out of range, `break`
+  outside a loop, the result of a function that returns nothing, a cast
+  between unrelated types, and code the parser used to skip.
+- Casting an integer to a class handle needs `unsafe`.
+- `?` is allowed only where the function returns a `Result` with that error
+  type (`E_TRY_OPERATOR`). Elsewhere it returned an unrelated value.
+- `return` inside a `defer` block is an error (`E_DEFER_RETURN`).
+- `clone()` is accepted only on a type that has one or is a plain value
+  (`E_CLONE_UNSUPPORTED`).
+- A module is found only through an import: naming one that nothing imports is
+  `E009`, and importing a name a module lacks is `E_IMPORT_UNKNOWN`.
+- The types of a function value are checked where it is assigned, passed or
+  returned.
+- A misspelled decorator, `const` inside a class, `x++`, an unused visibility
+  word on a class member and a wrong `extern` signature (`E_EXTERN_SIGNATURE`)
+  are errors. `const` members are written `static let`.
+- An `extern` function whose name starts with `__` needs `unsafe` to call.
 
 ### Fixed
 
+- An object in a `region`, closure, selection or temporary is dropped once on
+  every path. 0.23 leaked or freed twice in several hundred combinations of
+  nullable, selected and chained values.
+- Evaluating a call moves its receiver and arguments left to right; a value
+  moved by one argument cannot be read by a later one.
+- A function value stored in a field, an array, an `Option` or a generic class
+  keeps its captured values and can be called from there.
+- Standard-library functions no longer export plain C names (`log`, `abs`,
+  `sqrt`), so a shared library built with Seen does not replace libm's.
+- The runtime no longer defines `SDL_Quit`.
+- A C function at an odd address is no longer called as a closure.
+- The loop variable of `for i in a..b` inside `unsafe`, or named like a later
+  `let`, has the right value.
+- `.get()` on a nested array literal, and a comparison cast to `Float`, no
+  longer produce wrong values.
+- `@derive` covers every field type, and a comparison of two records compares
+  text by content.
+- `"{f("x")}"`: text inside an interpolated expression may hold quotes.
+- Array literals of generic objects (`[Box<String>{...}]`) read back the right
+  element.
+- `sizeof` gives the size of the type's storage for every type.
+- A class object becomes a `dyn T` in every position: branches of `if` and
+  `when`, array elements, index stores, fields, map values and `x as dyn T`.
+  Most of these crashed or produced invalid IR.
+- A number used where another number type is expected is converted in every
+  position. `Int32 + Float` did not build, and an `Int32` passed to a `Float`
+  parameter arrived as another number. `as` converts `UInt` and `Char` to and
+  from every number type.
+- Arrays of enum values, `Char`s or maps, and the text of an enum inside a
+  generic function, no longer produce invalid IR.
+- Adding a subclass in one module rebuilds the modules that use its parent.
 - `/` and `%` of a negative `Int` by a literal power of two rounded down
   (`-3 / 2` was `-2`, `-3 % 8` was `5`); they now truncate as for every other
   divisor. `x / x` and `x % x` stop the program when `x` is zero.
 - An operator after a cast applies to the cast value: in `x as Int < limit`
   the `<` was read as the start of type arguments, which dropped the
   comparison and the code after it, and in `x as Int | 4` the `|` as a type.
+- After a null test, a nullable value or field reads as its plain value in
+  every position: assignment, field, array literal, argument, fallback. The
+  arms of an `if` expression follow their own test, also one with `and`.
+- `if` and `when` expressions may mix nullable, plain and `null` arms, `?:`
+  works on nullable data structs, and `x as T?` makes a nullable.
+- A type whose name starts like a built-in one (`OptionRow`, `ResultTable`) is
+  no longer taken for it.
 - `for x in` over an array of data structs, `Bool`, `UInt8` or another narrow
   element read eight bytes per element: wrong values or a crash.
 - `for x in` over a class with `iter()` works for every item type, not only

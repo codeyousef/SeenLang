@@ -4,6 +4,8 @@ Pure lookup functions with no class state dependencies.
 Returns "" when no match found; callers fall through to dynamic logic.
 ///
 
+import typechecker.type_ref.{typeRefSpellsNull}
+import typechecker.type_ref.{typeRefWithNull}
 import str.string.{StringBuilder}
 import codegen.ir_type_info.{getLLVMIRGeneratorFieldLlvmTypeImpl}
 import codegen.ir_module_function_identity.{moduleBootstrapTableTypeImpl}
@@ -171,11 +173,11 @@ fun registerKnownDataTypesImpl(structNames: Array<String>, structLayouts: Array<
     structSizes.push(160)
     structMethodNames.push("")
     structMethodRetTypes.push("")
-    // ParserExpressionNode { kind, operands, operator, literalValue, literalType, variableName, callee, arguments, unsafeContext, lastUse, safeCall, safeLink }
+    // ParserExpressionNode { kind, operands, operator, literalValue, literalType, variableName, callee, arguments, unsafeContext, lastUse, safeCall, safeLink, provenValue }
     structNames.push("ParserExpressionNode")
-    structLayouts.push("{ %SeenString, ptr, %SeenString, %SeenString, %SeenString, %SeenString, %SeenString, ptr, i1, i1, i1, i1 }")
-    structFieldNames.push("kind,operands,operator,literalValue,literalType,variableName,callee,arguments,unsafeContext,lastUse,safeCall,safeLink")
-    structFieldTypes.push("String|Array<ParserExpressionNode>|String|String|String|String|String|Array<ParserExpressionNode>|Bool|Bool|Bool|Bool")
+    structLayouts.push("{ %SeenString, ptr, %SeenString, %SeenString, %SeenString, %SeenString, %SeenString, ptr, i1, i1, i1, i1, i1 }")
+    structFieldNames.push("kind,operands,operator,literalValue,literalType,variableName,callee,arguments,unsafeContext,lastUse,safeCall,safeLink,provenValue")
+    structFieldTypes.push("String|Array<ParserExpressionNode>|String|String|String|String|String|Array<ParserExpressionNode>|Bool|Bool|Bool|Bool|Bool")
     structLlvmFieldTypes.push("")
     // 16 + 8 + 16*5 + 8 + 1 + 1 + 1 + 1 = 116, aligned to 120
     structSizes.push(120)
@@ -400,20 +402,20 @@ fun resolveCollectionGetTypeImpl(recType: String) r: String {
     if recType.startsWith("BTreeMap<") and recType.endsWith(">") {
         let valType = extractMapValueTypeImpl(recType, 9)
         // Native BTreeMap lookups return the raw nullable box of V.
-        if valType != "" and not valType.endsWith("?") { return valType + "?" }
+        if valType != "" and not typeRefSpellsNull(valType) { return typeRefWithNull(valType) }
         if valType != "" { return "Option<" + valType + ">" }
     }
     if recType.startsWith("Map<") and recType.endsWith(">") {
         let valType = extractMapValueTypeImpl(recType, 4)
         // Map lowers to the native HashMap runtime (emitMapMethodImpl), whose
         // lookups return the raw nullable box of V, not a Source Option.
-        if valType != "" and not valType.endsWith("?") { return valType + "?" }
+        if valType != "" and not typeRefSpellsNull(valType) { return typeRefWithNull(valType) }
         if valType != "" { return "Option<" + valType + ">" }
     }
     if recType.startsWith("HashMap<") and recType.endsWith(">") {
         let valType = extractMapValueTypeImpl(recType, 8)
         // Native HashMap lookups return the raw nullable box of V.
-        if valType != "" and not valType.endsWith("?") { return valType + "?" }
+        if valType != "" and not typeRefSpellsNull(valType) { return typeRefWithNull(valType) }
         if valType != "" { return "Option<" + valType + ">" }
     }
     if recType.startsWith("StringHashMap<") and recType.endsWith(">") {

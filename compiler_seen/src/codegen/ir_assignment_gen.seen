@@ -5,6 +5,7 @@ Handles receiver-pointer prep, field-type resolution, union/bitfield stores,
 and final field stores.
 ///
 
+import codegen.ir_autofree_state.{dropBoxOwnedAsDynState}
 import codegen.ir_bounds_proof_state.{nestAccessTag}
 import codegen.ir_optimization.{getNextRegFn, emitNullHandleCheckImpl, emitNullPointerCheckImpl}
 import codegen.ir_string_collect.{typeNameListContainsImpl, getBaseTypeNameImpl}
@@ -14,14 +15,14 @@ import codegen.ir_seen_field_type_lookup.{getSeenFieldTypeOrSlotDefaultImpl}
 import codegen.ir_type_mapping.{isClassHandleLikeTypeImpl, isClassTypeImpl, isDataTypeImpl, mapTypeImpl, isFixedWidthScalarTypeImpl, getFixedWidthScalarLlvmTypeImpl, isTopLevelNullableTypeImpl}
 import codegen.source_coverage_state.{boundsSiteChecksEnabled}
 import codegen.ir_codegen_feature_state.{findFeatureBitfieldWidthImpl}
-import codegen.ir_codegen_type_state.{isDataTypeState}
+import codegen.ir_codegen_type_state.{isDataTypeState, isClassTypeState}
 import codegen.ir_field_layout.{emitResolvedFieldAccessPtrImpl, emitResolvedFieldAccessLoadImpl}
 import codegen.ir_member_access.{prepareExpressionMemberReceiverImpl, prepareVariableMemberReceiverImpl}
 import codegen.ir_variable_gen.{findActiveVariableIndexImpl}
 import codegen.ir_assignment_coerce.{coerceAssignmentStoreValueCoreImpl, coerceMethodCallHandleAssignmentCoreImpl, coerceOptionStoreValueCoreImpl}
 import codegen.ir_literal_gen.{normalizeDoubleLiteralForLlvmImpl}
 import codegen.ir_value_coercion.{emitInlineElementAddressImpl}
-import codegen.ir_codegen_global_state.{boxOwnedValueAsDynState, dynBoxTargetTypeImpl}
+import codegen.ir_codegen_global_state.{dynBoxTargetTypeImpl}
 import codegen.type_registry_core.{getFieldInfoReg}
 import str.string.{StringBuilder}
 import codegen.ir_codegen_state.{codegenRegBox, codegenStructNames, codegenStructFieldNames, codegenStructFieldTypes, codegenStructLlvmFieldTypes}
@@ -216,7 +217,7 @@ fun emitResolvedMemberAssignmentStoreImpl(output: StringBuilder,
         isDataField = 1
     }
     // A concrete class stored into a `dyn Trait` field moves into a box.
-    var storedValueReg = boxOwnedValueAsDynState(output, fieldTypes[1],
+    var storedValueReg = dropBoxOwnedAsDynState(output, fieldTypes[1],
         valueSeenType, valueReg)
     var storedValueSeenType = valueSeenType
     if storedValueReg != valueReg {
@@ -518,8 +519,7 @@ fun emitPreparedIndexAssignmentStoreImpl(output: StringBuilder,
         return
     }
     if boundsSiteChecksEnabled() and llvmElementType.startsWith("%") and
-        isDataTypeState(elementType) and
-        isClassTypeImpl(elementType, structNames) != 1 {
+        isDataTypeState(elementType) and not isClassTypeState(elementType) {
         // An inline struct is stored in its slot. A literal's storage still
         // belongs to the caller, as with Array_set.
         var storedValueReg: String = valueReg

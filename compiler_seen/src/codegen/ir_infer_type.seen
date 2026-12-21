@@ -1,3 +1,4 @@
+import codegen.ir_string_collect.{typeIsSpelledImpl}
 import typechecker.semantic_registry.{semanticFutureType, semanticPointerLoadResult, semanticRawBuiltinResult}
 import simd.operation_types.{simdOperationResult, simdReturnsSelectedVector, simdReductionResult}
 ///
@@ -166,6 +167,7 @@ fun inferBinaryTypeImpl(operator: String, leftType: String, rightType: String) r
     // String concatenation via +
     if operator == "+" {
         if leftType == "String" or rightType == "String" or
+            leftType == "String?" or rightType == "String?" or
             leftType == "Char" or rightType == "Char" {
             return "String"
         }
@@ -189,6 +191,9 @@ fun inferBinaryTypeImpl(operator: String, leftType: String, rightType: String) r
             leftType == "Float32" or leftType == "Float64") {
 
         return leftType
+    }
+    if (leftType == "Int64" and rightType == "UInt64") or (leftType == "UInt64" and rightType == "Int64") {
+        return if operator == "<<" or operator == ">>" { leftType } else { "UInt64" }
     }
     // An untyped integer operand (most commonly a shift count or literal)
     // does not widen a fixed-width integer expression back to machine Int.
@@ -339,7 +344,7 @@ fun inferStaticFactoryMethodTypeImpl(callee: String, receiverLiteral: String,
         return "Result<" + receiverLiteral + ",seen_std.src.memory.allocation::AllocError>"
     }
     if (callee == "withLength" or callee == "withCapacity") and
-        receiverLiteral.startsWith("Array") {
+        typeIsSpelledImpl(receiverLiteral, "Array") {
         return receiverLiteral
     }
     return ""
@@ -453,6 +458,8 @@ fun inferReceiverRegistryMethodCallTypeImpl(methodName: String,
     if simdReduceType != "" {
         return simdReduceType
     }
+    // A copy of a value has its type; a class declares its own clone().
+    if registeredMethodRetType == "" and methodName == "clone" { return receiverType }
     return registeredMethodRetType
 }
 
@@ -600,7 +607,7 @@ fun inferCallExprTypeImpl(callee: String) r: String {
         // result type of transmute<T>(x). Stripping the suffix would return
         // "transmute" itself, which maps to ptr and re-coerces the bits.
         let ltPos = callee.indexOf("<", 0)
-        let gtPos = callee.indexOf(">", 0)
+        let gtPos = callee.lastIndexOf(">")
         if ltPos >= 0 and gtPos > ltPos {
             return callee.substring(ltPos + 1, gtPos)
         }

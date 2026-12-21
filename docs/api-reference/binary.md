@@ -23,33 +23,23 @@ Low-level binary buffer API:
 import core.binary
 ```
 
-### Functions
-
-| Function | Signature | Description |
+| Function or method | Signature | Description |
 |----------|-----------|-------------|
-| `newBinaryBuffer` | `(capacity: Int) r: Int` | Create buffer (returns handle) |
-| `binaryBufferLength` | `(handle: Int) r: Int` | Get buffer length |
-
-### Runtime Functions
-
-| Function | Description |
-|----------|-------------|
-| `__BinaryBufferNew(capacity)` | Create binary buffer |
-| `__BinaryBufferData(handle)` | Get data pointer |
-| `__BinaryBufferLength(handle)` | Get length |
-| `__BinaryWriteI64(handle, val)` | Write 64-bit integer |
-| `__BinaryReadI64(handle, offset)` | Read 64-bit integer |
-| `__BinaryWriteF64(handle, val)` | Write 64-bit float |
-| `__BinaryReadF64(handle, offset)` | Read 64-bit float |
+| `newBinaryBuffer` | `(capacity: Int) r: BinaryBuffer` | Empty buffer with room for `capacity` bytes |
+| `binaryBufferLength` | `(buffer: BinaryBuffer) r: Int` | Bytes written so far |
+| `length` | `() r: Int` | The same, as a method |
+| `writeInt` | `(value: Int) r: Void` | Append 8 bytes |
+| `writeFloat` | `(value: Float) r: Void` | Append 8 bytes |
+| `readInt` | `(offset: Int) r: Int?` | Value at a byte offset, or `null` past the end |
+| `readFloat` | `(offset: Int) r: Float?` | Value at a byte offset, or `null` past the end |
 
 ### Example
 
 ```seen
-let buf = newBinaryBuffer(1024)
-__BinaryWriteI64(buf, 42)
-__BinaryWriteF64(buf, 3.14)
-let len = binaryBufferLength(buf)
-println("Buffer size: {len}")
+let buffer = newBinaryBuffer(1024)
+buffer.writeInt(42)
+buffer.writeFloat(3.14)
+println("{buffer.length()} bytes, first {buffer.readInt(0) ?: 0}")   // 16 bytes, first 42
 ```
 
 ## RLE Compression
@@ -62,10 +52,8 @@ import core.compress
 
 | Function | Signature | Description |
 |----------|-----------|-------------|
-| `compressRLE` | `(src: Int, srcLen: Int, dst: Int, dstCap: Int) r: Int` | Compress data |
-| `decompressRLE` | `(src: Int, srcLen: Int, dst: Int, dstCap: Int) r: Int` | Decompress data |
-
-Returns the output length, or -1 on error.
+| `compressRLE` | `(source: Array<UInt8>) r: Array<UInt8>` | Compress data |
+| `decompressRLE` | `(packed: Array<UInt8>) r: Array<UInt8>?` | Original data, or `null` when `packed` is not valid |
 
 ## Packets
 

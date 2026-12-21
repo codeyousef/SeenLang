@@ -2,18 +2,78 @@
 
 import codegen.ir_optimization.{parseIntManual, pipeGet}
 
+// Single-pass exact lookup of a pipe-delimited entry in `data`.
+// Avoids O(N^2) repeated pipeGet scans on non-enum call names.
+fun findPipeVariantIndex(data: String, needle: String, limit: Int) r: Int {
+    if limit <= 0 or needle == "" {
+        return -1
+    }
+    let dataLen = data.length()
+    let needleLen = needle.length()
+    var searchPos = 0
+    while searchPos <= dataLen - needleLen {
+        let hit = data.indexOf(needle, searchPos)
+        if hit < 0 {
+            return -1
+        }
+        let startOk = hit == 0 or data.byteAt(hit - 1) == 124
+        let endPos = hit + needleLen
+        let endOk = endPos == dataLen or data.byteAt(endPos) == 124
+        if startOk and endOk {
+            var idx = 0
+            var p = 0
+            while p < hit {
+                if data.byteAt(p) == 124 {
+                    idx = idx + 1
+                }
+                p = p + 1
+            }
+            if idx < limit {
+                return idx
+            }
+            return -1
+        }
+        searchPos = hit + 1
+    }
+    return -1
+}
+
 // Qualified members belong to an enum, not to the first matching variant
 // spelling in the whole module graph. A missing member is not ordinal zero.
 fun findEnumVariantInParentImpl(parentName: String, variantName: String,
     enumVariantNames: String, enumVariantParent: String,
     enumVariantCount: Int) r: Int {
-    var index = 0
-    while index < enumVariantCount {
-        if pipeGet(enumVariantNames, index) == variantName and
-            pipeGet(enumVariantParent, index) == parentName {
-            return index
+    if enumVariantCount <= 0 or variantName == "" {
+        return -1
+    }
+    let dataLen = enumVariantNames.length()
+    let needleLen = variantName.length()
+    var searchPos = 0
+    while searchPos <= dataLen - needleLen {
+        let hit = enumVariantNames.indexOf(variantName, searchPos)
+        if hit < 0 {
+            return -1
         }
-        index = index + 1
+        let startOk = hit == 0 or enumVariantNames.byteAt(hit - 1) == 124
+        let endPos = hit + needleLen
+        let endOk = endPos == dataLen or enumVariantNames.byteAt(endPos) == 124
+        if startOk and endOk {
+            var idx = 0
+            var p = 0
+            while p < hit {
+                if enumVariantNames.byteAt(p) == 124 {
+                    idx = idx + 1
+                }
+                p = p + 1
+            }
+            if idx >= enumVariantCount {
+                return -1
+            }
+            if pipeGet(enumVariantParent, idx) == parentName {
+                return idx
+            }
+        }
+        searchPos = hit + 1
     }
     return -1
 }
@@ -35,93 +95,62 @@ fun parseDigitChar(c: String) r: Int {
 
 // Look up enum variant tag index by variant name
 fun lookupEnumVariantTagImpl(variantName: String, enumVariantNames: String, enumVariantTags: String, enumVariantCount: Int) r: Int {
-    var i = 0
-    while i < enumVariantCount {
-        let name: String = pipeGet(enumVariantNames, i)
-        if name == variantName {
-            let tagStr: String = pipeGet(enumVariantTags, i)
-            return parseIntManual(tagStr)
-        }
-        i = i + 1
+    let i = findPipeVariantIndex(enumVariantNames, variantName, enumVariantCount)
+    if i >= 0 {
+        let tagStr: String = pipeGet(enumVariantTags, i)
+        return parseIntManual(tagStr)
     }
     return 0
 }
 
 // Look up parent enum type for a variant name
 fun lookupEnumParentImpl(variantName: String, enumVariantNames: String, enumVariantParent: String, enumVariantCount: Int) r: String {
-    var i = 0
-    while i < enumVariantCount {
-        let name: String = pipeGet(enumVariantNames, i)
-        if name == variantName {
-            let parent: String = pipeGet(enumVariantParent, i)
-            return parent
-        }
-        i = i + 1
+    let i = findPipeVariantIndex(enumVariantNames, variantName, enumVariantCount)
+    if i >= 0 {
+        return pipeGet(enumVariantParent, i)
     }
     return ""
 }
 
 // Look up enum field type by variant name and field index
 fun lookupEnumFieldTypeImpl(variantName: String, fieldIdx: Int, enumVariantNames: String, enumVariantFieldTypes: String, enumVariantCount: Int) r: String {
-    var i = 0
-    while i < enumVariantCount {
-        let name: String = pipeGet(enumVariantNames, i)
-        if name == variantName {
-            let fieldTypesStr: String = pipeGet(enumVariantFieldTypes, i)
-            var fi = 0
-            var fStart = 0
-            var fPos = 0
-            while fPos <= fieldTypesStr.length() {
-                var fAtEnd = 0
-                if fPos == fieldTypesStr.length() { fAtEnd = 1 }
-                if fAtEnd == 0 {
-                    if fieldTypesStr.byteAt(fPos) == 44 { fAtEnd = 1 }
-                }
-                if fAtEnd == 1 {
-                    if fi == fieldIdx {
-                        return fieldTypesStr.substring(fStart, fPos)
-                    }
-                    fi = fi + 1
-                    fStart = fPos + 1
-                }
-                fPos = fPos + 1
+    let i = findPipeVariantIndex(enumVariantNames, variantName, enumVariantCount)
+    if i >= 0 {
+        let fieldTypesStr: String = pipeGet(enumVariantFieldTypes, i)
+        var fi = 0
+        var fStart = 0
+        var fPos = 0
+        while fPos <= fieldTypesStr.length() {
+            var fAtEnd = 0
+            if fPos == fieldTypesStr.length() { fAtEnd = 1 }
+            if fAtEnd == 0 {
+                if fieldTypesStr.byteAt(fPos) == 44 { fAtEnd = 1 }
             }
-            return "Int"
+            if fAtEnd == 1 {
+                if fi == fieldIdx {
+                    return fieldTypesStr.substring(fStart, fPos)
+                }
+                fi = fi + 1
+                fStart = fPos + 1
+            }
+            fPos = fPos + 1
         }
-        i = i + 1
+        return "Int"
     }
     return "Int"
 }
 
 // Look up field count for a variant
 fun lookupEnumFieldCountImpl(variantName: String, enumVariantNames: String, enumVariantFieldCounts: String, enumVariantCount: Int) r: Int {
-    var i = 0
-    while i < enumVariantCount {
-        let name: String = pipeGet(enumVariantNames, i)
-        if name == variantName {
-            let countStr: String = pipeGet(enumVariantFieldCounts, i)
-            return parseIntManual(countStr)
-        }
-        i = i + 1
+    let i = findPipeVariantIndex(enumVariantNames, variantName, enumVariantCount)
+    if i >= 0 {
+        let countStr: String = pipeGet(enumVariantFieldCounts, i)
+        return parseIntManual(countStr)
     }
     return 0
 }
 
 // Check if a name is a registered enum variant
 fun isEnumVariantImpl(name: String, enumVariantNames: String, enumVariantCount: Int) r: Bool {
-    if enumVariantCount == 0 {
-        return false
-    }
-    if name == "" {
-        return false
-    }
-    var i = 0
-    while i < enumVariantCount {
-        let variantName: String = pipeGet(enumVariantNames, i)
-        if variantName == name {
-            return true
-        }
-        i = i + 1
-    }
-    return false
+    return findPipeVariantIndex(enumVariantNames, name, enumVariantCount) >= 0
 }

@@ -1,0 +1,679 @@
+import runtime.{SamplerCreateConfig, VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, hearton_seen_vk_free_memory, seen_vk_allocate_image_memory, seen_vk_bind_image_memory, seen_vk_cmd_blit_image_mip, seen_vk_create_image_2d_mip_levels, seen_vk_create_image_view_2d_mip_levels, seen_vk_create_sampler, seen_vk_destroy_image, seen_vk_destroy_image_view, seen_vk_destroy_sampler}
+import runtime_barriers.{hearton_vk_cmd_depth_image_barrier, hearton_vk_cmd_image_barrier, hearton_vk_cmd_image_barrier_range}
+
+// VulkanImage and Sampler — package-owned wrappers around the live
+// `seen_vk::runtime` image, view, sampler, and barrier helpers.
+//
+// This module keeps the higher-level convenience API but routes it through
+// the current runtime surface instead of the older direct-extern ABI.
+
+pub let VK_IMG_SUCCESS: Int = 0
+pub let VK_IMG_FORMAT_R8G8B8A8_SRGB: Int = 43
+pub let VK_IMG_FORMAT_R8G8B8A8_UNORM: Int = 37
+pub let VK_IMG_FORMAT_D32_SFLOAT: Int = 126
+pub let VK_IMG_FORMAT_D24_UNORM_S8_UINT: Int = 129
+pub let VK_IMG_FORMAT_D32_SFLOAT_S8_UINT: Int = 130
+pub let VK_IMG_IMAGE_USAGE_TRANSFER_SRC_BIT: Int = 1
+pub let VK_IMG_IMAGE_USAGE_TRANSFER_DST_BIT: Int = 2
+pub let VK_IMG_IMAGE_USAGE_SAMPLED_BIT: Int = 4
+pub let VK_IMG_IMAGE_USAGE_STORAGE_BIT: Int = 8
+pub let VK_IMG_IMAGE_USAGE_COLOR_ATTACHMENT_BIT: Int = 16
+pub let VK_IMG_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT: Int = 32
+pub let VK_IMG_IMAGE_ASPECT_COLOR_BIT: Int = 1
+pub let VK_IMG_IMAGE_ASPECT_DEPTH_BIT: Int = 2
+pub let VK_IMG_IMAGE_LAYOUT_UNDEFINED: Int = 0
+pub let VK_IMG_IMAGE_LAYOUT_GENERAL: Int = 1
+pub let VK_IMG_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL: Int = 3
+pub let VK_IMG_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL: Int = 5
+pub let VK_IMG_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL: Int = 6
+pub let VK_IMG_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL: Int = 7
+pub let VK_IMG_MEMORY_PROPERTY_DEVICE_LOCAL_BIT: Int = 1
+pub let VK_IMG_FILTER_NEAREST: Int = 0
+pub let VK_IMG_FILTER_LINEAR: Int = 1
+pub let VK_IMG_SAMPLER_MIPMAP_MODE_NEAREST: Int = 0
+pub let VK_IMG_SAMPLER_MIPMAP_MODE_LINEAR: Int = 1
+pub let VK_IMG_SAMPLER_ADDRESS_MODE_REPEAT: Int = 0
+pub let VK_IMG_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT: Int = 1
+pub let VK_IMG_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE: Int = 2
+pub let VK_IMG_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER: Int = 3
+pub let VK_IMG_BORDER_COLOR_FLOAT_OPAQUE_BLACK: Int = 3
+pub let VK_IMG_BORDER_COLOR_FLOAT_OPAQUE_WHITE: Int = 4
+
+pub fun seenVkMipLevelCount(width: Int, height: Int) r: Int {
+    if width <= 0 || height <= 0 {
+        return 0
+    }
+
+    var largestExtent = width
+    if height > largestExtent {
+        largestExtent = height
+    }
+
+    var levelCount = 1
+    while largestExtent > 1 {
+        largestExtent = largestExtent / 2
+        levelCount += 1
+    }
+    return levelCount
+}
+
+pub class VulkanImage {
+    var image: Int
+    var memory: Int
+    var view: Int
+    var device: Int
+    var format: Int
+    var width: Int
+    var height: Int
+    var mipLevels: Int
+    var arrayLayers: Int
+    var aspectMask: Int
+    var currentLayout: Int
+
+    static fun withMetadata(
+        device: Int,
+        width: Int,
+        height: Int,
+        format: Int,
+        mipLevels: Int,
+        aspectMask: Int
+    ) r: VulkanImage {
+        return VulkanImage {
+            image: 0,
+            memory: 0,
+            view: 0,
+            device: device,
+            format: format,
+            width: width,
+            height: height,
+            mipLevels: mipLevels,
+            arrayLayers: 1,
+            aspectMask: aspectMask,
+            currentLayout: VK_IMG_IMAGE_LAYOUT_UNDEFINED
+        }
+    }
+
+    static fun empty(device: Int) r: VulkanImage {
+        return VulkanImage.withMetadata(
+            device,
+            0,
+            0,
+            0,
+            1,
+            VK_IMG_IMAGE_ASPECT_COLOR_BIT
+        )
+    }
+
+    static fun createMipLevels(
+        device: Int,
+        physDevice: Int,
+        width: Int,
+        height: Int,
+        format: Int,
+        usage: Int,
+        aspectMask: Int,
+        mipLevels: Int
+    ) r: VulkanImage {
+        var img = VulkanImage.withMetadata(
+            device,
+            width,
+            height,
+            format,
+            mipLevels,
+            aspectMask
+        )
+        let maximumMipLevels = seenVkMipLevelCount(width, height)
+        if mipLevels <= 0 || mipLevels > maximumMipLevels {
+            return img
+        }
+
+        let imageHandle = seen_vk_create_image_2d_mip_levels(
+            device,
+            format,
+            width,
+            height,
+            usage,
+            mipLevels
+        )
+        if imageHandle == 0 {
+            return img
+        }
+        img.image = imageHandle
+
+        let memory = seen_vk_allocate_image_memory(
+            device,
+            physDevice,
+            imageHandle,
+            VK_IMG_MEMORY_PROPERTY_DEVICE_LOCAL_BIT
+        )
+        if memory == 0 {
+            seen_vk_destroy_image(device, imageHandle)
+            img.image = 0
+            return img
+        }
+        img.memory = memory
+
+        let bindResult = seen_vk_bind_image_memory(device, imageHandle, memory, 0)
+        if bindResult != VK_IMG_SUCCESS {
+            hearton_seen_vk_free_memory(device, memory)
+            seen_vk_destroy_image(device, imageHandle)
+            img.image = 0
+            img.memory = 0
+            return img
+        }
+
+        let viewHandle = seen_vk_create_image_view_2d_mip_levels(
+            device,
+            imageHandle,
+            format,
+            aspectMask,
+            mipLevels
+        )
+        if viewHandle == 0 {
+            hearton_seen_vk_free_memory(device, memory)
+            seen_vk_destroy_image(device, imageHandle)
+            img.image = 0
+            img.memory = 0
+            return img
+        }
+        img.view = viewHandle
+
+        return img
+    }
+
+    static fun create(device: Int, physDevice: Int, width: Int, height: Int, format: Int, usage: Int, aspectMask: Int) r: VulkanImage {
+        return VulkanImage.createMipLevels(
+            device,
+            physDevice,
+            width,
+            height,
+            format,
+            usage,
+            aspectMask,
+            1
+        )
+    }
+
+    static fun depthBuffer(device: Int, physDevice: Int, width: Int, height: Int) r: VulkanImage {
+        return VulkanImage.create(
+            device,
+            physDevice,
+            width,
+            height,
+            VK_IMG_FORMAT_D32_SFLOAT,
+            VK_IMG_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
+            VK_IMG_IMAGE_ASPECT_DEPTH_BIT
+        )
+    }
+
+    static fun depthStencilBuffer(device: Int, physDevice: Int, width: Int, height: Int) r: VulkanImage {
+        return VulkanImage.create(
+            device,
+            physDevice,
+            width,
+            height,
+            VK_IMG_FORMAT_D24_UNORM_S8_UINT,
+            VK_IMG_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
+            VK_IMG_IMAGE_ASPECT_DEPTH_BIT
+        )
+    }
+
+    static fun texture2D(device: Int, physDevice: Int, width: Int, height: Int, format: Int) r: VulkanImage {
+        return VulkanImage.create(
+            device,
+            physDevice,
+            width,
+            height,
+            format,
+            VK_IMG_IMAGE_USAGE_SAMPLED_BIT | VK_IMG_IMAGE_USAGE_TRANSFER_DST_BIT,
+            VK_IMG_IMAGE_ASPECT_COLOR_BIT
+        )
+    }
+
+    static fun texture2DMipmapped(
+        device: Int,
+        physDevice: Int,
+        width: Int,
+        height: Int,
+        format: Int
+    ) r: VulkanImage {
+        let mipLevels = seenVkMipLevelCount(width, height)
+        return VulkanImage.createMipLevels(
+            device,
+            physDevice,
+            width,
+            height,
+            format,
+            VK_IMG_IMAGE_USAGE_SAMPLED_BIT |
+                VK_IMG_IMAGE_USAGE_TRANSFER_SRC_BIT |
+                VK_IMG_IMAGE_USAGE_TRANSFER_DST_BIT,
+            VK_IMG_IMAGE_ASPECT_COLOR_BIT,
+            mipLevels
+        )
+    }
+
+    static fun renderTarget(device: Int, physDevice: Int, width: Int, height: Int, format: Int) r: VulkanImage {
+        return VulkanImage.create(
+            device,
+            physDevice,
+            width,
+            height,
+            format,
+            VK_IMG_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMG_IMAGE_USAGE_SAMPLED_BIT,
+            VK_IMG_IMAGE_ASPECT_COLOR_BIT
+        )
+    }
+
+    static fun shadowMap(device: Int, physDevice: Int, width: Int, height: Int) r: VulkanImage {
+        return VulkanImage.create(
+            device,
+            physDevice,
+            width,
+            height,
+            VK_IMG_FORMAT_D32_SFLOAT,
+            VK_IMG_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMG_IMAGE_USAGE_SAMPLED_BIT,
+            VK_IMG_IMAGE_ASPECT_DEPTH_BIT
+        )
+    }
+
+    static fun storageImage(device: Int, physDevice: Int, width: Int, height: Int, format: Int) r: VulkanImage {
+        return VulkanImage.create(
+            device,
+            physDevice,
+            width,
+            height,
+            format,
+            VK_IMG_IMAGE_USAGE_STORAGE_BIT | VK_IMG_IMAGE_USAGE_SAMPLED_BIT,
+            VK_IMG_IMAGE_ASPECT_COLOR_BIT
+        )
+    }
+
+    fun transitionLayout(cmd: Int, newLayout: Int, srcStage: Int, dstStage: Int, srcAccess: Int, dstAccess: Int) {
+        if this.aspectMask == VK_IMG_IMAGE_ASPECT_DEPTH_BIT {
+            hearton_vk_cmd_depth_image_barrier(
+                cmd,
+                this.image,
+                this.currentLayout,
+                newLayout,
+                srcStage,
+                dstStage,
+                srcAccess,
+                dstAccess
+            )
+        } else {
+            hearton_vk_cmd_image_barrier(
+                cmd,
+                this.image,
+                this.currentLayout,
+                newLayout,
+                srcStage,
+                dstStage,
+                srcAccess,
+                dstAccess
+            )
+        }
+        this.currentLayout = newLayout
+    }
+
+    fun transitionLayoutAll(cmd: Int, newLayout: Int, srcStage: Int, dstStage: Int, srcAccess: Int, dstAccess: Int) {
+        if this.aspectMask == VK_IMG_IMAGE_ASPECT_DEPTH_BIT {
+            this.transitionLayout(
+                cmd,
+                newLayout,
+                srcStage,
+                dstStage,
+                srcAccess,
+                dstAccess
+            )
+            return
+        }
+        hearton_vk_cmd_image_barrier_range(
+            cmd,
+            this.image,
+            this.currentLayout,
+            newLayout,
+            srcStage,
+            dstStage,
+            srcAccess,
+            dstAccess,
+            0,
+            this.mipLevels
+        )
+        this.currentLayout = newLayout
+    }
+
+    fun generateMipmaps(cmd: Int) {
+        if this.aspectMask != VK_IMG_IMAGE_ASPECT_COLOR_BIT {
+            return
+        }
+        if this.mipLevels <= 0 || this.width <= 0 || this.height <= 0 {
+            return
+        }
+
+        var mipWidth = this.width
+        var mipHeight = this.height
+        var mipLevel = 1
+        while mipLevel < this.mipLevels {
+            var nextWidth = mipWidth / 2
+            var nextHeight = mipHeight / 2
+            if nextWidth < 1 {
+                nextWidth = 1
+            }
+            if nextHeight < 1 {
+                nextHeight = 1
+            }
+
+            hearton_vk_cmd_image_barrier_range(
+                cmd,
+                this.image,
+                VK_IMG_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                VK_IMG_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                VK_PIPELINE_STAGE_TRANSFER_BIT,
+                VK_PIPELINE_STAGE_TRANSFER_BIT,
+                VK_ACCESS_TRANSFER_WRITE_BIT,
+                VK_ACCESS_TRANSFER_READ_BIT,
+                mipLevel - 1,
+                1
+            )
+            seen_vk_cmd_blit_image_mip(
+                cmd,
+                this.image,
+                mipLevel - 1,
+                mipLevel,
+                mipWidth,
+                mipHeight,
+                nextWidth,
+                nextHeight
+            )
+            hearton_vk_cmd_image_barrier_range(
+                cmd,
+                this.image,
+                VK_IMG_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                VK_IMG_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                VK_PIPELINE_STAGE_TRANSFER_BIT,
+                VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                VK_ACCESS_TRANSFER_READ_BIT,
+                VK_ACCESS_SHADER_READ_BIT,
+                mipLevel - 1,
+                1
+            )
+
+            mipWidth = nextWidth
+            mipHeight = nextHeight
+            mipLevel += 1
+        }
+
+        hearton_vk_cmd_image_barrier_range(
+            cmd,
+            this.image,
+            VK_IMG_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            VK_IMG_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            VK_PIPELINE_STAGE_TRANSFER_BIT,
+            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+            VK_ACCESS_TRANSFER_WRITE_BIT,
+            VK_ACCESS_SHADER_READ_BIT,
+            this.mipLevels - 1,
+            1
+        )
+        this.currentLayout = VK_IMG_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+    }
+
+    fun isValid() r: Int {
+        if this.image != 0 {
+            return 1
+        }
+        return 0
+    }
+
+    fun getImage() r: Int {
+        return this.image
+    }
+
+    fun getMemory() r: Int {
+        return this.memory
+    }
+
+    fun getView() r: Int {
+        return this.view
+    }
+
+    fun getFormat() r: Int {
+        return this.format
+    }
+
+    fun destroy() {
+        if this.view != 0 {
+            seen_vk_destroy_image_view(this.device, this.view)
+            this.view = 0
+        }
+        if this.image != 0 {
+            seen_vk_destroy_image(this.device, this.image)
+            this.image = 0
+        }
+        if this.memory != 0 {
+            hearton_seen_vk_free_memory(this.device, this.memory)
+            this.memory = 0
+        }
+    }
+}
+
+pub class Sampler {
+    var handle: Int
+    var device: Int
+
+    static fun empty(device: Int) r: Sampler {
+        return Sampler {
+            handle: 0,
+            device: device
+        }
+    }
+
+    static fun create(device: Int, magFilter: Int, minFilter: Int, mipmapMode: Int, addressMode: Int, maxAnisotropy: Int, maxLod: Int) r: Sampler {
+        let samplerHandle = seen_vk_create_sampler(device, SamplerCreateConfig {
+            magFilter: magFilter,
+            minFilter: minFilter,
+            mipmapMode: mipmapMode,
+            addressModeU: addressMode,
+            addressModeV: addressMode,
+            addressModeW: addressMode,
+            mipLodBias: 0,
+            maxAnisotropy: maxAnisotropy,
+            minLod: 0,
+            maxLod: maxLod,
+            borderColor: VK_IMG_BORDER_COLOR_FLOAT_OPAQUE_BLACK
+        })
+        if samplerHandle == 0 {
+            return Sampler.empty(device)
+        }
+        return Sampler {
+            handle: samplerHandle,
+            device: device
+        }
+    }
+
+    static fun linear(device: Int) r: Sampler {
+        return Sampler.create(
+            device,
+            VK_IMG_FILTER_LINEAR,
+            VK_IMG_FILTER_LINEAR,
+            VK_IMG_SAMPLER_MIPMAP_MODE_LINEAR,
+            VK_IMG_SAMPLER_ADDRESS_MODE_REPEAT,
+            1,
+            1
+        )
+    }
+
+    static fun linearUv(
+        device: Int,
+        addressModeU: Int,
+        addressModeV: Int
+    ) r: Sampler {
+        let samplerHandle = seen_vk_create_sampler(device, SamplerCreateConfig {
+            magFilter: VK_IMG_FILTER_LINEAR,
+            minFilter: VK_IMG_FILTER_LINEAR,
+            mipmapMode: VK_IMG_SAMPLER_MIPMAP_MODE_NEAREST,
+            addressModeU: addressModeU,
+            addressModeV: addressModeV,
+            addressModeW: VK_IMG_SAMPLER_ADDRESS_MODE_REPEAT,
+            mipLodBias: 0,
+            maxAnisotropy: 1,
+            minLod: 0,
+            maxLod: 0,
+            borderColor: VK_IMG_BORDER_COLOR_FLOAT_OPAQUE_BLACK
+        })
+        if samplerHandle == 0 {
+            return Sampler.empty(device)
+        }
+        return Sampler {
+            handle: samplerHandle,
+            device: device
+        }
+    }
+
+    static fun linearUvMipmappedConfig(
+        addressModeU: Int,
+        addressModeV: Int,
+        maxLod: Int
+    ) r: SamplerCreateConfig {
+        return Sampler.linearUvMipmappedAnisotropicConfig(
+            addressModeU,
+            addressModeV,
+            maxLod,
+            1
+        )
+    }
+
+    static fun linearUvMipmappedAnisotropicConfig(
+        addressModeU: Int,
+        addressModeV: Int,
+        maxLod: Int,
+        maxAnisotropy: Int
+    ) r: SamplerCreateConfig {
+        return SamplerCreateConfig {
+            magFilter: VK_IMG_FILTER_LINEAR,
+            minFilter: VK_IMG_FILTER_LINEAR,
+            mipmapMode: VK_IMG_SAMPLER_MIPMAP_MODE_LINEAR,
+            addressModeU: addressModeU,
+            addressModeV: addressModeV,
+            addressModeW: VK_IMG_SAMPLER_ADDRESS_MODE_REPEAT,
+            mipLodBias: 0,
+            maxAnisotropy: maxAnisotropy,
+            minLod: 0,
+            maxLod: maxLod,
+            borderColor: VK_IMG_BORDER_COLOR_FLOAT_OPAQUE_BLACK
+        }
+    }
+
+    static fun linearUvMipmapped(
+        device: Int,
+        addressModeU: Int,
+        addressModeV: Int,
+        maxLod: Int
+    ) r: Sampler {
+        let samplerHandle = seen_vk_create_sampler(
+            device,
+            Sampler.linearUvMipmappedConfig(
+                addressModeU,
+                addressModeV,
+                maxLod
+            )
+        )
+        if samplerHandle == 0 {
+            return Sampler.empty(device)
+        }
+        return Sampler {
+            handle: samplerHandle,
+            device: device
+        }
+    }
+
+    static fun linearUvMipmappedAnisotropic(
+        device: Int,
+        addressModeU: Int,
+        addressModeV: Int,
+        maxLod: Int,
+        maxAnisotropy: Int
+    ) r: Sampler {
+        let samplerHandle = seen_vk_create_sampler(
+            device,
+            Sampler.linearUvMipmappedAnisotropicConfig(
+                addressModeU,
+                addressModeV,
+                maxLod,
+                maxAnisotropy
+            )
+        )
+        if samplerHandle == 0 {
+            return Sampler.empty(device)
+        }
+        return Sampler {
+            handle: samplerHandle,
+            device: device
+        }
+    }
+
+    static fun nearest(device: Int) r: Sampler {
+        return Sampler.create(
+            device,
+            VK_IMG_FILTER_NEAREST,
+            VK_IMG_FILTER_NEAREST,
+            VK_IMG_SAMPLER_MIPMAP_MODE_NEAREST,
+            VK_IMG_SAMPLER_ADDRESS_MODE_REPEAT,
+            1,
+            1
+        )
+    }
+
+    static fun shadow(device: Int) r: Sampler {
+        let samplerHandle = seen_vk_create_sampler(device, SamplerCreateConfig {
+            magFilter: VK_IMG_FILTER_LINEAR,
+            minFilter: VK_IMG_FILTER_LINEAR,
+            mipmapMode: VK_IMG_SAMPLER_MIPMAP_MODE_NEAREST,
+            addressModeU: VK_IMG_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER,
+            addressModeV: VK_IMG_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER,
+            addressModeW: VK_IMG_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER,
+            mipLodBias: 0,
+            maxAnisotropy: 1,
+            minLod: 0,
+            maxLod: 1,
+            borderColor: VK_IMG_BORDER_COLOR_FLOAT_OPAQUE_WHITE
+        })
+        if samplerHandle == 0 {
+            return Sampler.empty(device)
+        }
+        return Sampler {
+            handle: samplerHandle,
+            device: device
+        }
+    }
+
+    static fun anisotropic(device: Int, maxAnisotropy: Int) r: Sampler {
+        return Sampler.create(
+            device,
+            VK_IMG_FILTER_LINEAR,
+            VK_IMG_FILTER_LINEAR,
+            VK_IMG_SAMPLER_MIPMAP_MODE_LINEAR,
+            VK_IMG_SAMPLER_ADDRESS_MODE_REPEAT,
+            maxAnisotropy,
+            12
+        )
+    }
+
+    fun isValid() r: Int {
+        if this.handle != 0 {
+            return 1
+        }
+        return 0
+    }
+
+    fun getHandle() r: Int {
+        return this.handle
+    }
+
+    fun destroy() {
+        if this.handle != 0 {
+            seen_vk_destroy_sampler(this.device, this.handle)
+            this.handle = 0
+        }
+    }
+}

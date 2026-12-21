@@ -1,21 +1,43 @@
 ///
-P2 : Compression Wrappers
-RLE compression for @binary(compress="rle") support
-///
+Run-length encoding of bytes
 
-///
+Good for data with long runs of one byte. Each run becomes two bytes: its
+length (1 to 255) and the byte.
+
 Usage:
-  let compressed = compressRLE(dataPtr, dataLen, outPtr, outCap)
-  let decompressed = decompressRLE(compPtr, compLen, outPtr, outCap)
+  let packed = compressRLE(bytes)
+  let restored = decompressRLE(packed)
 ///
 
-extern fun __CompressRLE(src: Int, srcLen: Int, dst: Int, dstCap: Int) r: Int
-extern fun __DecompressRLE(src: Int, srcLen: Int, dst: Int, dstCap: Int) r: Int
-
-fun compressRLE(src: Int, srcLen: Int, dst: Int, dstCap: Int) r: Int {
-    return __CompressRLE(src, srcLen, dst, dstCap)
+fun compressRLE(source: Array<UInt8>) r: Array<UInt8> {
+    let packed = Array<UInt8>()
+    var i = 0
+    while i < source.length() {
+        let byte = source[i]
+        var run = 1
+        while run < 255 and i + run < source.length() and source[i + run] == byte {
+            run = run + 1
+        }
+        packed.push(run as UInt8)
+        packed.push(byte)
+        i = i + run
+    }
+    return packed
 }
 
-fun decompressRLE(src: Int, srcLen: Int, dst: Int, dstCap: Int) r: Int {
-    return __DecompressRLE(src, srcLen, dst, dstCap)
+// Null when the bytes were not written by compressRLE.
+fun decompressRLE(packed: Array<UInt8>) r: Array<UInt8>? {
+    if packed.length() % 2 != 0 { return null }
+    let restored = Array<UInt8>()
+    var i = 0
+    while i < packed.length() {
+        var run = packed[i] as Int
+        if run == 0 { return null }
+        while run > 0 {
+            restored.push(packed[i + 1])
+            run = run - 1
+        }
+        i = i + 2
+    }
+    return restored
 }

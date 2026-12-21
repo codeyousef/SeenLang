@@ -1,0 +1,170 @@
+// A generic parameter named like a type of the same file (`class T` beside
+// `class Box<T>`, or an imported `T`). Later passes resolve a type by its
+// name, so the parameter would be taken for that type. Inside its
+// declaration such a parameter is given a name of its own before parsing.
+// Files without such a pair are left as they are.
+
+import lexer.interfaces.{Token}
+import lexer.token_type.{SeenTokenType}
+
+fun typeParameterOpensDeclaration(kind: SeenTokenType) r: Bool {
+    return kind == SeenTokenType.KeywordClass or kind == SeenTokenType.KeywordStruct or
+        kind == SeenTokenType.KeywordEnum or kind == SeenTokenType.KeywordTrait or
+        kind == SeenTokenType.KeywordInterface or kind == SeenTokenType.KeywordType
+}
+
+fun typeParameterTokenKind(tokens: Array<Token>, index: Int) r: SeenTokenType {
+    if index < 0 or index >= tokens.length() { return SeenTokenType.EndOfFile }
+    return tokens[index].getType()
+}
+
+fun typeParameterTokenText(tokens: Array<Token>, index: Int) r: String {
+    if index < 0 or index >= tokens.length() { return "" }
+    return tokens[index].getValue()
+}
+
+// The type names this file declares or imports, as "|A|B|".
+fun fileTypeNames(tokens: Array<Token>) r: String {
+    var names = "|"
+    var i = 0
+    while i < tokens.length() {
+        let kind = typeParameterTokenKind(tokens, i)
+        if typeParameterOpensDeclaration(kind) {
+            names = names + typeParameterTokenText(tokens, i + 1) + "|"
+        } else if kind == SeenTokenType.KeywordImport {
+            let line = tokens[i].getLine()
+            var j = i + 1
+            while j < tokens.length() and tokens[j].getLine() == line and
+                typeParameterTokenKind(tokens, j) != SeenTokenType.LeftBrace { j = j + 1 }
+            while typeParameterTokenKind(tokens, j) == SeenTokenType.LeftBrace or
+                typeParameterTokenKind(tokens, j) == SeenTokenType.Comma {
+                j = j + 1
+                while typeParameterTokenKind(tokens, j) == SeenTokenType.Identifier or
+                    typeParameterTokenKind(tokens, j) == SeenTokenType.KeywordAs {
+                    names = names + typeParameterTokenText(tokens, j) + "|"
+                    j = j + 1
+                }
+            }
+        }
+        i = i + 1
+    }
+    return names
+}
+
+// Does the `<` at `open` list the parameters of a declaration?
+fun typeParameterListAt(tokens: Array<Token>, open: Int) r: Bool {
+    var before = open - 1
+    var kind = typeParameterTokenKind(tokens, before)
+    if kind == SeenTokenType.KeywordFun or kind == SeenTokenType.KeywordImpl or
+        kind == SeenTokenType.KeywordExtension { return true }
+    before = before - 1
+    kind = typeParameterTokenKind(tokens, before)
+    if typeParameterOpensDeclaration(kind) { return true }
+    // `fun Owner.name<T>`
+    while kind == SeenTokenType.Dot {
+        before = before - 2
+        kind = typeParameterTokenKind(tokens, before)
+    }
+    return kind == SeenTokenType.KeywordFun
+}
+
+fun typeParameterListEnd(tokens: Array<Token>, open: Int) r: Int {
+    var depth = 1
+    var i = open + 1
+    while i < tokens.length() {
+        let kind = typeParameterTokenKind(tokens, i)
+        if kind == SeenTokenType.LessThan { depth = depth + 1 }
+        if kind == SeenTokenType.GreaterThan { depth = depth - 1 }
+        if depth == 0 { return i }
+        if kind == SeenTokenType.LeftBrace or kind == SeenTokenType.EndOfFile { return -1 }
+        i = i + 1
+    }
+    return -1
+}
+
+// The last token of the declaration whose parameter list closes at `close`:
+// the end of its body, or of its line when it has none.
+fun typeParameterScopeEnd(tokens: Array<Token>, close: Int) r: Int {
+    var depth = 0
+    var i = close + 1
+    while i < tokens.length() {
+        let kind = typeParameterTokenKind(tokens, i)
+        if kind == SeenTokenType.EndOfFile { return i - 1 }
+        if depth == 0 {
+            if kind == SeenTokenType.LeftBrace {
+                var braces = 1
+                i = i + 1
+                while i < tokens.length() and braces > 0 {
+                    let inner = typeParameterTokenKind(tokens, i)
+                    if inner == SeenTokenType.LeftBrace { braces = braces + 1 }
+                    if inner == SeenTokenType.RightBrace { braces = braces - 1 }
+                    i = i + 1
+                }
+                return i - 1
+            }
+            if tokens[i].getLine() > tokens[i - 1].getLine() {
+                let text = typeParameterTokenText(tokens, i)
+                let before = typeParameterTokenKind(tokens, i - 1)
+                let continues = kind == SeenTokenType.Colon or kind == SeenTokenType.KeywordImplements or
+                    text == "where" or text == "extends" or before == SeenTokenType.Comma or
+                    before == SeenTokenType.Colon or before == SeenTokenType.Arrow or
+                    (text == "r" and typeParameterTokenKind(tokens, i + 1) == SeenTokenType.Colon)
+                if not continues { return i - 1 }
+            }
+        }
+        if kind == SeenTokenType.LeftParen or kind == SeenTokenType.LeftBracket { depth = depth + 1 }
+        if kind == SeenTokenType.RightParen or kind == SeenTokenType.RightBracket { depth = depth - 1 }
+        i = i + 1
+    }
+    return tokens.length() - 1
+}
+
+fun renameTypeParameter(ref tokens: Array<Token>, first: Int, last: Int, name: String) r: Void {
+    let own = name + "_param"
+    var i = first
+    while i <= last and i < tokens.length() {
+        if typeParameterTokenText(tokens, i) == name and
+            typeParameterTokenKind(tokens, i) == SeenTokenType.Identifier and
+            typeParameterTokenKind(tokens, i - 1) != SeenTokenType.Dot {
+            let line = tokens[i].getLine()
+            let column = tokens[i].getColumn()
+            let length = tokens[i].getLength()
+            let file = tokens[i].getFileId()
+            tokens[i] = Token.new(SeenTokenType.Identifier, own, line, column, length, file)
+        }
+        i = i + 1
+    }
+}
+
+fun separateShadowedTypeParameters(ref tokens: Array<Token>) r: Void {
+    let names = fileTypeNames(tokens)
+    if names == "|" { return }
+    var i = 0
+    while i < tokens.length() {
+        if typeParameterTokenKind(tokens, i) == SeenTokenType.LessThan and typeParameterListAt(tokens, i) {
+            let close = typeParameterListEnd(tokens, i)
+            // `fun Box<User>.userId(...)`: a receiver type application is a
+            // concrete receiver type, not a parameter list declaration.
+            if close > i and typeParameterTokenKind(tokens, close + 1) != SeenTokenType.Dot {
+                let last = typeParameterScopeEnd(tokens, close)
+                var at = i + 1
+                var depth = 0
+                while at < close {
+                    let kind = typeParameterTokenKind(tokens, at)
+                    if kind == SeenTokenType.LessThan { depth = depth + 1 }
+                    if kind == SeenTokenType.GreaterThan { depth = depth - 1 }
+                    let before = typeParameterTokenKind(tokens, at - 1)
+                    let name = typeParameterTokenText(tokens, at)
+                    // A name after `<` or `,`, not one in a bound.
+                    if depth == 0 and kind == SeenTokenType.Identifier and
+                        before != SeenTokenType.Colon and before != SeenTokenType.Plus and
+                        names.contains("|" + name + "|") {
+                        renameTypeParameter(tokens, i, last, name)
+                    }
+                    at = at + 1
+                }
+            }
+        }
+        i = i + 1
+    }
+}

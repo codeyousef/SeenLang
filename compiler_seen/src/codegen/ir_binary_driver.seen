@@ -1,5 +1,8 @@
 // ir_binary_driver.seen - recursive binary expression lowering.
 
+import codegen.ir_autofree_state.{dropBorrowedRequestReachesState}
+import codegen.ir_autofree_state.{dropElvisPayloadIsOwnerState}
+import codegen.ir_autofree_state.{dropFreshOwnerTemporaryState}
 import codegen.ir_codegen_state.{getSharedCodegenState, setBorrowedExpressionRequest}
 import parser.real_parser.{ParserExpressionNode}
 import codegen.ir_binary_emit.{emitPreparedPointerArithmeticBinaryImpl, emitPreparedSimdBinaryExprImpl, emitPreparedSelfComparisonConstResultImpl, emitPreparedIntPeepholeBinaryActionImpl, emitPreparedAssociativeIntFoldResultImpl, emitPreparedFoldedBoolLiteralBinaryResultImpl, emitPreparedFoldedIntLiteralBinaryResultImpl, emitPreparedFloatPeepholeBinaryActionImpl, emitPreparedFmaTripleCallImpl}
@@ -81,7 +84,10 @@ fun generateMembershipArrayRegState(ctx: CodegenLoweringContext,
     if pendingMembershipType != "" {
         setPendingArrayLiteralTypeWithGlobalStateImpl(pendingMembershipType)
     }
+    let saved = setBorrowedExpressionRequest(dropGlueActive() and
+        dropBorrowedRequestReachesState(rightExpr))
     let rightReg = lowerBinaryOperandState(ctx, rightExpr)
+    setBorrowedExpressionRequest(saved)
     setPendingArrayLiteralTypeWithGlobalStateImpl(savedPendingType)
     return rightReg
 }
@@ -127,10 +133,18 @@ fun lowerComparisonOperandState(ctx: CodegenLoweringContext,
 fun parkFreshNullableComparisonOperandState(ctx: CodegenLoweringContext,
     expr: ParserExpressionNode, valueReg: String, valueType: String) r: Void {
     if not valueReg.startsWith("%") { return }
-    if dropFreshNullableBoxState(ctx, expr, valueType) or
-        dropFreshFieldReceiverState(ctx, expr, valueType) {
+    if dropFreshOwnerTemporaryState(ctx, expr, valueType) {
         dropParkTemporaryReceiverState(valueReg, valueType)
     }
+}
+
+// An operand of `==` on objects that a plain lowering would move or leak: a
+// fresh one, or a selection.
+fun comparisonOperandIsReadState(ctx: CodegenLoweringContext,
+    expr: ParserExpressionNode, valueType: String) r: Bool {
+    if dropFreshOwnerTemporaryState(ctx, expr, valueType) { return true }
+    return dropGlueActive() and dropBorrowedRequestReachesState(expr) and
+        dropElvisPayloadIsOwnerState(valueType)
 }
 
 // lowerComparisonOperandState for an operand read only within the
@@ -139,10 +153,8 @@ fun parkFreshNullableComparisonOperandState(ctx: CodegenLoweringContext,
 // a field read its fresh object; any other fresh `T?` is parked here.
 fun lowerReadOnlyComparisonOperandState(ctx: CodegenLoweringContext,
     expr: ParserExpressionNode, operandType: String) r: String {
-    let plainElvis = (expr.kind == "Elvis" or expr.kind == "NullCoalesce") and
-        not dropNullableElvisResultState(ctx, expr)
     let saved = setBorrowedExpressionRequest(dropGlueActive() and
-        (plainElvis or expr.kind == "MemberAccess" or dropNullableElvisMixedState(ctx, expr)))
+        (dropBorrowedRequestReachesState(expr) or dropNullableElvisMixedState(ctx, expr)))
     let reg = lowerComparisonOperandState(ctx, expr, operandType)
     setBorrowedExpressionRequest(saved)
     parkFreshNullableComparisonOperandState(ctx, expr, reg, operandType)
@@ -296,7 +308,7 @@ fun generateMembershipExpressionState(ctx: CodegenLoweringContext,
         let contained = emitPreparedMembershipContainsImpl(
             getSharedCodegenState().output, getFeatureRegBoxImpl(), elementType,
             leftReg, rightReg)
-        parkMembershipArrayLiteralState(rightExpr, rightReg, "Array<" + elementType + ">")
+        parkMembershipArrayState(ctx, rightExpr, rightReg, "Array<" + elementType + ">")
         return BinaryDriverResult.new(contained, boundsCheckLabelCount, 0, 0)
     }
     var arrayType = rightType
@@ -308,16 +320,16 @@ fun generateMembershipExpressionState(ctx: CodegenLoweringContext,
     let found = emitArrayMembershipScanState(ctx,
         arrayType, arrayElementType, rightReg, leftReg, needleType,
         leftExpr.kind, leftExpr.literalValue, countBox, panicOnOverflow)
-    parkMembershipArrayLiteralState(rightExpr, rightReg, arrayType)
+    parkMembershipArrayState(ctx, rightExpr, rightReg, arrayType)
     return BinaryDriverResult.new(found, countBox[0], 0, 0)
 }
 
-// `x in [a, b]` only reads its array literal: the fresh array is a
-// statement temporary, dropped when the statement ends (it leaked before).
-fun parkMembershipArrayLiteralState(arrayExpr: ParserExpressionNode,
+// `x in [a, b]` and `x in make()` only read the fresh array: it is a
+// statement temporary, dropped when the statement ends.
+fun parkMembershipArrayState(ctx: CodegenLoweringContext, arrayExpr: ParserExpressionNode,
     arrayReg: String, arrayType: String) r: Void {
-    if not dropGlueActive() or arrayExpr.kind != "ArrayLiteral" or
-        not arrayReg.startsWith("%") { return }
+    if not arrayReg.startsWith("%") or
+        not dropFreshOwnerTemporaryState(ctx, arrayExpr, arrayType) { return }
     dropParkTemporaryReceiverState(arrayReg, arrayType)
 }
 
@@ -344,8 +356,7 @@ fun generateDeclaredOperatorNullTestState(ctx: CodegenLoweringContext,
     let llvmType = mapTypeState(valueType)
     var isNull: String = ""
     if llvmType == "ptr" or llvmType == "i64" {
-        isNull = emitNullishCheckComparisonImpl(getSharedCodegenState().output,
-            getFeatureRegBoxImpl(), valueReg, llvmType)
+        isNull = emitNullishCheckComparisonImpl(getSharedCodegenState().output, valueReg, llvmType)
     } else {
         isNull = getNextRegFn(getFeatureRegBoxImpl())
         getSharedCodegenState().output.append("  " + isNull + " = icmp eq i1 false, true\n")
@@ -406,8 +417,8 @@ fun generateBinaryState(ctx: CodegenLoweringContext,
     // statement ends.
     if (expr.operator == "==" or expr.operator == "!=") and
         not isNullLiteralExpressionImpl(leftExpr) and not isNullLiteralExpressionImpl(rightExpr) and
-        (dropFreshFieldReceiverState(ctx, leftExpr, leftType) or
-            dropFreshFieldReceiverState(ctx, rightExpr, rightType)) {
+        (comparisonOperandIsReadState(ctx, leftExpr, leftType) or
+            comparisonOperandIsReadState(ctx, rightExpr, rightType)) {
         let freshLeftReg = lowerReadOnlyComparisonOperandState(ctx, leftExpr, leftType)
         let freshRightReg = lowerReadOnlyComparisonOperandState(ctx, rightExpr, rightType)
         let freshTail = emitPreparedBinaryTailState(ctx, expr.operator, freshLeftReg,

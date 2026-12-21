@@ -1,3 +1,21 @@
+import typechecker.semantic_registry.{nativeStorageType}
+import typechecker.ownership_rules.{initializerArmDiverges}
+import typechecker.local_types.{localMarkStoppingArm}
+import parser.real_parser.{cloneParserExpression}
+import typechecker.local_types.{localNoteReportedOrdering}
+import typechecker.type_ref.{typeRefSpellsNull}
+import typechecker.type_ref.{typeRefWithNull}
+import typechecker.semantic_registry.{semanticIsRuntimeIntrinsic}
+import typechecker.semantic_registry.{semanticConformanceHint}
+import typechecker.semantic_registry.{semanticMethodMismatch}
+import typechecker.semantic_registry.{semanticPrimitiveTypeName}
+import typechecker.semantic_registry.{semanticTraitDeclaration}
+import typechecker.semantic_registry.{semanticBoundIsProperty}
+import typechecker.semantic_registry.{semanticBoundNames}
+import typechecker.semantic_registry.{semanticMissingTraitBound}
+import typechecker.semantic_registry.{semanticClassInheritanceParent}
+import typechecker.type_ref.{typeRefReadable}
+import typechecker.semantic_registry.{nativeMapStorageProblem}
 import typechecker.ownership_rules.{nullableGuardMayChange, nullableGuardInterrupted, nullableGuardNames, nullableGuardPath, nullableGuardNullLiteral, nullableGuardCallables, nullableGuardCallCaptures}
 import parser.real_parser.{parserClosureCaptureNames, parserCaptureBlock}
 import parser.real_parser.{parserClosureBlockId, takeParserClosureBlockAt, restoreParserClosureBlockAt}
@@ -256,9 +274,15 @@ fun semanticCaptureShareCode(result: LexicalSemanticResult, registry: SemanticDe
     return "E_CAPTURE_SHARE"
 }
 
+// The next type to resolve may name a trait: after `dyn`, the receiver of a
+// trait's own method, and where another rule reports it.
+var g_semanticTraitNamed: Bool = false
+
 fun resolveSemanticTypeRef(result: LexicalSemanticResult, registry: SemanticDeclarationRegistry, typeRef: TypeRef,
     moduleName: String, genericOwner: String, genericNames: Array<String>,
     requireConcrete: Bool) r: Bool {
+    let traitNamed = g_semanticTraitNamed
+    g_semanticTraitNamed = false
 
     if not typeRef.valid {
         result.addError("E_TYPE_SYNTAX", typeRef.error, typeRef.file,
@@ -294,6 +318,7 @@ fun resolveSemanticTypeRef(result: LexicalSemanticResult, registry: SemanticDecl
 
         var structuralValid = true
         var structuralIndex = 0
+        g_semanticTraitNamed = typeRef.kind == "dynamic"
         while structuralIndex < typeRef.arguments.length() {
             if not resolveSemanticTypeRef(result, registry,
                 typeRef.arguments[structuralIndex], moduleName, genericOwner,
@@ -363,6 +388,16 @@ fun resolveSemanticTypeRef(result: LexicalSemanticResult, registry: SemanticDecl
         resolvedBase = registry.canonicalNames[wrapperDeclaration]
     } else if semanticIsBuiltinType(typeRef.base) or builtinArity >= 0 {
         resolvedBase = typeRef.base
+        // The names of a set have no builtin value behind them: without the
+        // import a program failed at link, with an undefined HashSet_new.
+        if (typeRef.base == "Set" or typeRef.base == "HashSet") and
+            registry.importTargetNameOf(moduleName, typeRef.base) == "" and
+            registry.lookupIndex(moduleName, typeRef.base) < 0 {
+            result.addError("E_TYPE_UNKNOWN", "unknown type '" + typeRef.base +
+                "'; import HashSet from collections.hashset and use HashSet<T>",
+                typeRef.file, typeRef.line, typeRef.column)
+            return false
+        }
         if typeRef.base == "Future" { resolvedBase = "__seen_async::Future" }
     } else {
         // Prepared concrete bodies carry canonical identities from the
@@ -410,6 +445,13 @@ fun resolveSemanticTypeRef(result: LexicalSemanticResult, registry: SemanticDecl
         return false
     }
     typeRef.identityBase = resolvedBase
+    if resolvedUserDeclarationIndex >= 0 and not traitNamed and
+        semanticTraitDeclaration(registry, resolvedUserDeclarationIndex) >= 0 {
+        result.addError("E_TRAIT_VALUE", "'" + typeRef.base + "' is a trait; write `dyn " + typeRef.base +
+            "` for a value of any type that implements it, or a generic parameter `<T: " + typeRef.base + ">`",
+            typeRef.file, typeRef.line, typeRef.column)
+        return false
+    }
 
     if resolvedUserDeclarationIndex >= 0 {
         let genericCount = registry.genericParameterCountForOwner(
@@ -442,9 +484,17 @@ fun resolveSemanticTypeRef(result: LexicalSemanticResult, registry: SemanticDecl
     var valid = true
     var i = 0
     while i < typeRef.arguments.length() {
+        g_semanticTraitNamed = typeRef.base == "Link"
         if not resolveSemanticTypeRef(result, registry, typeRef.arguments[i], moduleName,
             genericOwner, genericNames, requireConcrete) { valid = false }
         i = i + 1
+    }
+    if valid {
+        let problem = nativeMapStorageProblem(registry, typeRef)
+        if problem != "" {
+            result.addError("E_NATIVE_STORAGE_LAYOUT", problem, typeRef.file, typeRef.line, typeRef.column)
+            return false
+        }
     }
     if valid and typeRef.base == "Link" and typeRef.arguments.length() == 1 {
         // L1: only a @linkable class has the generation header a link reads.
@@ -469,6 +519,15 @@ fun resolveSemanticTypeRef(result: LexicalSemanticResult, registry: SemanticDecl
         i = 0
         while i < typeRef.arguments.length() {
             let argumentIdentity = typeRef.arguments[i].canonicalIdentity()
+            let parameter = registry.genericParameterNameAtForOwner(resolvedBase, i)
+            let missing = semanticMissingTraitBound(registry, resolvedBase, parameter, argumentIdentity)
+            if missing != "" {
+                result.addError("E_TYPE_BOUND", "'" + typeRefDisplayText(argumentIdentity) + "' does not implement '" +
+                    missing + "', which '" + typeRef.base + "' requires" +
+                    semanticConformanceHint(registry, argumentIdentity, resolvedBase, missing), typeRef.arguments[i].file,
+                    typeRef.arguments[i].line, typeRef.arguments[i].column)
+                valid = false
+            }
             if registry.genericParameterHasLifecycleBoundAtForOwner(
                 resolvedBase, i, "Linkable") and
                 not semanticTypeArgumentIsLinkable(result, registry,
@@ -781,6 +840,19 @@ fun semanticRegisterFunctionWhereBoundsInto(registry: SemanticDeclarationRegistr
     }
 }
 
+// `app.main::Dog.bark` is `Dog.bark` in a message.
+fun semanticDeclarationLeaf(canonical: String) r: String {
+    let at = canonical.lastIndexOf("::")
+    if at < 0 { return canonical }
+    return canonical.substring(at + 2, canonical.length())
+}
+
+fun semanticFirstDeclaration(registry: SemanticDeclarationRegistry, canonical: String) r: String {
+    let index = registry.findCanonical(canonical)
+    if index < 0 or registry.lines[index] <= 0 { return "" }
+    return "; the first declaration is on line " + registry.lines[index].toString()
+}
+
 fun registerSemanticFunction(result: LexicalSemanticResult, registry: SemanticDeclarationRegistry,
     moduleName: String, file: String, ownerPrefix: String,
     function: FunctionNode, kind: String) r: Void {
@@ -801,12 +873,18 @@ fun registerSemanticFunctionInto(registry: SemanticDeclarationRegistry,
     if not registry.registerDeclaration(moduleName, localName, kind,
         canonical + "#fn", file, function.line, function.column, isPublic) {
 
-        semanticDeclarationError(diagnostics, "E_DECL_DUPLICATE", "duplicate declaration '" +
-            canonical + "'", file, function.line, function.column)
+        semanticDeclarationError(diagnostics, "E_DECL_DUPLICATE", "'" + semanticDeclarationLeaf(canonical) +
+            "' is declared twice" + semanticFirstDeclaration(registry, canonical), file, function.line, function.column)
         return
     }
     registerSemanticDecorators(registry, canonical,
         function.decorators)
+    if kind == "Method" and function.isStatic {
+        registry.registerDecorator(canonical, "static_method", Array<String>())
+    }
+    if kind == "Method" and function.isOverride and not registry.hasDecorator(canonical, "override") {
+        registry.registerDecorator(canonical, "override", Array<String>())
+    }
     // A trait implementation method is keyed by (target, trait, name); a
     // method call on the target reaches it through this index.
     let implTrait = functionDecoratorArgument(function, "impl_trait")
@@ -868,9 +946,9 @@ fun registerSemanticFunctionInto(registry: SemanticDeclarationRegistry,
     // Signature spellings for local type resolution (work item T1).
     var returnSpelling = function.returnType.typeName
     if function.returnType.isNullable and returnSpelling != "" and
-        returnSpelling != "Unknown" and not returnSpelling.endsWith("?") {
+        returnSpelling != "Unknown" and not typeRefSpellsNull(returnSpelling) {
 
-        returnSpelling = returnSpelling + "?"
+        returnSpelling = typeRefWithNull(returnSpelling)
     }
     var parameterSpellings = ""
     var signatureIndex = 0
@@ -882,9 +960,9 @@ fun registerSemanticFunctionInto(registry: SemanticDeclarationRegistry,
             parameterSpelling = parameterSpelling.substring(0, defaultMarker)
         }
         if signatureParameter.paramType.isNullable and
-            not parameterSpelling.endsWith("?") {
+            not typeRefSpellsNull(parameterSpelling) {
 
-            parameterSpelling = parameterSpelling + "?"
+            parameterSpelling = typeRefWithNull(parameterSpelling)
         }
         if signatureIndex > 0 { parameterSpellings = parameterSpellings + ";" }
         parameterSpellings = parameterSpellings + parameterSpelling
@@ -1156,8 +1234,8 @@ fun collectSemanticDeclarationsInto(registry: SemanticDeclarationRegistry,
                 item.classNode.name, declarationKind, canonical, file, item.line,
                 item.column, item.visibility == "public")
             if not declarationRegistered {
-                semanticDeclarationError(diagnostics, "E_DECL_DUPLICATE", "duplicate declaration '" +
-                    canonical + "'", file, item.line, item.column)
+                semanticDeclarationError(diagnostics, "E_DECL_DUPLICATE", "'" + semanticDeclarationLeaf(canonical) +
+                    "' is declared twice" + semanticFirstDeclaration(registry, canonical), file, item.line, item.column)
             }
             registerSemanticDecorators(registry, canonical,
                 item.classNode.decorators)
@@ -1193,16 +1271,25 @@ fun collectSemanticDeclarationsInto(registry: SemanticDeclarationRegistry,
             if not registry.registerDeclaration(moduleName,
                 item.enumNode.name, "Enum", canonical, file, item.line,
                 item.column, item.visibility == "public") {
-                semanticDeclarationError(diagnostics, "E_DECL_DUPLICATE", "duplicate declaration '" +
-                    canonical + "'", file, item.line, item.column)
+                semanticDeclarationError(diagnostics, "E_DECL_DUPLICATE", "'" + semanticDeclarationLeaf(canonical) +
+                    "' is declared twice" + semanticFirstDeclaration(registry, canonical), file, item.line, item.column)
+            } else {
+                var values = ""
+                var v = 0
+                while v < item.enumNode.variants.length() {
+                    if v > 0 { values = values + "\t" }
+                    values = values + item.enumNode.variants[v]
+                    v = v + 1
+                }
+                registry.setDeclarationDetail(canonical, values)
             }
         } else if item.itemType == "GlobalVar" {
             let canonical = semanticCanonicalDeclaration(moduleName, item.name)
             let typeIdentity = semanticGlobalEncodedType(item.visibility)
             if not registry.registerDeclaration(moduleName, item.name,
                 "Global", typeIdentity, file, item.line, item.column, item.globalIsPublic) {
-                semanticDeclarationError(diagnostics, "E_DECL_DUPLICATE", "duplicate declaration '" +
-                    canonical + "'", file, item.line, item.column)
+                semanticDeclarationError(diagnostics, "E_DECL_DUPLICATE", "'" + semanticDeclarationLeaf(canonical) +
+                    "' is declared twice" + semanticFirstDeclaration(registry, canonical), file, item.line, item.column)
             } else {
                 registry.setDeclarationDetail(canonical,
                     item.visibility)
@@ -1526,6 +1613,19 @@ fun semNullBase(spelled: String) r: String {
     return spelled
 }
 
+// Whether two spellings name one class here (`Box` and `app::Box`).
+fun semNullSameClass(registry: SemanticDeclarationRegistry, moduleName: String,
+    left: String, right: String) r: Bool {
+    let a = semNullBase(left)
+    let b = semNullBase(right)
+    if a == b { return true }
+    var first = registry.findCanonical(a)
+    if first < 0 { first = registry.lookupIndex(moduleName, a) }
+    var second = registry.findCanonical(b)
+    if second < 0 { second = registry.lookupIndex(moduleName, b) }
+    return first >= 0 and first == second
+}
+
 fun semNullClassIndex(result: LexicalSemanticResult, registry: SemanticDeclarationRegistry, moduleName: String,
     spelled: String) r: Int {
 
@@ -1546,8 +1646,40 @@ fun semNullIsHandle(result: LexicalSemanticResult, registry: SemanticDeclaration
     if semNullIsNullable(spelled) or spelled.startsWith("*") { return false }
     let base = semNullBase(spelled)
     if base == "Array" or base.endsWith(".Array") { return true }
-    if semNullIsLinkBase(base) { return true }
+    if semNullIsLinkBase(base) or semNullIsFunction(registry, moduleName, spelled) { return true }
     return semNullClassIndex(result, registry, moduleName, spelled) >= 0
+}
+
+// A function type, also through an alias (`type Step = (Int) -> Int`).
+fun semNullIsFunction(registry: SemanticDeclarationRegistry, moduleName: String, spelled: String) r: Bool {
+    var core = semanticTransparentAliasIdentity(registry, spelled, moduleName)
+    if core.startsWith("fn(") { core = core.substring(2, core.length()) }
+    if not core.startsWith("(") { return false }
+    let reference = parseTypeRef(core, 0, 0, "")
+    defer { reference.free() }
+    return reference.valid and reference.kind == "function"
+}
+
+// `f(1)` and `c.f(1)` where the callee holds a function that may be null.
+fun semNullCheckFunctionCallee(result: LexicalSemanticResult, registry: SemanticDeclarationRegistry,
+    expression: ParserExpressionNode, bindings: ScopedBindings,
+    moduleName: String, file: String, line: Int, column: Int) r: Void {
+    if expression.safeCall or expression.safeLink { return }
+    var described: String = expression.callee
+    var held = ""
+    if expression.kind == "Call" {
+        held = semNullReadSpelled(result, registry, bindings, moduleName, expression.callee)
+    } else {
+        let receiver = semNullReceiverSpelled(result, registry, expression, bindings, moduleName)
+        if receiver == "" or semNullIsNullable(receiver) { return }
+        held = semNullFieldSpelled(result, registry, moduleName, receiver, expression.callee)
+        let path = semNullReceiverPath(expression)
+        if path != "" { described = path + "." + expression.callee }
+        if semNullHas(g_semNarrowed, described) { return }
+    }
+    if not semNullIsNullable(held) or
+        not semNullIsFunction(registry, moduleName, semNullPayload(held)) { return }
+    semNullReportReceiver(result, bindings, described, held, file, line, column)
 }
 
 // `Link<T>` is a checked reference; `Link<T>?` is the same 64-bit value with
@@ -1567,6 +1699,10 @@ fun semNullClassCanonical(result: LexicalSemanticResult, registry: SemanticDecla
 fun semNullFieldSpelled(result: LexicalSemanticResult, registry: SemanticDeclarationRegistry, moduleName: String,
     ownerSpelled: String, field: String) r: String {
 
+    if ownerSpelled.startsWith("Vec<") and ownerSpelled.endsWith(">") and field == "data" and
+        semNullClassCanonical(result, registry, moduleName, ownerSpelled) == "" {
+        return "Array<" + ownerSpelled.substring(4, ownerSpelled.length())
+    }
     var owner = semNullClassCanonical(result, registry, moduleName,
         semNullPayload(ownerSpelled))
     var depth = 0
@@ -1577,6 +1713,12 @@ fun semNullFieldSpelled(result: LexicalSemanticResult, registry: SemanticDeclara
         while i < registry.lifecycleFieldOwners.length() {
             if registry.lifecycleFieldOwners[i] == owner {
                 if registry.lifecycleFieldNames[i] == field {
+                    let written: String = registry.lifecycleFieldTypeNames[i]
+                    var parameter = written
+                    if parameter.endsWith("?") { parameter = parameter.substring(0, parameter.length() - 1) }
+                    if registry.isGenericParameter(owner, parameter) {
+                        return semNullParameterSeenFrom(registry, moduleName, parameter, written)
+                    }
                     return semNullDeclaredClassSpelling(registry,
                         registry.lifecycleFieldModules[i],
                         registry.lifecycleFieldTypeNames[i])
@@ -1636,9 +1778,12 @@ fun semNullPayloadIsCoreOption(payload: String) r: Bool {
 }
 
 // `Node?` instead of the internal Option spelling or a module-qualified name.
-fun semNullShow(spelled: String) r: String {
+fun semNullShow(written: String) r: String {
+    var spelled = typeRefReadable(written)
+    if spelled != written { spelled = typeRefDisplayText(spelled) }
     let qualified = spelled.lastIndexOf("::")
-    if qualified >= 0 and spelled.indexOf("<", 0) < 0 {
+    if qualified >= 0 and spelled.indexOf("<", 0) >= 0 { return typeRefDisplayText(spelled) }
+    if qualified >= 0 {
         return semNullShowPlain(spelled.substring(qualified + 2,
             spelled.length()))
     }
@@ -1652,7 +1797,7 @@ fun semNullShowPlain(spelled: String) r: String {
         if dot >= 0 and payload.indexOf("<", 0) < 0 {
             payload = payload.substring(dot + 1, payload.length())
         }
-        return payload + "?"
+        return typeRefWithNull(payload)
     }
     let dot = spelled.lastIndexOf(".")
     if dot >= 0 and spelled.indexOf("<", 0) < 0 {
@@ -1790,30 +1935,42 @@ fun semNullMethodSignature(result: LexicalSemanticResult, registry: SemanticDecl
 // arguments against the declared class. A generic parameter of the
 // function or its class stays a type variable even when a class of that
 // name is visible.
+// A generic parameter read from another module, whose own type of that name
+// (`enum E` beside the standard Result<T, E>) is not it.
+fun semNullParameterSeenFrom(registry: SemanticDeclarationRegistry, reader: String,
+    parameter: String, spelling: String) r: String {
+    if registry.lookupIndex(reader, parameter) < 0 { return spelling }
+    return parameter + "_param" + spelling.substring(parameter.length(), spelling.length())
+}
+
 fun semNullSignatureTypeSpelled(registry: SemanticDeclarationRegistry,
-    signature: Int, spelling: String) r: String {
+    reader: String, signature: Int, spelling: String) r: String {
     if signature < 0 or signature >= g_semSigModules.length() or
         signature >= g_semSigNames.length() { return spelling }
     var body = spelling
     if body.endsWith("?") { body = body.substring(0, body.length() - 1) }
     let canonical = g_semSigNames[signature]
-    if registry.isGenericParameter(canonical, body) { return spelling }
+    if registry.isGenericParameter(canonical, body) {
+        return semNullParameterSeenFrom(registry, reader, body, spelling)
+    }
     let owner = localMethodOwner(canonical)
-    if owner != "" and registry.isGenericParameter(owner, body) { return spelling }
+    if owner != "" and registry.isGenericParameter(owner, body) {
+        return semNullParameterSeenFrom(registry, reader, body, spelling)
+    }
     return semNullDeclaredClassSpelling(registry, g_semSigModules[signature],
         spelling)
 }
 
 fun semNullSignatureReturnSpelled(result: LexicalSemanticResult, registry: SemanticDeclarationRegistry,
-    signature: Int) r: String {
+    reader: String, signature: Int) r: String {
     if signature < 0 or signature >= g_semSigReturns.length() { return "" }
-    return semNullSignatureTypeSpelled(registry, signature,
+    return semNullSignatureTypeSpelled(registry, reader, signature,
         g_semSigReturns[signature])
 }
 
 fun semNullSignatureParamSpelled(registry: SemanticDeclarationRegistry,
-    signature: Int, index: Int) r: String {
-    return semNullSignatureTypeSpelled(registry, signature,
+    reader: String, signature: Int, index: Int) r: String {
+    return semNullSignatureTypeSpelled(registry, reader, signature,
         semNullSignatureParam(signature, index))
 }
 
@@ -1884,7 +2041,7 @@ fun semNullDeclaredTypeOf(result: LexicalSemanticResult, registry: SemanticDecla
             }
             return ""
         }
-        return semNullSafeChainSpelled(semNullSignatureReturnSpelled(result, registry, signature))
+        return semNullSafeChainSpelled(semNullSignatureReturnSpelled(result, registry, moduleName, signature))
     }
     if kind == "SafeNavigation" and expression.operands.length() > 0 {
         let receiver = semNullTypeOf(result, registry, expression.operands[0], bindings,
@@ -1904,13 +2061,13 @@ fun semNullDeclaredTypeOf(result: LexicalSemanticResult, registry: SemanticDecla
             }
             let signature = semNullMethodSignature(result, registry, moduleName,
                 receiver, method)
-            if signature >= 0 { return semNullSignatureReturnSpelled(result, registry, signature) }
+            if signature >= 0 { return semNullSignatureReturnSpelled(result, registry, moduleName, signature) }
             return ""
         }
         if expression.literalValue != "" {
             let staticSignature = semNullMethodSignature(result, registry, moduleName,
                 expression.literalValue, method)
-            if staticSignature >= 0 { return semNullSignatureReturnSpelled(result, registry, staticSignature) }
+            if staticSignature >= 0 { return semNullSignatureReturnSpelled(result, registry, moduleName, staticSignature) }
         }
         return ""
     }
@@ -1920,9 +2077,9 @@ fun semNullDeclaredTypeOf(result: LexicalSemanticResult, registry: SemanticDecla
         if signature < 0 { return "" }
         // `x?.f()` of an imported receiver function: null when x is.
         if expression.safeCall or expression.safeLink {
-            return semNullSafeChainSpelled(semNullSignatureReturnSpelled(result, registry, signature))
+            return semNullSafeChainSpelled(semNullSignatureReturnSpelled(result, registry, moduleName, signature))
         }
-        return semNullSignatureReturnSpelled(result, registry, signature)
+        return semNullSignatureReturnSpelled(result, registry, moduleName, signature)
     }
     if kind == "StructLiteral" {
         return semNullDeclaredWrapperSpelling(registry, moduleName,
@@ -1947,7 +2104,7 @@ fun semNullDeclaredTypeOf(result: LexicalSemanticResult, registry: SemanticDecla
 fun semNullSafeChainSpelled(spelled: String) r: String {
     if spelled == "" or spelled == "Void" or spelled == "null" { return "" }
     if semNullIsNullable(spelled) { return spelled }
-    return spelled + "?"
+    return typeRefWithNull(spelled)
 }
 
 // Field chain `b.c` on a receiver type (the parser may store a dotted path).
@@ -1985,10 +2142,14 @@ fun semNullCheckValueInto(result: LexicalSemanticResult, registry: SemanticDecla
     smartCast: Bool) r: Void {
 
     if not semNullIsHandle(result, registry, moduleName, target) { return }
+    // A value that is copied when it is read is judged where its reads are
+    // marked (localMarkProvenReads).
+    let targetClass = semNullClassCanonical(result, registry, moduleName, target)
+    if targetClass != "" and ownershipTypeIsCopy(registry, moduleName, targetClass) == 1 { return }
     if semNullIsNullLiteral(value) {
         result.addError("E_NULL_NOT_ALLOWED", "null is not a value of type " +
-            semNullShow(target) + "; declare the type as " + semNullShow(target) +
-            "? if it may be absent", file, line, column)
+            semNullShow(target) + "; declare the type as " + typeRefWithNull(semNullShow(target)) +
+            " if it may be absent", file, line, column)
         return
     }
     var valueType = semNullTypeOf(result, registry, value, bindings, moduleName)
@@ -2001,6 +2162,9 @@ fun semNullCheckValueInto(result: LexicalSemanticResult, registry: SemanticDecla
         var hint = "check it with 'if x != null' first, or use '?:' to supply a default"
         if name != "" {
             hint = "check it with 'if " + name + " != null' first, or use '?:' to supply a default"
+            if semNullBindingSpelled(bindings, name) == "" {
+                hint = "copy it to a local and check that, or use '?:' to supply a default"
+            }
         }
         if name != "" and semNullHas(g_semNarrowed, name) {
             hint = "it is checked here, but only member access, arguments, 'let x: T =' and 'return' use the check; write " + name + ".unwrap()"
@@ -2033,7 +2197,7 @@ fun semNullCheckReceiver(result: LexicalSemanticResult, registry: SemanticDeclar
         var start = dot + 1
         while start < path.length() and current != "" {
             if semNullIsNullable(current) {
-                semNullReportReceiver(result, described, current, file, line,
+                semNullReportReceiver(result, bindings, described, current, file, line,
                     column)
                 return
             }
@@ -2055,7 +2219,7 @@ fun semNullCheckReceiver(result: LexicalSemanticResult, registry: SemanticDeclar
     if current == "" { return }
     if expression.kind == "IndexAccess" {
         if semNullIsNullable(current) {
-            semNullReportReceiver(result, described, current, file, line,
+            semNullReportReceiver(result, bindings, described, current, file, line,
                 column)
         }
         return
@@ -2068,7 +2232,7 @@ fun semNullCheckReceiver(result: LexicalSemanticResult, registry: SemanticDeclar
         let segment = member.substring(segmentStart, dot)
         if semNullIsNullable(current) and
             not semNullBoxMember(result, registry, moduleName, current, segment) {
-            semNullReportReceiver(result, described, current, file, line,
+            semNullReportReceiver(result, bindings, described, current, file, line,
                 column)
             return
         }
@@ -2102,7 +2266,7 @@ fun semNullSafeLinkPlainSpelled(result: LexicalSemanticResult, registry: Semanti
         if receiver == "" { return "" }
         let signature = semNullMethodSignature(result, registry, moduleName,
             receiver, expression.callee)
-        if signature >= 0 { return semNullSignatureReturnSpelled(result, registry, signature) }
+        if signature >= 0 { return semNullSignatureReturnSpelled(result, registry, moduleName, signature) }
         if semNullPayload(receiver) == "String" and
             localBuiltinStringMethodKnown(expression.callee) {
             return localBuiltinStringMethodType(expression.callee)
@@ -2112,7 +2276,7 @@ fun semNullSafeLinkPlainSpelled(result: LexicalSemanticResult, registry: Semanti
     if expression.kind == "Call" {
         let signature = semNullCallSignature(result, registry, moduleName,
             expression.callee)
-        if signature >= 0 { return semNullSignatureReturnSpelled(result, registry, signature) }
+        if signature >= 0 { return semNullSignatureReturnSpelled(result, registry, moduleName, signature) }
     }
     return ""
 }
@@ -2179,16 +2343,18 @@ fun semNullCheckOrderingOperand(result: LexicalSemanticResult,
         hint = "check it with 'if " + name + " != null' first, use '?:' to supply a default, or write " +
             name + "!!"
     }
+    localNoteReportedOrdering(file, line, column)
     result.addError("E_NULLABLE_UNCHECKED", semNullDescribe(operand) + " has type " +
         semNullShow(spelled) + " and may be null where `" + operator +
         "` needs a value; " + hint, file, line, column)
 }
 
-fun semNullReportReceiver(result: LexicalSemanticResult, described: String,
+fun semNullReportReceiver(result: LexicalSemanticResult, bindings: ScopedBindings, described: String,
     spelled: String, file: String, line: Int, column: Int) r: Void {
 
     var hint = "check it with 'if " + described + " != null' first, or use '?.' or '?:'"
-    if described.indexOf(".", 0) >= 0 or described.startsWith("the result") {
+    if described.indexOf(".", 0) >= 0 or described.startsWith("the result") or
+        (described.indexOf("'", 0) < 0 and semNullBindingSpelled(bindings, described) == "") {
         hint = "copy it to a local and check that, or use '?.' or '?:'"
     }
     var shown = described
@@ -2230,7 +2396,6 @@ fun semanticClassMemberKnown(result: LexicalSemanticResult, registry: SemanticDe
             }
             i = i + 1
         }
-        if rows == 0 { return -1 }
         if parent == "" {
             if registry.instanceMethodIndex(owner, name) >= 0 { return 1 }
             return 0
@@ -2276,11 +2441,26 @@ fun semanticCheckFieldExists(result: LexicalSemanticResult, registry: SemanticDe
     let chain = expression.variableName
     if chain == "" { return }
     var current = semNullReceiverSpelled(result, registry, expression, bindings, moduleName)
+    if current == "" {
+        semanticCheckTypeMember(result, registry, expression.literalValue, chain, bindings,
+            moduleName, file, line, column)
+        return
+    }
     var start = 0
     while start < chain.length() and current != "" {
         var dot = chain.indexOf(".", start)
         if dot < 0 { dot = chain.length() }
         let field = chain.substring(start, dot)
+        // What a std container stores is its own: `v.data` is a raw address
+        // in the layout code generation gives a Vec, not the declared Array.
+        if field != "length" and field != "capacity" and field != "size" and
+            not moduleName.startsWith("seen_std.") and
+            nativeStorageType(registry, moduleName, semNullPayload(current)) {
+            let shown = semanticShortName(semNullPayload(current))
+            result.addError("E_UNKNOWN_FIELD", "'" + shown + "' has no field '" + field +
+                "' to read; use the methods of " + shown, file, line, column)
+            return
+        }
         var memberAccepted = false
         if not current.endsWith("?") {
             let directOwner = semNullClassCanonical(result, registry, moduleName, current)
@@ -2297,7 +2477,11 @@ fun semanticCheckFieldExists(result: LexicalSemanticResult, registry: SemanticDe
         if not memberAccepted {
             let owner = semNullClassCanonical(result, registry, moduleName,
                 semNullPayload(current))
-            if owner == "" { return }
+            if owner == "" {
+                semanticCheckValueField(result, registry, moduleName, semNullPayload(current),
+                    field, file, line, column)
+                return
+            }
             let known = semanticClassMemberKnown(result, registry, owner, field)
             if known < 0 { return }
             if known == 1 {
@@ -2320,17 +2504,149 @@ fun semanticCheckFieldExists(result: LexicalSemanticResult, registry: SemanticDe
     }
 }
 
+fun semanticShortName(canonical: String) r: String {
+    let shown = semNullBase(canonical)
+    let qualifier = shown.lastIndexOf("::")
+    if qualifier < 0 { return shown }
+    return shown.substring(qualifier + 2, shown.length())
+}
+
+// A field of a value that is not a class: a data struct has its declared
+// fields, an enum, a scalar, a String and an Array have none.
+fun semanticCheckValueField(result: LexicalSemanticResult, registry: SemanticDeclarationRegistry,
+    moduleName: String, spelled: String, field: String, file: String, line: Int, column: Int) r: Void {
+    let base = semNullBase(spelled)
+    if base == "" or base == "Unknown" or base == "Any" { return }
+    var index = registry.findCanonical(base)
+    if index < 0 { index = registry.lookupIndex(moduleName, base) }
+    if index >= 0 {
+        let kind = registry.kinds[index]
+        if kind != "Struct" and kind != "Enum" { return }
+        let owner = registry.canonicalNames[index]
+        if registry.hasDeclaredField(owner, field) or
+            registry.findCanonical(owner + "." + field) >= 0 { return }
+        if kind == "Struct" and semanticClassMemberKnown(result, registry, owner, field) != 0 { return }
+    } else if base == "StringBuilder" and (field == "parts" or field == "totalLength") { return }
+    else if (base == "String" or base == "Array") and (field == "length" or field == "size") { return }
+    else if base == "Vec" and (field == "data" or field == "length" or field == "capacity") { return }
+    else if index != -1 or (localBuiltinMethodArity(spelled, "toString", true) == -2 and
+        base != "Array") { return }
+    result.addError("E_UNKNOWN_FIELD", "'" + semanticShortName(spelled) +
+        "' has no field or member '" + field + "'; check the spelling", file, line, column)
+}
+
+// `Type.Name` read through the type: a value of an enum, or a static
+// constant or method of a class. Before this check an unknown one read 0.
+fun semanticCheckTypeMember(result: LexicalSemanticResult, registry: SemanticDeclarationRegistry,
+    root: String, chain: String, bindings: ScopedBindings, moduleName: String,
+    file: String, line: Int, column: Int) r: Void {
+    if not semanticPlainIdentifier(root) or bindings.lookup(root) != "" { return }
+    let index = registry.lookupIndex(moduleName, root)
+    if index < 0 { return }
+    let kind = registry.kinds[index]
+    let owner = registry.canonicalNames[index]
+    var name = chain
+    let dot = chain.indexOf(".", 0)
+    if dot >= 0 { name = chain.substring(0, dot) }
+    if kind == "Enum" {
+        if registry.enumHasValue(owner, name) != 0 or
+            registry.findCanonical(owner + "." + name) >= 0 { return }
+        result.addError("E_UNKNOWN_FIELD", "enum '" + root + "' has no value '" + name +
+            "'; check the spelling", file, line, column)
+        return
+    }
+    if kind != "Class" and kind != "Struct" { return }
+    if semanticClassMemberKnown(result, registry, owner, name) != 0 or
+        semanticClassMemberKnown(result, registry, owner, "__seen_static_constant_" + name) != 0 { return }
+    result.addError("E_UNKNOWN_FIELD", "'" + root + "' has no static member '" + name +
+        "'; check the spelling or declare it with 'static let'", file, line, column)
+}
+
+// `Type.method(...)`: a method of the class, a superclass, a trait
+// implementation or an extension.
+fun semanticCheckTypeMethod(result: LexicalSemanticResult, registry: SemanticDeclarationRegistry,
+    root: String, method: String, bindings: ScopedBindings, moduleName: String,
+    file: String, line: Int, column: Int) r: Void {
+    let base = semNullBase(root)
+    if not semanticPlainIdentifier(base) or bindings.lookup(base) != "" { return }
+    let index = registry.lookupIndex(moduleName, base)
+    if index < 0 { return }
+    let kind = registry.kinds[index]
+    if kind != "Class" and kind != "Struct" and kind != "Enum" { return }
+    let owner = registry.canonicalNames[index]
+    if registry.findCanonical(owner + "." + method) >= 0 or
+        registry.hasSynthesizedMethod(owner, method) { return }
+    if kind == "Class" and semanticClassMemberKnown(result, registry, owner, method) != 0 { return }
+    let leaf = semanticShortName(owner)
+    if semanticImplicitNativeMapOwner(leaf) == owner or leaf == "StringBuilder" { return }
+    if base == "Int" and (method == "min" or method == "max") { return }
+    if semanticMethodProvidedOutside(result, registry, moduleName, owner, leaf, method) { return }
+    result.addError("E_UNKNOWN_METHOD", "'" + base + "' has no static method '" + method +
+        "'; check the spelling or declare it with 'static fun'", file, line, column)
+}
+
 // Calling a method the receiver's type does not have is an error in every
 // mode, like reading an unknown field (FEL-3164). Before this check `check`
 // accepted `readText(path).isErr()` and code generation either lowered a
 // default result or stopped with an internal error. Receivers whose type is
 // not known here are left to later passes.
+// A trait object has the methods of its trait, a pointer none, a function
+// value only its call: extensions aside, another name was linked to nothing
+// or, on a trait object, ran the wrong method.
+fun semanticCheckViewMethod(result: LexicalSemanticResult, registry: SemanticDeclarationRegistry,
+    receiver: String, method: String, moduleName: String, file: String, line: Int, column: Int) r: Void {
+    if method == "clone" { return }
+    if registry.implMethodIndex(moduleName, receiver, method, g_semanticCurrentFunction) != -1 or
+        semanticAliasExtensionIndex(registry, receiver, method) >= 0 { return }
+    var hint = ""
+    if receiver.startsWith("(") {
+        if method == "invoke" or method == "unwrap" or method == "expect" or method == "unwrapOr" or
+            method == "isSome" or method == "isNone" or method == "isNull" { return }
+        hint = "a function value is only called: write `f(...)`"
+    } else if receiver.startsWith("*") {
+        hint = "a raw pointer has no methods; convert it back (`pointer as T`) in an unsafe block first"
+    } else {
+        var traitName = receiver.substring(4, receiver.length())
+        let open = traitName.indexOf("<")
+        if open >= 0 { traitName = traitName.substring(0, open) }
+        var index = registry.findCanonical(traitName)
+        if index < 0 { index = registry.lookupIndex(moduleName, traitName) }
+        if index < 0 or registry.kinds[index] != "Trait" { return }
+        let owner = registry.canonicalNames[index]
+        if registry.instanceMethodIndex(owner, method) >= 0 or registry.findCanonical(owner + "." + method) >= 0 or
+            semanticMethodProvidedOutside(result, registry, moduleName, traitName, semanticArityLeaf(owner), method) { return }
+        hint = "its trait does not declare it"
+    }
+    result.addError("E_UNKNOWN_METHOD", "'" + typeRefDisplayText(receiver) + "' has no method '" + method +
+        "': " + hint, file, line, column)
+}
+
+// `c.n(1)` where `n` is a field that holds no function.
+fun semanticCheckFieldCall(result: LexicalSemanticResult, registry: SemanticDeclarationRegistry,
+    owner: String, receiver: String, name: String, moduleName: String, file: String, line: Int, column: Int) r: Void {
+    if registry.instanceMethodIndex(owner, name) >= 0 or
+        semanticMethodProvidedOutside(result, registry, moduleName, receiver, semanticArityLeaf(owner), name) { return }
+    // Native lowering gives Vec these two methods beside its fields.
+    if owner == "seen_std.src.collections.vec::Vec" and (name == "length" or name == "capacity") { return }
+    let held = semNullFieldSpelled(result, registry, moduleName, receiver, name)
+    if held == "" or held == "Any" or held == "Unknown" or held.contains("generic:") { return }
+    var type = held
+    if semNullIsNullable(type) { type = semNullPayload(type) }
+    if semNullIsFunction(registry, moduleName, type) or type.startsWith("fn") { return }
+    if semNullBase(type) == type and registry.isGenericParameter(owner, type) { return }
+    result.addError("E_UNKNOWN_METHOD", "'" + semanticArityLeaf(owner) + "' has no method '" + name +
+        "'; '" + name + "' is a field of type " + semNullShow(held), file, line, column)
+}
+
 fun semanticCheckMethodExists(result: LexicalSemanticResult, registry: SemanticDeclarationRegistry,
     expression: ParserExpressionNode, bindings: ScopedBindings,
     moduleName: String, file: String, line: Int, column: Int) r: Void {
     let method = expression.callee
     if method == "" { return }
     var receiver = semanticReceiverIdentity(result, registry, expression, bindings, moduleName)
+    if receiver == "" and expression.operands.length() == 0 and expression.literalValue != "" {
+        receiver = semanticNonlocalReceiverIdentity(result, registry, bindings, moduleName, expression.literalValue)
+    }
     if expression.operator == "!!" {
         // A field's declared type (a checked field still needs `!!`).
         if receiver == "" and expression.operands.length() > 0 and
@@ -2351,6 +2667,8 @@ fun semanticCheckMethodExists(result: LexicalSemanticResult, registry: SemanticD
         expression.literalValue != "" {
         semanticCheckBuiltinStaticMethod(result, registry, expression,
             moduleName, expression.literalValue, method, file, line, column)
+        semanticCheckTypeMethod(result, registry, expression.literalValue, method, bindings,
+            moduleName, file, line, column)
         return
     }
     if receiver == "" or receiver == "Unknown" { return }
@@ -2363,14 +2681,24 @@ fun semanticCheckMethodExists(result: LexicalSemanticResult, registry: SemanticD
     // String, the scalars, Array and an unimported Vec or StringBuilder
     // have exactly the methods code generation lowers.
     if semanticCheckBuiltinValueMethod(result, registry, expression,
-        moduleName, receiver, method, file, line, column) { return }
-    // Ownership intrinsics every class value has.
-    if method == "free" or method == "drop" or method == "clone" or
-        method == "toString" or method == "equals" { return }
+        moduleName, receiver, method, file, line, column) {
+        if method == "clone" and receiver.startsWith("Array<") and receiver.endsWith(">") {
+            semanticCheckArrayClone(result, registry, receiver.substring(6, receiver.length() - 1),
+                file, line, column)
+        }
+        return
+    }
+    // Ownership intrinsics every class value has; toString has its own check.
+    if method == "free" or method == "drop" or method == "toString" { return }
     // Wrapper, view and pointer receivers have their own method sets.
-    if receiver.endsWith("?") or receiver.startsWith("dyn ") or
-        receiver.startsWith("*") or receiver.startsWith("(") { return }
+    if receiver.endsWith("?") { return }
+    if receiver.startsWith("dyn ") or receiver.startsWith("*") or receiver.startsWith("(") {
+        semanticCheckViewMethod(result, registry, receiver, method, moduleName, file, line, column)
+        return
+    }
     if receiver.startsWith("generic:") {
+        // clone() is checked for each type argument.
+        if method == "clone" { return }
         // A type parameter has a method only through its bounds.
         let bound = semanticBoundMethodIndex(registry, receiver,
             g_semanticCurrentFunction, method)
@@ -2387,7 +2715,7 @@ fun semanticCheckMethodExists(result: LexicalSemanticResult, registry: SemanticD
     var target = receiver
     // A link auto-dereferences (design 3.6 L3): isAlive() is its own.
     if semNullIsLinkBase(semNullBase(target)) {
-        if method == "isAlive" { return }
+        if method == "isAlive" or method == "clone" { return }
         let open = target.indexOf("<", 0)
         if open < 0 or not target.endsWith(">") { return }
         target = target.substring(open + 1, target.length() - 1)
@@ -2419,7 +2747,12 @@ fun semanticCheckMethodExists(result: LexicalSemanticResult, registry: SemanticD
     if kind == "Class" {
         // Declared fields (callable values) and methods, superclasses included;
         // -1 when the hierarchy is not fully known here.
-        if semanticClassMemberKnown(result, registry, owner, method) != 0 { return }
+        let known = semanticClassMemberKnown(result, registry, owner, method)
+        if known == 1 and expression.kind == "MethodCall" and not expression.safeCall and
+            registry.hasDeclaredField(owner, method) {
+            semanticCheckFieldCall(result, registry, owner, receiver, method, moduleName, file, line, column)
+        }
+        if known != 0 { return }
     } else if registry.findCanonical(owner + "." + method) >= 0 or
         registry.hasDeclaredField(owner, method) {
         return
@@ -2430,6 +2763,15 @@ fun semanticCheckMethodExists(result: LexicalSemanticResult, registry: SemanticD
     if semanticMethodProvidedOutside(result, registry, moduleName, target, leaf, method) { return }
     if registry.hasSynthesizedMethod(owner, method) { return }
     if leaf == "StringBuilder" and localStringBuilderMethodResult(method) != "" { return }
+    if method == "clone" {
+        // An enum, an immutable object or a data struct of such fields is a
+        // value: clone() is the copy `let b = a` makes.
+        if kind == "Enum" or ownershipTypeIsCopy(registry, g_semanticCurrentFunction, target) == 1 { return }
+        result.addError("E_CLONE_UNSUPPORTED", "'" + leaf + "' has no clone(), and it can change, so it is " +
+            "never copied by itself; add @derive(Clone), or write fun clone() r: " + leaf +
+            " to say how to copy it", file, line, column)
+        return
+    }
     semanticReportUnknownMethod(result, leaf, method, file, line, column)
 }
 
@@ -2491,8 +2833,11 @@ fun semanticCheckBuiltinStaticMethod(result: LexicalSemanticResult,
     moduleName: String, spelled: String, method: String, file: String,
     line: Int, column: Int) r: Void {
     let base = semNullBase(spelled)
-    if base != "Array" and base != "Vec" and base != "String" and
-        base != "StringBuilder" { return }
+    if not semanticIsBuiltinType(base) and semanticBuiltinGenericArity(base) < 0 { return }
+    // Option, Result and Link have declared factories; the GPU resources are
+    // created through their own modules.
+    if base == "Option" or base == "Result" or base == "Link" or base == "Buffer" or
+        base == "Uniform" or base == "Image" or base == "ptr" or base == "Ptr" or base == "Self" { return }
     if registry.findCanonical(base) >= 0 or
         registry.lookupIndex(moduleName, base) >= 0 { return }
     var arity = -1
@@ -2505,6 +2850,12 @@ fun semanticCheckBuiltinStaticMethod(result: LexicalSemanticResult,
         arity = 101
     }
     if base == "StringBuilder" and method == "new" { arity = 0 }
+    if base == "Map" or base == "HashMap" {
+        if method == "new" { arity = 0 }
+        if method == "withCapacity" or method == "tryWithCapacity" { arity = 101 }
+    }
+    if (base == "BTreeMap" or base == "LinkedList") and method == "new" { arity = 0 }
+    if base == "Int" and (method == "min" or method == "max") { arity = 0 }
     if arity == -1 {
         if semanticMethodProvidedOutside(result, registry, moduleName, spelled,
             base, method) { return }
@@ -2512,6 +2863,12 @@ fun semanticCheckBuiltinStaticMethod(result: LexicalSemanticResult,
         if base == "Array" {
             hint = "an Array is built with Array<T>(), Array<T>(capacity), " +
                 "Array<T>(n) with an element block, Array<T>.withCapacity(n), or Array<T>.withLength(n)"
+        }
+        if base == "List" { hint = "a List is an Array: write Array<T>()" }
+        if base == "SmallVec" { hint = "a SmallVec is built with SmallVec<T>(inlineCapacity)" }
+        if base == "Optional" { hint = "write a nullable type `T?`, or Option<T>" }
+        if base == "Set" or base == "HashSet" {
+            hint = "import HashSet from collections.hashset and use HashSet<T>.new()"
         }
         result.addError("E_UNKNOWN_METHOD", "'" + base +
             "' has no static method '" + method + "'; " + hint, file, line, column)
@@ -2626,7 +2983,7 @@ fun semanticCheckNonNullAssertion(result: LexicalSemanticResult,
         receiver == "Any" { return }
     let base = semNullBase(receiver)
     if base == "Option" or base.endsWith("::Option") or
-        base.endsWith(".Option") { return }
+        base.endsWith(".Option") or semNullPayloadIsCoreOption(receiver) { return }
     var described = "this value"
     if expression.operands.length() > 0 {
         described = semNullDescribe(expression.operands[0])
@@ -2637,6 +2994,19 @@ fun semanticCheckNonNullAssertion(result: LexicalSemanticResult,
         " has type " + semNullShow(receiver) +
         ", which is never null; remove '!!' (it asserts that a T? or " +
         "Option<T> holds a value)", file, line, column)
+}
+
+// Array.clone() copies the elements: they must be values.
+fun semanticCheckArrayClone(result: LexicalSemanticResult, registry: SemanticDeclarationRegistry,
+    element: String, file: String, line: Int, column: Int) r: Void {
+    if element == "" or element == "Unknown" or element.contains("generic:") { return }
+    if ownershipTypeIsCopy(registry, g_semanticCurrentFunction, element) == 1 { return }
+    var shown = element
+    let qualifier = shown.lastIndexOf("::")
+    if qualifier >= 0 { shown = shown.substring(qualifier + 2, shown.length()) }
+    result.addError("E_CLONE_UNSUPPORTED", "an Array of " + shown + " has no clone(): each element has one " +
+        "owner and would need its own copy; build the new array in a loop that pushes a copy of each element",
+        file, line, column)
 }
 
 fun semanticReportUnknownMethod(result: LexicalSemanticResult, typeName: String,
@@ -2664,12 +3034,15 @@ fun semNullCheckExpression(result: LexicalSemanticResult, registry: SemanticDecl
     if kind == "Call" {
         let signature = semNullCallSignature(result, registry, moduleName,
             expression.callee)
+        if signature < 0 {
+            semNullCheckFunctionCallee(result, registry, expression, bindings, moduleName, file, line, column)
+        }
         // A `?.` call passes the payload of its present receiver (the first
         // argument), never the nullable itself.
         var i = 0
         if expression.safeCall or expression.safeLink { i = 1 }
         while signature >= 0 and i < expression.arguments.length() {
-            let parameterType = semNullSignatureParamSpelled(registry,
+            let parameterType = semNullSignatureParamSpelled(registry, moduleName,
                 signature, i)
             semNullCheckValueInto(result, registry,
                 parameterType, expression.arguments[i],
@@ -2683,9 +3056,12 @@ fun semNullCheckExpression(result: LexicalSemanticResult, registry: SemanticDecl
         if receiver == "" { receiver = expression.literalValue }
         let signature = semNullMethodSignature(result, registry, moduleName, receiver,
             expression.callee)
+        if signature < 0 {
+            semNullCheckFunctionCallee(result, registry, expression, bindings, moduleName, file, line, column)
+        }
         var i = 0
         while signature >= 0 and i < expression.arguments.length() {
-            let parameterType = semNullSignatureParamSpelled(registry,
+            let parameterType = semNullSignatureParamSpelled(registry, moduleName,
                 signature, i)
             semNullCheckValueInto(result, registry,
                 parameterType, expression.arguments[i],
@@ -2757,17 +3133,28 @@ fun semNullCheckDeclaration(result: LexicalSemanticResult, registry: SemanticDec
             file, statement.line, statement.column)
         return
     }
-    // `let y = x` copies x's storage, so a narrowed x still gives a `T?`.
+    // `let y = x` after a test of x is the payload when that is copied;
+    // another kind of T? (and any `var`) still holds x's `T?`.
     var inferred = ""
     let sourceName = semanticSimpleVariableName(statement.initializer)
     if sourceName != "" {
         inferred = semNullBindingSpelled(bindings, sourceName)
+        if statement.kind == "Let" and semNullIsNullable(inferred) and
+            semNullHas(g_semNarrowed, sourceName) {
+            let payload = semNullPayload(inferred)
+            var declared = semNullClassCanonical(result, registry, moduleName, payload)
+            if declared == "" { declared = payload }
+            if ownershipTypeIsCopy(registry, moduleName, declared) == 1 { inferred = payload }
+        }
     } else {
         inferred = semNullTypeOf(result, registry, statement.initializer, bindings,
             moduleName)
     }
     if inferred == "" or inferred == "Unknown" {
         inferred = semNullElementTypeOf(registry, statement.initializer, bindings, moduleName)
+        // `let t = e.target` after `e.target != null` is the payload.
+        if semNullHas(g_semNarrowed, semNullPathOf(statement.initializer)) and
+            semNullIsNullable(inferred) { inferred = semNullPayload(inferred) }
     }
     // Record an unknown type too: the name hides an outer one.
     if inferred == "" { inferred = bindings.lookup(statement.variableName) }
@@ -2869,6 +3256,11 @@ fun semNullNarrowable(result: LexicalSemanticResult, registry: SemanticDeclarati
             (semNullClassIndex(result, registry, moduleName, payload) >= 0 or
             semNullIsLinkBase(semNullBase(payload)) or
             (spelled.endsWith("?") and not spelled.startsWith("*"))) {
+            kept.push(names[i])
+        } else if spelled == "" and semNullRootOf(names[i]) != names[i] {
+            // A field of a Link target (`e.target`) is not spelled by the
+            // class field lookup; the local type engine still types it as
+            // `Link<T>?`, so a null test of the path narrows it too.
             kept.push(names[i])
         }
         i = i + 1
@@ -3044,6 +3436,23 @@ fun semNullWithoutAssigned(result: LexicalSemanticResult, registry: SemanticDecl
         i = i + 1
     }
     return kept
+}
+
+// A deferred body runs when its block ends, after the statements below it:
+// the narrowed names those leave as they were.
+fun semNullDeferredNames(result: LexicalSemanticResult, registry: SemanticDeclarationRegistry, moduleName: String,
+    bindings: ScopedBindings, block: BlockNode, index: Int) r: Array<String> {
+    var names = Array<String>()
+    let kind: String = block.statements[index].kind
+    if kind != "Defer" and kind != "Errdefer" { return names }
+    names = semNullCopy(g_semNarrowed)
+    var later = index + 1
+    while later < block.statements.length() and names.length() > 0 {
+        names = semNullWithoutAssigned(result, registry, moduleName, bindings, names,
+            block.statements[later])
+        later = later + 1
+    }
+    return names
 }
 
 fun semNullAfterStatement(result: LexicalSemanticResult, registry: SemanticDeclarationRegistry,
@@ -3482,7 +3891,7 @@ fun semanticExpressionBindingIdentity(result: LexicalSemanticResult, registry: S
         // receiver is (`x?.m()!!` asserts a nullable value).
         if (expression.safeCall or expression.safeLink) and called != "" and
             called != "Unknown" and called != "Void" and not semNullIsNullable(called) {
-            return called + "?"
+            return typeRefWithNull(called)
         }
         return called
     }
@@ -3502,6 +3911,7 @@ fun semanticExpressionBindingIdentity(result: LexicalSemanticResult, registry: S
     if expression.kind == "Cast" and semanticIsBuiltinType(expression.literalValue) {
         return expression.literalValue
     }
+    if expression.kind == "Cast" and expression.literalValue.startsWith("*") { return expression.literalValue }
     return ""
 }
 
@@ -3560,6 +3970,26 @@ fun semanticEngineIdentity(registry: SemanticDeclarationRegistry,
 // Type of a member expression's receiver. An array element, a field or a
 // variable bound from one is typed by the local type engine: without it an
 // unknown member, or a field of an `@unsafe class`, passed unchecked.
+// The type of a receiver that is no local: a field of `this` or a global,
+// with canonical names. "" when it is neither or its type is not known here.
+fun semanticNonlocalReceiverIdentity(result: LexicalSemanticResult, registry: SemanticDeclarationRegistry,
+    bindings: ScopedBindings, moduleName: String, name: String) r: String {
+    let owner = bindings.lookup("this")
+    var spelled = ""
+    if owner != "" and owner != "Unknown" {
+        spelled = semNullFieldSpelled(result, registry, moduleName, owner, name)
+    }
+    if spelled == "" { spelled = semNullGlobalSpelled(result, registry, moduleName, name) }
+    if spelled == "" { return "" }
+    let reference = parseTypeRef(spelled, 0, 0, "")
+    if not reference.valid or reference.kind != "named" { return "" }
+    if spelled.contains("::") or semanticIsBuiltinType(reference.base) or
+        semanticBuiltinGenericArity(reference.base) >= 0 { return spelled }
+    let index = registry.lookupIndex(moduleName, reference.base)
+    if index < 0 { return "" }
+    return registry.canonicalNames[index] + spelled.substring(reference.base.length(), spelled.length())
+}
+
 fun semanticReceiverIdentity(result: LexicalSemanticResult, registry: SemanticDeclarationRegistry,
     expression: ParserExpressionNode, bindings: ScopedBindings,
     moduleName: String) r: String {
@@ -3796,7 +4226,7 @@ fun semanticCheckUnsafeValueUse(result: LexicalSemanticResult, registry: Semanti
         // or unsafe function would be callable from safe code. Taking it
         // is the unsafe step; a `@safe` foreign function is an ordinary
         // safe function value.
-        if detail == "#extern" and not name.startsWith("__") {
+        if detail == "#extern" and not semanticIsRuntimeIntrinsic(name) {
             semanticReportUnsafeOperation(result,
                 "a function value of extern function '" + name + "'", file,
                 line, column)
@@ -3914,7 +4344,7 @@ fun semanticCheckUnsafeCall(result: LexicalSemanticResult, registry: SemanticDec
     // `__`-prefixed externs are compiler-owned runtime intrinsics: their
     // signature comes from the compiler's declaration table, not from the
     // user's spelling, so the call carries no user-asserted foreign contract.
-    if detail == "#extern" and not expression.callee.startsWith("__") {
+    if detail == "#extern" and not semanticIsRuntimeIntrinsic(expression.callee) {
         semanticReportUnsafeOperation(result, "call to extern function '" +
             expression.callee + "'", file, line, column)
     } else if detail == "#unsafe" {
@@ -4121,6 +4551,11 @@ fun semanticCheckConstruction(result: LexicalSemanticResult, registry: SemanticD
     let classIndex = registry.lookupIndex(moduleName, typeName)
     if classIndex < 0 or classIndex >= registry.kinds.length() { return }
     let classKind = registry.kinds[classIndex]
+    if classKind == "Trait" {
+        result.addError("E_TRAIT_VALUE", "'" + typeName + "' is a trait, so it has no values of its own; " +
+            "create a class that implements it", file, line, column)
+        return
+    }
     if classKind != "Class" and classKind != "Struct" { return }
     let classCanonical = registry.canonicalNames[classIndex]
 
@@ -4518,6 +4953,25 @@ fun semanticArityEnclosingClass(ownerType: String, genericOwner: String) r: Stri
     return genericOwner.substring(0, dot)
 }
 
+// The output and abort builtins take one text; `println()` ends a line.
+fun semanticCheckOutputArity(result: LexicalSemanticResult, expression: ParserExpressionNode,
+    file: String, line: Int, column: Int) r: Void {
+    let callee = expression.callee
+    let endsLine = callee == "println" or callee == "eprintln"
+    if not endsLine and callee != "print" and callee != "eprint" and callee != "abort" and callee != "panic" { return }
+    let passed = expression.arguments.length()
+    if passed == 1 { return }
+    if passed == 0 and endsLine {
+        let empty = ParserExpressionNode.new()
+        empty.kind = "Literal"
+        empty.literalType = "String"
+        expression.arguments.push(empty)
+        return
+    }
+    result.addError("E_CALL_ARITY", "'" + callee + "' takes 1 argument but this call passes " + passed.toString() +
+        (if passed > 1 { "; join them, as in \"{{a}} {{b}}\"" } else { "" }), file, line, column)
+}
+
 fun semanticCheckCallArity(result: LexicalSemanticResult, registry: SemanticDeclarationRegistry,
     expression: ParserExpressionNode, bindings: ScopedBindings, moduleName: String,
     ownerType: String, genericOwner: String, file: String, line: Int, column: Int) r: Void {
@@ -4547,6 +5001,7 @@ fun semanticCheckCallArity(result: LexicalSemanticResult, registry: SemanticDecl
         if ownershipIntrinsicCandidate(callee, argumentCount) != 0 { return }
         let index = registry.lookupCallableIndex(moduleName, callee)
         if index == -2 { return }
+        if index < 0 { semanticCheckOutputArity(result, expression, file, line, column) }
         if index >= 0 {
             let kind = registry.kinds[index]
             if kind != "Function" and kind != "Method" { return }
@@ -4887,8 +5342,15 @@ fun semanticCheckExpression(result: LexicalSemanticResult, registry: SemanticDec
         var parameterIndex = 0
         while parameterIndex < expression.arguments.length() {
             let parameterName = expression.arguments[parameterIndex].literalValue
+            let written = expression.arguments[parameterIndex].variableName
+            var parameterType = "Unknown"
+            if written != "" {
+                parameterType = resolveSemanticTypeForOwner(result, registry, written, file,
+                    line, column, moduleName, genericOwner, genericNames, false)
+                if parameterType == "" { parameterType = "Unknown" }
+            }
             if parameterName != "" {
-                bindings.define(parameterName, "Unknown", false, file, line,
+                bindings.define(parameterName, parameterType, false, file, line,
                     column)
             }
             parameterIndex = parameterIndex + 1
@@ -4919,27 +5381,24 @@ fun semanticCheckExpression(result: LexicalSemanticResult, registry: SemanticDec
         return
     }
     if expression.kind == "WhenExpression" {
-        // Pattern bindings are encoded inside PatternArm nodes and are not yet
-        // losslessly exposed. Validate only the subject until that metadata is
-        // available, avoiding false unknown-binding errors in arm results.
-        if expression.operands.length() > 0 {
-            semanticCheckExpression(result, registry, expression.operands[0], bindings,
+        semanticCheckWhenExpression(result, registry, expression, bindings, moduleName,
+            file, line, column, ownerType, genericOwner, genericNames)
+        return
+    }
+    if expression.kind == "IfExpression" and expression.operands.length() > 2 {
+        semanticCheckIfExpression(result, registry, expression, bindings, moduleName,
+            file, line, column, ownerType, genericOwner, genericNames)
+        return
+    }
+    if expression.kind == "IsExpression" and expression.literalType == "when" and
+        expression.operands.length() > 1 {
+        // `North, South ->`: a name of the subject's enum, or a value in scope.
+        semanticCheckExpression(result, registry, expression.operands[0], bindings,
+            moduleName, file, line, column, ownerType, genericOwner, genericNames)
+        let name = semanticSimpleVariableName(expression.operands[1])
+        if name == "" or bindings.lookup(name) != "" {
+            semanticCheckExpression(result, registry, expression.operands[1], bindings,
                 moduleName, file, line, column, ownerType, genericOwner, genericNames)
-        }
-        if g_semanticUnsafePolicy != 1 and g_semanticUnsafeDepth == 0 {
-            var armIndex = 1
-            while armIndex < expression.operands.length() {
-                semanticScanUnsafeSubtree(result, registry, expression.operands[armIndex],
-                    bindings, moduleName, ownerType, file, line, column)
-                armIndex = armIndex + 1
-            }
-            armIndex = 0
-            while armIndex < expression.arguments.length() {
-                semanticScanUnsafeSubtree(result, registry,
-                    expression.arguments[armIndex], bindings, moduleName,
-                    ownerType, file, line, column)
-                armIndex = armIndex + 1
-            }
         }
         return
     }
@@ -5014,6 +5473,11 @@ fun semanticCheckExpression(result: LexicalSemanticResult, registry: SemanticDec
             line, column)
     }
     if g_semanticSafetyChecks == 1 and expression.kind == "Binary" and
+        expression.operands.length() == 2 and expression.operator == "in" {
+        semNullCheckOrderingOperand(result, registry, expression.operands[1],
+            expression.operator, bindings, moduleName, file, line, column)
+    }
+    if g_semanticSafetyChecks == 1 and expression.kind == "Binary" and
         expression.operands.length() == 2 and
         semNullOrderingOperator(expression.operator) {
         semNullCheckOrderingOperand(result, registry, expression.operands[0],
@@ -5066,6 +5530,18 @@ fun semanticCheckExpression(result: LexicalSemanticResult, registry: SemanticDec
         }
         i = i + 1
     }
+    if expression.kind == "Assignment" and expression.variableName != "" and
+        bindings.lookup(expression.variableName) == "" and
+        not registry.hasVisibleInstanceField(ownerType, expression.variableName) {
+        // A module-level `let` or `const` keeps its value.
+        let global = registry.lookupIndex(moduleName, expression.variableName)
+        if global >= 0 and registry.kinds[global] == "Global" and
+            registry.declarationDetails[global].startsWith("L") {
+            result.addError("E_BORROW_IMMUTABLE", "cannot assign to '" + expression.variableName +
+                "', which is declared with `let` or `const`; declare it with `var` to change it",
+                file, line, column)
+        }
+    }
     if expression.kind == "Assignment" and
         expression.variableName != "" {
 
@@ -5077,6 +5553,166 @@ fun semanticCheckExpression(result: LexicalSemanticResult, registry: SemanticDec
             semanticConsumeSimpleMove(result, registry, expression.operands[0], bindings)
         }
     }
+}
+
+// The value of one arm of an if or when expression, after the statements
+// before it. `names` are the paths known present when the arm starts; a path
+// the arm changes before it reads it again is not.
+fun semanticCheckArmExpression(result: LexicalSemanticResult, registry: SemanticDeclarationRegistry,
+    expression: ParserExpressionNode, names: Array<String>, bindings: ScopedBindings,
+    moduleName: String, file: String, line: Int, column: Int,
+    ownerType: String, genericOwner: String, genericNames: Array<String>) r: Array<String> {
+
+    let callables = semNullCallables(bindings)
+    let stable = Array<String>()
+    let after = Array<String>()
+    var i = 0
+    while i < names.length() {
+        let name = names[i]
+        if not nullableGuardInterrupted(expression, name, callables) { stable.push(name) }
+        if not nullableGuardMayChange(expression, name, callables) { after.push(name) }
+        i = i + 1
+    }
+    g_semNarrowed = stable
+    semanticCheckExpression(result, registry, expression, bindings, moduleName, file, line,
+        column, ownerType, genericOwner, genericNames)
+    return after
+}
+
+fun semanticCheckIfExpression(result: LexicalSemanticResult, registry: SemanticDeclarationRegistry,
+    expression: ParserExpressionNode, bindings: ScopedBindings,
+    moduleName: String, file: String, line: Int, column: Int,
+    ownerType: String, genericOwner: String, genericNames: Array<String>) r: Void {
+
+    let before = semNullCopy(g_semNarrowed)
+    let condition = expression.operands[0]
+    semanticCheckExpression(result, registry, condition, bindings, moduleName, file, line,
+        column, ownerType, genericOwner, genericNames)
+    let stable = semNullAfterCondition(result, registry, moduleName, bindings, condition, before)
+    let whenTrue = semNullNamesWhenTrue(condition, bindings)
+    let whenFalse = semNullNamesWhenFalse(condition, bindings)
+    let beforeMoves = bindings.copyMoveStates()
+    var known = semNullUnion(stable, semNullNarrowable(result, registry, bindings, moduleName, whenTrue))
+    var i = 0
+    while i < expression.arguments.length() and expression.arguments[i].kind != "Sentinel" {
+        known = semanticCheckArmExpression(result, registry, expression.arguments[i], known, bindings,
+            moduleName, file, line, column, ownerType, genericOwner, genericNames)
+        i = i + 1
+    }
+    semanticCheckArmExpression(result, registry, expression.operands[1], known, bindings,
+        moduleName, file, line, column, ownerType, genericOwner, genericNames)
+    let thenMoves = bindings.copyMoveStates()
+    bindings.restoreMoveStates(beforeMoves)
+    known = semNullUnion(stable, semNullNarrowable(result, registry, bindings, moduleName, whenFalse))
+    i = i + 1
+    while i < expression.arguments.length() {
+        known = semanticCheckArmExpression(result, registry, expression.arguments[i], known, bindings,
+            moduleName, file, line, column, ownerType, genericOwner, genericNames)
+        i = i + 1
+    }
+    semanticCheckArmExpression(result, registry, expression.operands[2], known, bindings,
+        moduleName, file, line, column, ownerType, genericOwner, genericNames)
+    localMarkStoppingArm(registry, moduleName, expression.operands[1])
+    localMarkStoppingArm(registry, moduleName, expression.operands[2])
+    if not initializerArmDiverges(expression.operands[1]) {
+        if initializerArmDiverges(expression.operands[2]) { bindings.restoreMoveStates(thenMoves) }
+        else {
+            let elseMoves = bindings.copyMoveStates()
+            bindings.mergeConditionalMoveStates(beforeMoves, thenMoves, elseMoves)
+        }
+    }
+    g_semNarrowed = before
+}
+
+// The names a when pattern binds in its arm.
+fun semanticDefinePatternBindings(pattern: ParserExpressionNode, bindings: ScopedBindings,
+    file: String, line: Int, column: Int) r: Void {
+    if pattern.variableName == "Is" {
+        var i = 0
+        while i < pattern.operands.length() {
+            let name: String = pattern.operands[i].literalValue
+            if name != "" and name != "_" { bindings.define(name, "Unknown", false, file, line, column) }
+            i = i + 1
+        }
+        return
+    }
+    if pattern.variableName != "Variable" or pattern.callee == "" or pattern.callee == "_" { return }
+    let first = pattern.callee.byteAt(0)
+    if first >= 65 and first <= 90 { return }
+    bindings.define(pattern.callee, "Unknown", false, file, line, column)
+}
+
+// The arms run one at a time: each sees the moves made before the when, and
+// what its own test, its pattern and the failed earlier tests prove present.
+fun semanticCheckWhenExpression(result: LexicalSemanticResult, registry: SemanticDeclarationRegistry,
+    expression: ParserExpressionNode, bindings: ScopedBindings,
+    moduleName: String, file: String, line: Int, column: Int,
+    ownerType: String, genericOwner: String, genericNames: Array<String>) r: Void {
+
+    let before = semNullCopy(g_semNarrowed)
+    var subject = ""
+    var payload = ""
+    if expression.operands.length() > 0 {
+        semanticCheckExpression(result, registry, expression.operands[0], bindings,
+            moduleName, file, line, column, ownerType, genericOwner, genericNames)
+        subject = nullableGuardPath(expression.operands[0])
+        let spelled = semNullTypeOf(result, registry, expression.operands[0], bindings, moduleName)
+        if semNullIsNullable(spelled) { payload = semNullPayload(spelled) }
+    }
+    let beforeMoves = bindings.copyMoveStates()
+    var merged = bindings.copyMoveStates()
+    var mergedArms = 0
+    var known = semNullCopy(before)
+    var a = 0
+    while a < expression.arguments.length() {
+        let arm = expression.arguments[a]
+        a = a + 1
+        if arm.kind != "PatternArm" or arm.operands.length() < 2 { continue }
+        let pattern = arm.operands[0]
+        let guarded = arm.operands.length() > 2
+        bindings.restoreMoveStates(beforeMoves)
+        bindings.beginScope()
+        semanticDefinePatternBindings(pattern, bindings, file, line, column)
+        var names = semNullCopy(known)
+        if subject != "" and payload != "" and pattern.variableName == "Is" and
+            semNullSameClass(registry, moduleName, pattern.literalValue, payload) {
+            names = semNullUnion(names, semNullNarrowable(result, registry, bindings, moduleName, [subject]))
+        }
+        if guarded {
+            names = semanticCheckArmExpression(result, registry, arm.operands[2], names, bindings,
+                moduleName, file, line, column, ownerType, genericOwner, genericNames)
+            let proved = semNullNamesWhenTrue(arm.operands[2], bindings)
+            names = semNullUnion(names, semNullNarrowable(result, registry, bindings, moduleName, proved))
+        }
+        semanticCheckArmExpression(result, registry, arm.operands[1], names, bindings,
+            moduleName, file, line, column, ownerType, genericOwner, genericNames)
+        bindings.endScope()
+        localMarkStoppingArm(registry, moduleName, arm.operands[1])
+        if not initializerArmDiverges(arm.operands[1]) {
+            let armMoves = bindings.copyMoveStates()
+            if mergedArms > 0 { bindings.mergeConditionalMoveStates(beforeMoves, merged, armMoves) }
+            merged = bindings.copyMoveStates()
+            mergedArms = mergedArms + 1
+        }
+        if guarded {
+            let callables = semNullCallables(bindings)
+            let kept = Array<String>()
+            var k = 0
+            while k < known.length() {
+                if not nullableGuardMayChange(arm.operands[2], known[k], callables) { kept.push(known[k]) }
+                k = k + 1
+            }
+            known = kept
+            if pattern.variableName == "Condition" {
+                let failed = semNullNamesWhenFalse(arm.operands[2], bindings)
+                known = semNullUnion(known, semNullNarrowable(result, registry, bindings, moduleName, failed))
+            }
+        } else if subject != "" and pattern.variableName == "Literal" and pattern.literalType == "Null" {
+            known = semNullUnion(known, semNullNarrowable(result, registry, bindings, moduleName, [subject]))
+        }
+    }
+    bindings.restoreMoveStates(merged)
+    g_semNarrowed = before
 }
 
 fun semanticParallelLocalContains(localNames: Array<String>, name: String)
@@ -5287,6 +5923,7 @@ fun semanticCheckBlockStatements(result: LexicalSemanticResult, registry: Semant
 
     var i = 0
     while i < block.statements.length() {
+        let deferred = semNullDeferredNames(result, registry, moduleName, bindings, block, i)
         let statement = block.statements[i]
         let narrowBefore = semNullCopy(g_semNarrowed)
         if statement.kind == "Let" or statement.kind == "Var" or
@@ -5427,6 +6064,10 @@ fun semanticCheckBlockStatements(result: LexicalSemanticResult, registry: Semant
             }
             semanticCheckExpression(result, registry, statement.expression, bindings,
                 moduleName, file, statement.line, statement.column, ownerType, genericOwner, genericNames)
+            if g_semanticSafetyChecks == 1 {
+                semNullCheckOrderingOperand(result, registry, statement.expression, "for", bindings,
+                    moduleName, file, statement.line, statement.column)
+            }
             if statement.kind == "ParallelFor" {
                 semanticValidateParallelForCaptures(result, registry, statement,
                     bindings, moduleName, ownerType, genericOwner, file)
@@ -5465,10 +6106,14 @@ fun semanticCheckBlockStatements(result: LexicalSemanticResult, registry: Semant
                     "throw has no supported typed error lowering; return Err and propagate with '?'",
                     file, statement.line, statement.column)
             }
+            if statement.kind == "Defer" or statement.kind == "Errdefer" {
+                g_semNarrowed = deferred
+            }
             semanticCheckExpression(result, registry, statement.expression, bindings,
                 moduleName, file, statement.line, statement.column, ownerType, genericOwner, genericNames)
             semanticCheckBlock(result, registry, statement.thenBranch, bindings,
                 moduleName, file, ownerType, genericOwner, genericNames)
+            if statement.kind == "Defer" or statement.kind == "Errdefer" { g_semNarrowed = semNullCopy(narrowBefore) }
         } else if statement.kind == "Region" or statement.kind == "Unsafe" or
             statement.kind == "Outside" or statement.kind == "UiEffect" or
             statement.kind == "ComptimeBlock" or
@@ -5854,6 +6499,8 @@ fun semanticCheckFunction(result: LexicalSemanticResult, registry: SemanticDecla
             modifier = registry.genericParameterModifier(ownerType,
                 genericName)
         }
+        semanticCheckBoundNames(result, registry, semanticDecoratorGenericModifier(function.decorators,
+            genericName), moduleName, file, function.line, function.column)
         registry.registerGenericParameter(functionOwner, genericName,
             modifier)
         genericIndex = genericIndex + 1
@@ -5877,9 +6524,27 @@ fun semanticCheckFunction(result: LexicalSemanticResult, registry: SemanticDecla
     while i < function.params.length() {
         let parameter = function.params[i]
         semanticValidateDefaultParameter(result, registry, parameter, moduleName, file)
+        g_semanticTraitNamed = parameter.name == "this"
         let identity = resolveSemanticTypeNode(result, registry, parameter.paramType,
             file, parameter.line, parameter.column, moduleName,
             functionOwner, functionGenericNames)
+        // `fun V.w()` on a trait V: nothing calls it for the types that
+        // implement V, and its body has no object to ask.
+        if i == 0 and ownerType == "" and parameter.name == "this" and identity != "" and
+            not identity.startsWith("dyn ") {
+            let receiverBase = semNullBase(identity)
+            let receiverIndex = registry.findCanonical(receiverBase)
+            if receiverIndex >= 0 and registry.kinds[receiverIndex] == "Trait" {
+                let traitName = semanticShortName(identity)
+                var method = function.name
+                if method.startsWith(traitName + "_") {
+                    method = method.substring(traitName.length() + 1, method.length())
+                }
+                result.addError("E_TRAIT_VALUE", "'" + traitName + "' is a trait; write '" + method +
+                    "' with its body inside `trait " + traitName +
+                    "`, where every type that implements it gets the method", file, function.line, function.column)
+            }
+        }
         if identity != "" and not bindings.define(parameter.name, identity,
             parameter.isMutable, file, parameter.line, parameter.column) {
 
@@ -6018,6 +6683,200 @@ fun semanticValidateLifecycleDeclaration(result: LexicalSemanticResult, registry
     let _ = registry.lifecyclePropertyState(ownerCanonical, "Drop")
 }
 
+// Each bound of a generic parameter names a property or a declared trait.
+fun semanticCheckBoundNames(result: LexicalSemanticResult, registry: SemanticDeclarationRegistry,
+    modifier: String, moduleName: String, file: String, line: Int, column: Int) r: Void {
+    let names = semanticBoundNames(modifier)
+    var i = 0
+    while i < names.length() {
+        let name: String = names[i]
+        i = i + 1
+        let index = registry.lookupIndex(moduleName, name)
+        if index == -2 or (index < 0 and semanticBoundIsProperty(name)) { continue }
+        if index < 0 {
+            result.addError("E_TYPE_UNKNOWN", "unknown trait '" + name + "'", file, line, column)
+        } else if semanticTraitDeclaration(registry, index) < 0 and not semanticBoundIsProperty(name) {
+            result.addError("E_TYPE_BOUND", "'" + name + "' is not a trait, so it cannot bound a type parameter",
+                file, line, column)
+        }
+    }
+}
+
+fun semanticAliasIsCyclic(registry: SemanticDeclarationRegistry, alias: String) r: Bool {
+    var current = registry.findCanonical(alias)
+    var depth = 0
+    while current >= 0 and registry.kinds[current] == "TypeAlias" {
+        if depth > 64 { return true }
+        let target = parseTypeRef(registry.decoratorFirstArgument(registry.canonicalNames[current], "type_alias").trim(), 0, 0, "")
+        if not target.valid or target.kind != "named" { return false }
+        current = registry.lookupIndex(registry.modules[current], target.base)
+        depth = depth + 1
+    }
+    return false
+}
+
+// The superclass exists and is a class, the chain ends, and an overriding
+// method has the overridden one's signature.
+fun semanticCheckInheritance(result: LexicalSemanticResult, registry: SemanticDeclarationRegistry,
+    classNode: ClassNode, moduleName: String, file: String, line: Int, column: Int) r: Void {
+    let owner = semanticCanonicalDeclaration(moduleName, classNode.name)
+    var parentCanonical = ""
+    if classNode.parentName != "" {
+        let parent = parseTypeRef(classNode.parentName, line, column, file)
+        if not parent.valid or parent.kind != "named" { return }
+        let index = registry.lookupIndex(moduleName, parent.base)
+        if index < 0 or registry.kinds[index] != "Class" {
+            var message = "unknown superclass '" + parent.base + "' of '" + classNode.name + "'"
+            if index >= 0 or semanticPrimitiveTypeName(parent.base) {
+                message = "'" + classNode.name + "' cannot extend '" + parent.base + "', which is not a class"
+                if index >= 0 and registry.kinds[index] == "Trait" {
+                    message = message + "; write `impl " + parent.base + " for " + classNode.name + " { ... }`"
+                }
+            }
+            result.addError("E_SUPERCLASS", message, file, line, column)
+            return
+        }
+        parentCanonical = registry.canonicalNames[index]
+        var ancestor = parentCanonical
+        var depth = 0
+        while ancestor != "" and depth < 64 {
+            if ancestor == owner or depth == 63 {
+                result.addError("E_SUPERCLASS", "'" + classNode.name + "' extends itself through '" +
+                    parent.base + "'", file, line, column)
+                return
+            }
+            ancestor = semanticClassInheritanceParent(registry, ancestor)
+            depth = depth + 1
+        }
+    }
+    var m = 0
+    while m < classNode.methods.length() {
+        let method = classNode.methods[m]
+        m = m + 1
+        // `new` builds an object of its own class.
+        if method.isStatic or method.name == "new" { continue }
+        var overridden = -1
+        if parentCanonical != "" { overridden = registry.instanceMethodIndex(parentCanonical, method.name) }
+        if overridden < 0 {
+            if method.isOverride {
+                result.addError("E_OVERRIDE", "'" + classNode.name + "." + method.name +
+                    "' overrides nothing: no superclass declares '" + method.name + "'",
+                    file, method.line, method.column)
+            }
+            continue
+        }
+        let own = registry.findCanonical(owner + "." + method.name)
+        if own < 0 or method.name == "drop" { continue }
+        let mismatch = semanticMethodMismatch(registry, own, overridden)
+        if not method.isOverride and not functionHasDerivedMark(method) {
+            result.addError("E_OVERRIDE", "'" + semanticDeclarationLeaf(registry.canonicalNames[overridden]) +
+                "' is already declared in a superclass of '" + classNode.name + "'; write `override fun " +
+                method.name + "` to replace it", file, method.line, method.column)
+        } else if mismatch != "" {
+            result.addError("E_OVERRIDE", "'" + classNode.name + "." + method.name + "' " + mismatch +
+                ", so it cannot override '" + semanticDeclarationLeaf(registry.canonicalNames[overridden]) + "'",
+                file, method.line, method.column)
+        }
+    }
+}
+
+// Methods `@derive(...)` wrote replace those of a deriving superclass.
+fun functionHasDerivedMark(function: FunctionNode) r: Bool {
+    var i = 0
+    while i < function.decorators.length() {
+        if function.decorators[i].name == "derived" { return true }
+        i = i + 1
+    }
+    return false
+}
+
+// A method of `impl Trait for Target` is one the trait declares.
+fun semanticCheckImplMethod(result: LexicalSemanticResult, registry: SemanticDeclarationRegistry,
+    function: FunctionNode, moduleName: String, file: String) r: Void {
+    let traitName = functionDecoratorArgument(function, "impl_trait")
+    if traitName == "" { return }
+    let index = registry.lookupIndex(moduleName, traitName)
+    if index < 0 or registry.kinds[index] != "Trait" { return }
+    let name = functionDecoratorArgument(function, "impl_method")
+    let target = functionDecoratorArgument(function, "impl_target")
+    let declared = registry.findCanonical(registry.canonicalNames[index] + "." + name)
+    if declared < 0 {
+        result.addError("E_TRAIT_METHOD", "trait '" + traitName + "' has no method '" + name +
+            "'; declare it in '" + target + "' itself", file, function.line, function.column)
+        return
+    }
+    let own = registry.findCanonical(semanticCanonicalDeclaration(moduleName, function.name))
+    if own < 0 { return }
+    let mismatch = semanticMethodMismatch(registry, own, declared)
+    if mismatch != "" {
+        result.addError("E_TRAIT_METHOD", "'" + target + "." + name + "' " + mismatch + ", so it does not implement '" +
+            traitName + "." + name + "'", file, function.line, function.column)
+    }
+}
+
+// `impl Trait for Target` provides every method the trait leaves open. The
+// defaults of the trait already have their instances in `program`.
+fun semanticCheckImplBlocks(result: LexicalSemanticResult, registry: SemanticDeclarationRegistry,
+    program: ProgramNode, moduleName: String, file: String) r: Void {
+    var b = 0
+    while b < program.implBlocks.length() {
+        let parts = program.implBlocks[b].split("\t")
+        b = b + 1
+        if parts.length() < 4 { continue }
+        let traitName = parts[0]
+        let target = parts[1]
+        let line = parts[2].toInt()
+        let column = parts[3].toInt()
+        let index = registry.lookupIndex(moduleName, traitName)
+        if index < 0 {
+            result.addError("E_TYPE_UNKNOWN", "unknown trait '" + traitName + "'", file, line, column)
+            continue
+        }
+        if registry.kinds[index] != "Trait" {
+            result.addError("E_TRAIT_METHOD", "'" + traitName + "' is not a trait", file, line, column)
+            continue
+        }
+        let owner = registry.canonicalNames[index]
+        if registry.genericParameterCountForOwner(owner) > 0 { continue }
+        let targetIndex = registry.lookupIndex(moduleName, target)
+        var missing = ""
+        var row = 0
+        while row < registry.canonicalNames.length() {
+            let method = registry.canonicalNames[row]
+            if registry.kinds[row] == "Method" and method.startsWith(owner + ".") {
+                let name = method.substring(owner.length() + 1, method.length())
+                let keyed = semanticCanonicalDeclaration(moduleName, target + "__" + traitName + "__" + name)
+                var found = registry.findCanonical(keyed) >= 0 and not registry.hasDecorator(keyed, "impl_forward") or
+                    registry.findCanonical(semanticCanonicalDeclaration(moduleName, target + "_" + name)) >= 0
+                if not found and targetIndex >= 0 {
+                    found = registry.instanceMethodIndex(registry.canonicalNames[targetIndex], name) >= 0
+                }
+                if not found {
+                    if missing != "" { missing = missing + "', '" }
+                    missing = missing + name
+                }
+            }
+            row = row + 1
+        }
+        if missing != "" {
+            result.addError("E_TRAIT_METHOD", "`impl " + traitName + " for " + target + "` does not provide '" +
+                missing + "'", file, line, column)
+        }
+    }
+}
+
+// An implementation that only calls the class's own method, of a class that
+// has none: semanticCheckImplBlocks names what is missing.
+fun semanticForwardsToNothing(registry: SemanticDeclarationRegistry, function: FunctionNode,
+    moduleName: String) r: Bool {
+    if functionDecoratorArgument(function, "impl_forward") == "" { return false }
+    let name = functionDecoratorArgument(function, "impl_method")
+    let target = functionDecoratorArgument(function, "impl_target")
+    if registry.findCanonical(semanticCanonicalDeclaration(moduleName, target + "_" + name)) >= 0 { return false }
+    let index = registry.lookupIndex(moduleName, target)
+    return index < 0 or registry.instanceMethodIndex(registry.canonicalNames[index], name) < 0
+}
+
 fun checkSemanticDeclarations(result: LexicalSemanticResult, registry: SemanticDeclarationRegistry,
     program: ProgramNode, moduleName: String, file: String,
     genericNames: Array<String>) r: Void {
@@ -6026,6 +6885,7 @@ fun checkSemanticDeclarations(result: LexicalSemanticResult, registry: SemanticD
     semanticAppendSafetyDiagnostics(result, gpuDiagnostics)
     gpuDiagnostics.free()
     g_semanticUnsafeDepth = 0
+    semanticCheckImplBlocks(result, registry, program, moduleName, file)
     var i = 0
     while i < program.items.length() {
         let item = program.items[i]
@@ -6033,8 +6893,22 @@ fun checkSemanticDeclarations(result: LexicalSemanticResult, registry: SemanticD
         // (semanticCheckFunction sets it for each function it checks).
         g_semanticCurrentFunction = ""
         if item.itemType == "Function" {
-            semanticCheckFunction(result, registry, item.function, moduleName, file, "", genericNames)
+            if not semanticForwardsToNothing(registry, item.function, moduleName) {
+                semanticCheckFunction(result, registry, item.function, moduleName, file, "", genericNames)
+            }
+            semanticCheckImplMethod(result, registry, item.function, moduleName, file)
+        } else if item.itemType == "Enum" {
+            var later = 1
+            while later < item.enumNode.variants.length() {
+                let value = item.enumNode.variants[later]
+                if value != "" and item.enumNode.variants.indexOf(value) < later {
+                    result.addError("E_DECL_DUPLICATE", "enum '" + item.enumNode.name + "' has the value '" +
+                        value + "' twice", file, item.line, item.column)
+                }
+                later = later + 1
+            }
         } else if item.itemType == "Class" {
+            semanticCheckInheritance(result, registry, item.classNode, moduleName, file, item.line, item.column)
             let ownerType = semanticCanonicalDeclaration(moduleName,
                 item.classNode.name)
             let classGenericNames = semanticDecoratorGenericNames(
@@ -6046,11 +6920,17 @@ fun checkSemanticDeclarations(result: LexicalSemanticResult, registry: SemanticD
                     item.classNode.decorators, genericName)
                 registry.registerGenericParameter(ownerType,
                     genericName, modifier)
+                semanticCheckBoundNames(result, registry, modifier, moduleName, file, item.line, item.column)
                 genericIndex = genericIndex + 1
             }
             let aliasTarget = semanticClassDecoratorFirstArgument(
                 item.classNode, "type_alias")
-            if aliasTarget != "" {
+            if aliasTarget != "" and semanticAliasIsCyclic(registry, ownerType) {
+                result.addError("E_TYPE_ALIAS_CYCLE", "type alias '" + item.classNode.name +
+                    "' names itself", file, item.line, item.column)
+            } else if aliasTarget != "" {
+                // `type Weighable = Measured` is another name of the trait.
+                g_semanticTraitNamed = true
                 let aliasIdentity = resolveSemanticTypeForOwner(result, registry,
                     aliasTarget, file, item.line, item.column, moduleName,
                     ownerType, classGenericNames, false)
@@ -6246,7 +7126,9 @@ fun missingReturnResultType(typeName: String) r: Bool {
 
 fun checkMissingReturnInFunction(diagnostics: Array<SemanticDiagnostic>,
     file: String, func: FunctionNode, displayName: String) r: Void {
-    if func.isExtern or func.body.statements.length() == 0 { return }
+    if func.isExtern { return }
+    // `fun __name() r: T {}` is provided by the runtime.
+    if func.body.statements.length() == 0 and (func.name.startsWith("__") or func.decorators.length() > 0) { return }
     if not missingReturnResultType(func.returnType.typeName) { return }
     if missingReturnBlockExits(func.body, 0) { return }
     diagnostics.push(SemanticDiagnostic.new("E_MISSING_RETURN",
@@ -6254,16 +7136,6 @@ fun checkMissingReturnInFunction(diagnostics: Array<SemanticDiagnostic>,
             "` but its body can end without a `return`; end every path with " +
             "`return <value>` (a trailing expression is not the result)",
         file, func.line, func.column))
-}
-
-// The compiler gives these names a fixed representation wherever they are
-// written, so a declaration of one can never be what the name means.
-fun semanticPrimitiveTypeName(name: String) r: Bool {
-    return name == "Int" or name == "Float" or name == "Bool" or name == "Char" or
-        name == "String" or name == "Void" or name == "Ptr" or name == "Never" or
-        name == "Int8" or name == "Int16" or name == "Int32" or name == "Int64" or
-        name == "UInt8" or name == "UInt16" or name == "UInt32" or name == "UInt64" or
-        name == "Float32" or name == "Float64"
 }
 
 fun checkPrimitiveTypeNames(program: ProgramNode, file: String)
@@ -6295,7 +7167,13 @@ fun checkMissingReturnModule(program: ProgramNode, file: String)
         } else if item.itemType == "Class" {
             let cls = item.classNode
             var methodIdx = 0
+            // A trait leaves methods open.
+            let isTrait = cls.hasDecorator("trait")
             while methodIdx < cls.methods.length() {
+                if isTrait and cls.methods[methodIdx].body.statements.length() == 0 {
+                    methodIdx = methodIdx + 1
+                    continue
+                }
                 checkMissingReturnInFunction(diagnostics, file,
                     cls.methods[methodIdx], cls.name + "." + cls.methods[methodIdx].name)
                 methodIdx = methodIdx + 1

@@ -59,6 +59,7 @@ fun mapGlobalVarLlvmTypeImpl(seenType: String) r: String {
     if seenType == "Float" {
         return "double"
     }
+    if seenType == "Float32" { return "float" }
     if seenType == "Bool" {
         return "i1"
     }
@@ -74,7 +75,7 @@ fun mapGlobalVarLlvmTypeImpl(seenType: String) r: String {
 fun defaultGlobalVarInitializerImpl(seenType: String) r: String {
     if isTopLevelNullableTypeImpl(seenType) { return "0" }
     if dropActiveInlineValueType(seenType) { return "zeroinitializer" }
-    if seenType == "Float" {
+    if seenType == "Float" or seenType == "Float32" {
         return "0.0"
     }
     if seenType == "Bool" {
@@ -118,10 +119,13 @@ fun computeGlobalVarInitializerImpl(seenType: String, initVal: String) r: String
         }
         return "0"
     }
-    if seenType == "String" {
+    // Not every decimal is a `float` constant; its initializer stores it.
+    if seenType == "String" or seenType == "Float32" {
         return defaultInit
     }
     if isNumericGlobalLiteralImpl(initVal) {
+        if seenType == "Float" and not initVal.contains(".") and not initVal.contains("e") and
+            not initVal.contains("E") { return normalizeGlobalIntegerLiteralImpl(initVal) + ".0" }
         return normalizeGlobalIntegerLiteralImpl(initVal)
     }
     return defaultInit

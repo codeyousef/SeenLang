@@ -1,12 +1,10 @@
 // ir_string_concat_emit.seen - string concatenation planning and coercion.
 
-import str.string.{StringBuilder}
 import parser.real_parser.{ParserExpressionNode}
-import codegen.ir_optimization.{getNextRegFn}
-import codegen.ir_literal_gen.{normalizeDoubleLiteralForLlvmImpl}
 
 fun isStringConcatTypePairImpl(leftType: String, rightType: String) r: Bool {
     return leftType == "String" or rightType == "String" or
+        leftType == "String?" or rightType == "String?" or
         leftType == "Char" or rightType == "Char"
 }
 
@@ -30,58 +28,4 @@ fun exprHasStringConcatMarkerImpl(expr: ParserExpressionNode) r: Bool {
         }
     }
     return false
-}
-
-fun coerceStringConcatPieceRegImpl(output: StringBuilder,
-    regBox: Array<Int>, valueReg: String, valueType: String) r: String {
-
-    if valueType == "String" {
-        return valueReg
-    }
-    if valueType == "Char" {
-        let charStrReg = getNextRegFn(regBox)
-        output.append("  " + charStrReg +
-            " = call %SeenString @seen_char_to_str(i64 " + valueReg + ")\n")
-        return charStrReg
-    }
-    if valueType == "Int" {
-        let intStrReg = getNextRegFn(regBox)
-        output.append("  " + intStrReg +
-            " = call %SeenString @seen_int_to_string(i64 " + valueReg + ")\n")
-        return intStrReg
-    }
-    if valueType == "Float" {
-        let floatStrReg = getNextRegFn(regBox)
-        let doubleValueReg = normalizeDoubleLiteralForLlvmImpl(valueReg)
-        output.append("  " + floatStrReg +
-            " = call %SeenString @seen_float_to_string(double " +
-            doubleValueReg + ")\n")
-        return floatStrReg
-    }
-    if valueType == "Float32" {
-        let promotedReg = getNextRegFn(regBox)
-        output.append("  " + promotedReg + " = fpext float " + valueReg +
-            " to double\n")
-        let float32StrReg = getNextRegFn(regBox)
-        let doubleValueReg = normalizeDoubleLiteralForLlvmImpl(promotedReg)
-        output.append("  " + float32StrReg +
-            " = call %SeenString @seen_float_to_string(double " +
-            doubleValueReg + ")\n")
-        return float32StrReg
-    }
-    if valueType == "Float64" {
-        let float64StrReg = getNextRegFn(regBox)
-        let doubleValueReg = normalizeDoubleLiteralForLlvmImpl(valueReg)
-        output.append("  " + float64StrReg +
-            " = call %SeenString @seen_float_to_string(double " +
-            doubleValueReg + ")\n")
-        return float64StrReg
-    }
-    if valueType == "Bool" or valueType == "Boolean" {
-        let boolStrReg = getNextRegFn(regBox)
-        output.append("  " + boolStrReg +
-            " = call %SeenString @seen_bool_to_string(i1 " + valueReg + ")\n")
-        return boolStrReg
-    }
-    return valueReg
 }

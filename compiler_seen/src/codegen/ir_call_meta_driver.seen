@@ -4,13 +4,12 @@ import parser.real_parser.{ParserExpressionNode}
 import str.string.{StringBuilder}
 import codegen.ir_call_dispatch.{emitIncludeStrImpl, emitIncludeBytesImpl}
 import codegen.ir_call_builtin_plan.{planMetaBuiltinCallImpl}
-import codegen.ir_call_meta.{resolveSizeofBuiltinValueImpl, resolveAlignofBuiltinValueImpl, resolveOffsetofBuiltinValueImpl}
+import codegen.ir_call_meta.{emitSizeofState, emitAlignofState, emitOffsetofState}
 import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl}
 import codegen.ir_codegen_global_state.{getStringConstantPrefixWithGlobalStateImpl, getGlobalStructNamesImpl, getGlobalStructLayoutsImpl, getGlobalStructFieldNamesImpl, getGlobalStructFieldTypesImpl, getGlobalStructSizesImpl}
 import codegen.ir_codegen_type_state.{mapTypeState}
 import codegen.ir_expr_type_driver.{inferExpressionTypeState}
 import codegen.ir_optimization.{getNextRegFn, parseIntManual}
-import codegen.ir_stmt_comptime.{evaluateConstExprState}
 import codegen.ir_string_emit.{loadEmbeddedStringConstantInfoImpl}
 
 fun tryGenerateNonTransmuteMetaBuiltinCallState(output: StringBuilder,
@@ -19,44 +18,12 @@ fun tryGenerateNonTransmuteMetaBuiltinCallState(output: StringBuilder,
     r: String {
 
     let metaPlan = planMetaBuiltinCallImpl(funcName, expr.arguments.length())
-    if metaPlan.action == 1 {
-        if metaPlan.hasArg0 {
-            let ctSize = evaluateConstExprState(expr)
-            if ctSize > 0 {
-                return ctSize.toString()
-            }
-            let sizeTypeName = inferExpressionTypeState(expr.arguments[0],
-                varNames, varTypes, stringConstants)
-            return resolveSizeofBuiltinValueImpl(mapTypeState(sizeTypeName),
-                getGlobalStructNamesImpl(), getGlobalStructLayoutsImpl(),
-                getGlobalStructSizesImpl())
-        }
-        return "0"
-    }
-
-    if metaPlan.action == 2 {
-        if metaPlan.hasArg0 {
-            let alignTypeName = inferExpressionTypeState(expr.arguments[0],
-                varNames, varTypes, stringConstants)
-            return resolveAlignofBuiltinValueImpl(mapTypeState(alignTypeName),
-                getGlobalStructNamesImpl(), getGlobalStructLayoutsImpl(),
-                getGlobalStructSizesImpl())
-        }
-        return "0"
-    }
-
-    if metaPlan.action == 3 {
-        if metaPlan.hasArg0 and metaPlan.hasArg1 {
-            let offTypeName = inferExpressionTypeState(expr.arguments[0],
-                varNames, varTypes, stringConstants)
-            let offFieldName = inferExpressionTypeState(expr.arguments[1],
-                varNames, varTypes, stringConstants)
-            return resolveOffsetofBuiltinValueImpl(offTypeName, offFieldName,
-                getGlobalStructNamesImpl(), getGlobalStructFieldNamesImpl(),
-                getGlobalStructFieldTypesImpl(), getGlobalStructLayoutsImpl(),
-                getGlobalStructSizesImpl())
-        }
-        return "0"
+    if metaPlan.action >= 1 and metaPlan.action <= 3 {
+        let open = funcName.indexOf("<", 0)
+        let typeName = funcName.substring(open + 1, funcName.length() - 1)
+        if metaPlan.action == 1 { return emitSizeofState(output, typeName) }
+        if metaPlan.action == 2 { return emitAlignofState(output, typeName) }
+        return emitOffsetofState(output, typeName, expr.arguments[0].literalValue)
     }
 
     if metaPlan.action == 5 {

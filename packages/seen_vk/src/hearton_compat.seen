@@ -1,0 +1,425 @@
+import buffer.{GpuBuffer}
+import image.{Sampler, VK_IMG_FORMAT_R8G8B8A8_SRGB, VK_IMG_IMAGE_ASPECT_COLOR_BIT, VK_IMG_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMG_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMG_IMAGE_USAGE_SAMPLED_BIT, VK_IMG_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMG_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, VulkanImage}
+import runtime.{SamplerCreateConfig, VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_SUCCESS, allocCommandBufferAllocateInfo, hearton_seen_vk_begin_command_buffer, hearton_seen_vk_device_wait_idle, hearton_seen_vk_end_command_buffer, hearton_seen_vk_load_shader_module, hearton_seen_vk_map_view, hearton_seen_vk_unmap_memory, seen_vk_allocate_single_command_buffer, seen_vk_cmd_copy_buffer_to_image, seen_vk_create_sampler, seen_vk_free_single_command_buffer, seen_vk_queue_submit_with_wait_stage, vkAllocateCommandBuffers}
+import runtime_barriers.{hearton_vk_cmd_prepare_fallback_atlas}
+import seen_mem.memory.{MemView, memViewAlloc, memViewFree, seen_mem_alloc, seen_mem_free, seen_mem_load_i32}
+import seen_voxel.runtime.{seen_packed_chunk_data_ptr}
+
+// HeartOn-specific Seen compatibility helpers built on top of package/runtime APIs.
+// The texture-atlas path uses a small native libpng bridge so authored atlas
+// texels reach the Vulkan upload unchanged.
+
+extern "C" fun seen_vk_png_file_dimensions(
+    path: Int,
+    width: Int,
+    height: Int
+) r: Int
+extern "C" fun seen_vk_decode_png_file_rgba(
+    path: Int,
+    expectedWidth: Int,
+    expectedHeight: Int,
+    destination: Int,
+    destinationSize: Int
+) r: Int
+
+pub let SEEN_VK_TEXTURE_ATLAS_MAX_ANISOTROPY = 8
+pub let SEEN_VK_TEXTURE_ATLAS_MAX_TEXELS = 536870911
+pub let SEEN_VK_TEXTURE_ATLAS_MAX_RECORDS = 4
+pub let SEEN_VK_TEXTURE_ATLAS_MIP_LEVELS = 1
+
+pub class TextureAtlasRecord {
+    var image: VulkanImage
+    var sampler: Sampler
+    var active: Int
+
+    static fun empty(device: Int) r: TextureAtlasRecord {
+        return TextureAtlasRecord {
+            image: VulkanImage.empty(device),
+            sampler: Sampler.empty(device),
+            active: 0
+        }
+    }
+
+    fun destroy() {
+        this.sampler.destroy()
+        this.image.destroy()
+        this.active = 0
+    }
+}
+
+pub var g_seen_vk_texture_atlases: Array<TextureAtlasRecord> =
+    Array<TextureAtlasRecord>()
+
+pub fun seenVkTextureAtlasByteCount(width: Int, height: Int) r: Int {
+    if width <= 0 || height <= 0 {
+        return 0
+    }
+    if width > SEEN_VK_TEXTURE_ATLAS_MAX_TEXELS / height {
+        return 0
+    }
+    return width * height * 4
+}
+
+pub fun seenVkTextureAtlasSamplerConfig() r: SamplerCreateConfig {
+    return Sampler.linearUvMipmappedAnisotropicConfig(
+        VK_IMG_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+        VK_IMG_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+        0,
+        SEEN_VK_TEXTURE_ATLAS_MAX_ANISOTROPY
+    )
+}
+
+pub fun reserveTextureAtlasSlot(device: Int) r: Int {
+    for index in 0..g_seen_vk_texture_atlases.length() {
+        if g_seen_vk_texture_atlases.get(index).active == 0 {
+            return index
+        }
+    }
+    if g_seen_vk_texture_atlases.length() >=
+       SEEN_VK_TEXTURE_ATLAS_MAX_RECORDS {
+        return -1
+    }
+    g_seen_vk_texture_atlases.push(TextureAtlasRecord.empty(device))
+    return g_seen_vk_texture_atlases.length() - 1
+}
+
+pub fun textureAtlasSlot(handle: Int) r: Int {
+    let slot = handle - 1
+    if slot < 0 || slot >= g_seen_vk_texture_atlases.length() {
+        return -1
+    }
+    if g_seen_vk_texture_atlases.get(slot).active == 0 {
+        return -1
+    }
+    return slot
+}
+
+pub fun clearMappedWords(view: MemView) {
+    let wordCount = view.size / 4
+    for i in 0..wordCount {
+        view.storeI32(i * 4, 0)
+    }
+}
+
+pub fun hearton_seen_shader_reload_module(device: Int, path: String) r: Int {
+    return hearton_seen_vk_load_shader_module(device, path)
+}
+
+pub fun initializeFallbackTextureAtlas(device: Int, commandPool: Int, queue: Int, image: Int) r: Int {
+    unsafe {
+        if device == 0 || commandPool == 0 || queue == 0 || image == 0 {
+            return 0
+        }
+
+        let allocInfo = allocCommandBufferAllocateInfo(commandPool, 1)
+        if allocInfo == 0 {
+            return 0
+        }
+
+        let cmdPtr = seen_mem_alloc(8)
+        if cmdPtr == 0 {
+            seen_mem_free(allocInfo)
+            return 0
+        }
+
+        let allocResult = (vkAllocateCommandBuffers(device, allocInfo, cmdPtr) as Int)
+        seen_mem_free(allocInfo)
+        if allocResult != VK_SUCCESS {
+            seen_mem_free(cmdPtr)
+            return 0
+        }
+
+        let cmd = ptr_deref_i64(cmdPtr)
+        seen_mem_free(cmdPtr)
+        if cmd == 0 {
+            return 0
+        }
+
+        hearton_seen_vk_begin_command_buffer(cmd)
+        hearton_vk_cmd_prepare_fallback_atlas(cmd, image, 0)
+        hearton_seen_vk_end_command_buffer(cmd)
+        seen_vk_queue_submit_with_wait_stage(queue, cmd, 0, 0, 0, 0)
+        let _ = hearton_seen_vk_device_wait_idle(device)
+        return 1
+    }
+}
+
+pub fun hearton_seen_vk_create_texture_atlas_from_png(device: Int, physDev: Int, commandPool: Int, queue: Int, path: String) r: Int {
+    return hearton_seen_vk_create_texture_atlas_from_png_format(device, physDev, commandPool, queue, path, VK_IMG_FORMAT_R8G8B8A8_SRGB)
+}
+
+// Data textures (normal vectors, masks) must not undergo sRGB decoding.
+pub fun hearton_seen_vk_create_texture_atlas_from_png_format(device: Int, physDev: Int, commandPool: Int, queue: Int, path: String, format: Int) r: Int {
+    if device == 0 || physDev == 0 || commandPool == 0 || queue == 0 ||
+       path == "" {
+        return 0
+    }
+
+    let dimensions = memViewAlloc(16)
+    if dimensions.isNull() {
+        return 0
+    }
+    var dimensionsReady = 0
+    unsafe {
+        // The bridge writes one int64 to each of the two 8-byte slots.
+        dimensionsReady = seen_vk_png_file_dimensions(
+            path.toCString() as Int,
+            dimensions.address,
+            dimensions.address + 8
+        )
+    }
+    if dimensionsReady == 0 {
+        unsafe { memViewFree(dimensions) }
+        return 0
+    }
+    let width = dimensions.loadI64(0)
+    let height = dimensions.loadI64(8)
+    unsafe { memViewFree(dimensions) }
+    let textureBytes = seenVkTextureAtlasByteCount(width, height)
+    if textureBytes <= 0 {
+        return 0
+    }
+
+    // The generated atlas has transparent two-pixel gutters but no edge
+    // extrusion. Full-image mip generation would blend unrelated tiles, so
+    // keep this atlas at its authored level until atlas-aware mips exist.
+    var image = VulkanImage.createMipLevels(
+        device,
+        physDev,
+        width,
+        height,
+        format,
+        VK_IMG_IMAGE_USAGE_SAMPLED_BIT |
+            VK_IMG_IMAGE_USAGE_TRANSFER_DST_BIT,
+        VK_IMG_IMAGE_ASPECT_COLOR_BIT,
+        SEEN_VK_TEXTURE_ATLAS_MIP_LEVELS
+    )
+    if image.isValid() == 0 {
+        return 0
+    }
+    let samplerHandle = seen_vk_create_sampler(
+        device,
+        seenVkTextureAtlasSamplerConfig()
+    )
+    if samplerHandle == 0 {
+        image.destroy()
+        return 0
+    }
+    var sampler = Sampler {
+        handle: samplerHandle,
+        device: device
+    }
+
+    var staging = GpuBuffer.staging(
+        device,
+        physDev,
+        textureBytes
+    )
+    if staging.isValid() == 0 {
+        sampler.destroy()
+        image.destroy()
+        return 0
+    }
+    let mapped = staging.map()
+    if mapped == 0 {
+        staging.destroy()
+        sampler.destroy()
+        image.destroy()
+        return 0
+    }
+    var decoded = 0
+    unsafe {
+        // mapped is the staging buffer, created with exactly textureBytes.
+        decoded = seen_vk_decode_png_file_rgba(
+            path.toCString() as Int,
+            width,
+            height,
+            mapped,
+            textureBytes
+        )
+    }
+    staging.unmap()
+    if decoded == 0 {
+        staging.destroy()
+        sampler.destroy()
+        image.destroy()
+        return 0
+    }
+
+    let commandBuffer = seen_vk_allocate_single_command_buffer(
+        device,
+        commandPool
+    )
+    if commandBuffer == 0 {
+        staging.destroy()
+        sampler.destroy()
+        image.destroy()
+        return 0
+    }
+    hearton_seen_vk_begin_command_buffer(commandBuffer)
+    image.transitionLayoutAll(
+        commandBuffer,
+        VK_IMG_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+        VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+        VK_PIPELINE_STAGE_TRANSFER_BIT,
+        0,
+        VK_ACCESS_TRANSFER_WRITE_BIT
+    )
+    seen_vk_cmd_copy_buffer_to_image(
+        commandBuffer,
+        staging.handle,
+        image.image,
+        width,
+        height
+    )
+    image.transitionLayoutAll(
+        commandBuffer,
+        VK_IMG_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+        VK_PIPELINE_STAGE_TRANSFER_BIT,
+        VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+        VK_ACCESS_TRANSFER_WRITE_BIT,
+        VK_ACCESS_SHADER_READ_BIT
+    )
+    hearton_seen_vk_end_command_buffer(commandBuffer)
+    seen_vk_queue_submit_with_wait_stage(
+        queue,
+        commandBuffer,
+        0,
+        0,
+        0,
+        0
+    )
+    let _ = hearton_seen_vk_device_wait_idle(device)
+    seen_vk_free_single_command_buffer(
+        device,
+        commandPool,
+        commandBuffer
+    )
+    staging.destroy()
+
+    let slot = reserveTextureAtlasSlot(device)
+    if slot < 0 {
+        sampler.destroy()
+        image.destroy()
+        return 0
+    }
+    ref record = g_seen_vk_texture_atlases[slot]
+    record.image = image
+    record.sampler = sampler
+    record.active = 1
+    return slot + 1
+}
+
+pub fun hearton_seen_vk_texture_atlas_get_view(handle: Int) r: Int {
+    let slot = textureAtlasSlot(handle)
+    if slot < 0 {
+        return 0
+    }
+    return g_seen_vk_texture_atlases.get(slot).image.view
+}
+
+pub fun hearton_seen_vk_texture_atlas_get_sampler(handle: Int) r: Int {
+    let slot = textureAtlasSlot(handle)
+    if slot < 0 {
+        return 0
+    }
+    return g_seen_vk_texture_atlases.get(slot).sampler.handle
+}
+
+pub fun hearton_seen_vk_texture_atlas_get_width(handle: Int) r: Int {
+    let slot = textureAtlasSlot(handle)
+    if slot < 0 {
+        return 0
+    }
+    return g_seen_vk_texture_atlases.get(slot).image.width
+}
+
+pub fun hearton_seen_vk_texture_atlas_get_height(handle: Int) r: Int {
+    let slot = textureAtlasSlot(handle)
+    if slot < 0 {
+        return 0
+    }
+    return g_seen_vk_texture_atlases.get(slot).image.height
+}
+
+pub fun hearton_seen_vk_texture_atlas_get_mip_levels(handle: Int) r: Int {
+    let slot = textureAtlasSlot(handle)
+    if slot < 0 {
+        return 0
+    }
+    return g_seen_vk_texture_atlases.get(slot).image.mipLevels
+}
+
+pub fun hearton_seen_vk_destroy_texture_atlas(device: Int, handle: Int) {
+    let _ = device
+    let slot = textureAtlasSlot(handle)
+    if slot < 0 {
+        return
+    }
+    ref record = g_seen_vk_texture_atlases[slot]
+    record.destroy()
+}
+
+// Raw-address form kept for existing callers: handles and offsets must each
+// point at count 64-bit elements (Array<Int>.dataPtr()). Prefer
+// hearton_seen_rt_atlas_upload_batch_arrays.
+pub unsafe fun hearton_seen_rt_atlas_upload_batch(device: Int, mem: Int, size: Int, handles: Int, offsets: Int, count: Int) {
+    var handleValues = Array<Int>()
+    var offsetValues = Array<Int>()
+    for i in 0..count {
+        // The values stay within 32-bit range; read the low 32 bits as before.
+        handleValues.push(seen_mem_load_i32(handles, i * 8))
+        offsetValues.push(seen_mem_load_i32(offsets, i * 8))
+    }
+    hearton_seen_rt_atlas_upload_batch_arrays(device, mem, size, handleValues, offsetValues, count)
+}
+
+pub fun hearton_seen_rt_atlas_upload_batch_arrays(device: Int, mem: Int, size: Int, handles: Array<Int>, offsets: Array<Int>, count: Int) {
+    if mem == 0 {
+        return
+    }
+
+    let mapped = hearton_seen_vk_map_view(device, mem, 0, size)
+    if mapped.isNull() {
+        return
+    }
+
+    // These atlas/storage buffers are word-aligned at current call sites, so
+    // clearing them via i32 stores avoids introducing another native helper.
+    clearMappedWords(mapped)
+
+    var limit = count
+    if handles.length() < limit { limit = handles.length() }
+    if offsets.length() < limit { limit = offsets.length() }
+    for i in 0..limit {
+        let handle = handles.get(i)
+        let targetOffset = offsets.get(i)
+        if handle >= 0 {
+            let chunk = seen_packed_chunk_data_ptr(handle)
+            if not chunk.isNull() {
+                if targetOffset >= 0 {
+                    if targetOffset + 32768 <= size {
+                        mapped.copyFrom(targetOffset, chunk, 0, 32768)
+                    }
+                }
+            }
+        }
+    }
+
+    hearton_seen_vk_unmap_memory(device, mem)
+}
+
+pub fun hearton_seen_rt_atlas_clear(device: Int, mem: Int, size: Int) {
+    if mem == 0 {
+        return
+    }
+
+    let mapped = hearton_seen_vk_map_view(device, mem, 0, size)
+    if mapped.isNull() {
+        return
+    }
+
+    clearMappedWords(mapped)
+
+    hearton_seen_vk_unmap_memory(device, mem)
+}

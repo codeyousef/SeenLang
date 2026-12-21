@@ -1,5 +1,7 @@
 // ir_call_implicit_this_emit.seen - prepared implicit-this call emit drivers.
 
+import codegen.ir_virtual_dispatch.{emitVirtualMethodCallee}
+import codegen.ir_virtual_dispatch.{setVirtualCallIsDirect}
 import str.string.{StringBuilder}
 import codegen.ir_optimization.{getNextRegFn}
 import codegen.ir_call_dispatch.{emitUserMethodCallImpl}
@@ -36,12 +38,15 @@ fun emitPreparedStringBuilderImplicitThisCallImpl(output: StringBuilder,
 }
 
 fun emitPreparedNormalImplicitThisCallImpl(output: StringBuilder,
-    quotedFuncName: String, returnLlvmType: String,
+    quotedFuncName: String, className: String, methodName: String, returnLlvmType: String,
     thisReg: String, argRegs: Array<String>, argTypeStrs: Array<String>,
     tailFlag: Int) r: String {
 
     let thisPtrReg = emitPreparedImplicitThisReceiverLoadImpl(output,
         thisReg)
-    return emitUserMethodCallImpl(output, quotedFuncName,
+    setVirtualCallIsDirect(false)
+    var callee = emitVirtualMethodCallee(output, className, methodName, "ptr", thisPtrReg)
+    if callee == "" { callee = quotedFuncName }
+    return emitUserMethodCallImpl(output, callee,
         returnLlvmType, "ptr", thisPtrReg, argRegs, argTypeStrs, tailFlag)
 }

@@ -1,3 +1,4 @@
+import codegen.ir_optimization.{closureValueTagImpl}
 import simd.operation_types.{simdOperationArity}
 import simd.ir_types.{simdArmBlockType}
 ///
@@ -155,15 +156,14 @@ fun emitIndirectTypedValueCallImpl(output: StringBuilder, regBox: Array<Int>,
         arguments = arguments + types[i] + " " + argument
         i = i + 1
     }
-    // A capturing closure is its environment record tagged with bit 0
-    // (ir_closure_driver): its function is the record's first word and takes
-    // the record first; the second word is the record's drop function, null
-    // for a frame-backed record. writeTargetModuleIrImpl gives every host
-    // function definition `align 2`, so function addresses are never odd.
+    // A capturing closure is its environment record with closureValueTagImpl
+    // set (ir_closure_driver): its function is the record's first word and
+    // takes the record first; the second word is the record's drop function,
+    // null for a frame-backed record.
     let word = getNextRegFn(regBox)
     output.append("  " + word + " = ptrtoint ptr " + target + " to i64\n")
     let tag = getNextRegFn(regBox)
-    output.append("  " + tag + " = and i64 " + word + ", 1\n")
+    output.append("  " + tag + " = and i64 " + word + ", " + closureValueTagImpl() + "\n")
     let isClosure = getNextRegFn(regBox)
     output.append("  " + isClosure + " = icmp ne i64 " + tag + ", 0\n")
     let site = word.substring(1, word.length())
@@ -173,7 +173,7 @@ fun emitIndirectTypedValueCallImpl(output: StringBuilder, regBox: Array<Int>,
     output.append("  br i1 " + isClosure + ", label %" + closureLabel + ", label %" + directLabel + "\n")
     output.append(closureLabel + ":\n")
     let recordWord = getNextRegFn(regBox)
-    output.append("  " + recordWord + " = and i64 " + word + ", -2\n")
+    output.append("  " + recordWord + " = xor i64 " + word + ", " + closureValueTagImpl() + "\n")
     let record = getNextRegFn(regBox)
     output.append("  " + record + " = inttoptr i64 " + recordWord + " to ptr\n")
     let closureFunction = getNextRegFn(regBox)

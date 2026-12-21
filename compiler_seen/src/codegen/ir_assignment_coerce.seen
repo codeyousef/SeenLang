@@ -1,3 +1,7 @@
+import codegen.ir_drop_glue.{dropNicheOfPayload}
+import codegen.ir_drop_glue.{dropNullableFunctionType}
+import codegen.ir_module_function_identity.{moduleClosedTypeIdentityImpl}
+import codegen.ir_drop_glue.{dropCanonicalType}
 import typechecker.type_ref.{parseTypeRef}
 import codegen.ir_module_function_identity.{moduleSourceOptionIdentityImpl, moduleSourceOptionPayloadImpl}
 import typechecker.ownership_rules.{ownershipNullableHeaderPayload}
@@ -209,7 +213,11 @@ fun optionStoreSourceAlreadyWrappedCoreImpl(targetSeenType: String,
     // Equal payloads require a new outer layer, even when that payload is
     // itself a Source Option or nullable value.
     if sourceSeenType == optionStoreInnerTypeCoreImpl(targetSeenType) { return false }
-    return false
+    // `main::Row?` and `Row?` are one type under two spellings.
+    if not isTopLevelNullableTypeImpl(sourceSeenType) or not isTopLevelNullableTypeImpl(targetSeenType) { return false }
+    if dropCanonicalType(sourceSeenType) == dropCanonicalType(targetSeenType) { return true }
+    let source = moduleClosedTypeIdentityImpl(sourceSeenType, g_moduleFunctionOwner)
+    return source != "" and source == moduleClosedTypeIdentityImpl(targetSeenType, g_moduleFunctionOwner)
 }
 
 fun optionStoreInnerIsClassCoreImpl(innerType: String,
@@ -231,14 +239,15 @@ fun optionStoreInnerIsClassCoreImpl(innerType: String,
     return 0
 }
 
-// The null literal (parsed as the name `null`) lowers to the constant 0; an
-// integer literal 0 is a value and becomes Some(0).
+// The null literal (parsed as the name `null`) lowers to the constant 0. A 0
+// from anything else is a value and becomes Some(0): a literal, a cast, the
+// first value of an enum.
 fun optionStoreValueIsNullCoreImpl(valueReg: String, valueKind: String)
     r: Bool {
 
     if valueReg == "null" { return true }
     if valueReg != "0" { return false }
-    return valueKind != "Literal"
+    return valueKind == "VarExpr" or valueKind == "Variable" or valueKind == ""
 }
 
 fun coerceOptionStoreValueCoreImpl(output: StringBuilder,
@@ -253,8 +262,7 @@ fun coerceOptionStoreValueCoreImpl(output: StringBuilder,
     }
     // A nullable function value is its direct word (null is zero), as the
     // Source Option constructor stores it: never a header.
-    if isTopLevelNullableTypeImpl(targetSeenType) and
-        dropFunctionValueTypeState(targetSeenType.substring(0, targetSeenType.length() - 1)) and
+    if dropNullableFunctionType(targetSeenType) and
         dropSourceOptionIdentity(sourceSeenType) == "" {
         if optionStoreValueIsNullCoreImpl(valueReg, valueKind) { return "0" }
         if mapTypeState(sourceSeenType) == "ptr" {
@@ -393,13 +401,13 @@ fun coerceBorrowedNullableTargetCoreImpl(output: StringBuilder,
         let physicalPayload = reference.canonical()
         reference.free()
         if not isLinkTypeName(physicalPayload) and
-            dropNicheNullableClassType(physicalPayload + "?") == "" {
+            dropNicheOfPayload(physicalPayload) == "" {
             inner = emitBorrowedNullableHeaderSnapshotCoreImpl(output,
                 valueReg, mapTypeState(physicalPayload), getDataTypeSizeState(physicalPayload),
                 isDataTypeState(physicalPayload))
         }
     } else if not isLinkTypeName(payloadType) and
-        dropNicheNullableClassType(payloadType + "?") == "" {
+        dropNicheOfPayload(payloadType) == "" {
         // A niche `C?` view (0.24 WP-7) is the borrowed handle word itself.
         inner = coerceBorrowedNullablePayloadCoreImpl(output, payloadType, valueReg)
     }

@@ -56,8 +56,15 @@ for immutable bindings.
 
 ```seen
 const PI = 3.14159265
-static var instance_count = 0
+var instanceCount = 0          // a module-level variable
+
+class Limits {
+    static let Max: Int = 64   // read as Limits.Max
+}
 ```
+
+Static fields are constants; mutable state shared by a program belongs in a
+module-level `var`.
 
 ## Type Annotations
 
@@ -82,6 +89,21 @@ let c: Char = 'A'
 | `Char` | Unicode code point |
 | `Void` | No value |
 | `Never` | Function never returns |
+
+### Mixing number types
+
+A number converts by itself where another number type is expected, as `as`
+would convert it; only a float never becomes an integer without `as`:
+
+```seen
+let small: Int32 = 7
+let exact: Float = small       // 7.0
+let back = exact as Int32
+```
+
+An operator on two number types works in the wider one: `Float`, then
+`Float32`, then the integer with more bits. A literal takes the type of the
+number beside it, so `small + 1` stays an `Int32`.
 
 ## Functions
 
@@ -578,8 +600,23 @@ class Circle extends Shape {
     fun area() r: Float {
         return 3.14159 * this.radius * this.radius
     }
+
+    override fun describe() r: String {
+        return super.describe() + ", radius {this.radius}"
+    }
 }
 ```
+
+A method that replaces a superclass's method is marked `override`
+(`E_OVERRIDE` otherwise). A call runs the method of the object's own class,
+also through a variable of the superclass type:
+
+```seen
+let shape: Shape = Circle{name: "c", radius: 2.0}
+println(shape.describe())     // Circle's describe
+```
+
+`super.describe()` runs the superclass's method.
 
 ### Sealed classes
 
@@ -766,7 +803,8 @@ let score = |x| {
 ```
 
 A body that ends in a statement (an assignment, a loop) returns nothing
-useful. Closures currently have no-capture (function pointer) semantics.
+useful. A closure may read and change the locals around it: they are captured
+where the closure is written and live as long as it does.
 
 ## Nullable Types
 
@@ -945,6 +983,11 @@ fun compute() r: Result<Int, String> {
 }
 ```
 
+The function (or closure) holding a `?` must return a `Result` whose error
+type is the one being passed on; anything else is `error[E_TRY_OPERATOR]`.
+In `main` and other functions without a `Result`, test the value with
+`isOkay()`, or give a default with `unwrapOr`.
+
 ### Allocation errors
 
 Allocation-heavy APIs expose fallible `try*` forms using the same
@@ -986,6 +1029,9 @@ println("The answer is {x}")
 let p = Point.new(3.0, 4.0)
 println("Distance: {p.distanceTo(Point.new(0.0, 0.0))}")
 ```
+
+A brace opens a value when a name, `(` or `-` follows it: `"{(a + b) * 2}"`.
+Text such as `{ ` or `{1` stays text.
 
 Use `{{` and `}}` for literal braces. This also applies to embedded JSON:
 
@@ -1232,7 +1278,7 @@ Use `as` for type conversions:
 ```seen
 let x: Int = 42
 let f = x as Float
-let s = x as String
+let s = x.toString()      // or "{x}"; `as` never makes text
 ```
 
 Native 64-bit numeric casts give `Int64` the same conversion behavior as `Int`.
@@ -1310,8 +1356,14 @@ import main_helper.{helperValue}   // main_helper.seen is compiled because of th
 Functions can declare required capabilities with `effect(Token)`:
 
 ```seen
-fun readConfig(token: FileToken) effect(FileToken) r: String {
+effect(FileToken)
+fun readConfig(token: FileToken) r: String {
     return readText("config.toml")
+}
+
+@using(FileToken)
+fun start(token: FileToken) r: String {
+    return readConfig(token)
 }
 ```
 
@@ -1460,7 +1512,8 @@ every exit from its scope: the end of the block, `return`, `break`,
 `continue` and `?` propagation. Several defers run newest first. A returned
 value is computed before the defers run, so `defer { x = 0 }` does not
 change what `return x` returns. Panics abort the process without running
-defers.
+defers. A `defer` body cannot `return` from the function
+(`error[E_DEFER_RETURN]`): the function is already returning.
 
 ### errdefer
 
@@ -1481,7 +1534,7 @@ fun allocateResource() r: Result<Resource, String> {
 ## Type Aliases
 
 ```seen
-type Callback = Fun
+type Callback = (Int) -> Int
 type StringList = Array<String>
 ```
 
@@ -1519,8 +1572,8 @@ trait implementations.
 ## Extension Methods
 
 ```seen
-extension fun String.isBlank() r: Bool {
-    return trim(this) == ""
+fun String.isBlank() r: Bool {
+    return this.trim() == ""
 }
 ```
 

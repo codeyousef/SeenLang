@@ -1,3 +1,5 @@
+import codegen.ir_autofree_state.{dropBoxOwnedAsDynState}
+import codegen.ir_string_collect.{typeIsSpelledImpl}
 import codegen.ir_module_function_identity.{prepareModuleFunctionValueExpressionImpl}
 import codegen.ir_module_function_identity.{moduleRenamedImportTypeRowImpl, moduleSharedClassCanonicalRowImpl, moduleTransparentAliasImpl}
 import codegen.ir_autofree_state.{dropInitializeInheritedObjectState, dropRegionalUserDropCallbackState, dropOwnsInlineDataState, dropClaimInlineOwnerTempState}
@@ -9,7 +11,8 @@ import parser.real_parser.{ParserExpressionNode}
 import str.string.{StringBuilder}
 import codegen.ir_drop_glue.{dropGlueActive, dropActiveImmutableValueClass, dropValueFieldsSymbol, dropValueAliasGroupTemp, dropCanonicalType, dropGlueWasEmitted, dropGlueMarkEmitted, dropGlueNoteDefinitionsLength, dropRegisterCleanupTemp, dropClaimCleanupTemp, dropRegisterOwnedHandleTemp, dropClaimOwnedHandleTemp, dropStringRegisterTemp, dropStringClaimTemp, dropSourceOptionIdentity}
 import codegen.ir_autofree_state.{dropStringTakeValueState, dropUsesMemberwiseCopyState, dropTakeValueReferenceState, dropEnsureValueLifetimeState, dropEnsureGlueState, dropKindOfTypeState, dropBindCurrentModuleState, dropMoveOutOfExprCtxState}
-import codegen.ir_class_constructor_gen.{emitImmutableValueAllocationImpl}
+import codegen.ir_class_constructor_gen.{emitImmutableValueAllocationImpl, classHoldsOnlyScalarsImpl}
+import codegen.ir_stmt_gen.{regionKeepsValuesImpl}
 import process.process.{processExit}
 import codegen.ir_value_coercion.{releaseTypedLiteralStorageImpl, emitTypedInlineStorageAllocImpl, emitTypedInlineStorageFreeImpl, emitLlvmAllocationSizeImpl, emitLlvmTypeAlignmentImpl}
 import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl, appendFeatureGeneratedDefinitionImpl, getFeatureGeneratedDefinitionsLengthImpl}
@@ -28,7 +31,7 @@ import codegen.ir_struct_gen.{emitStructFieldStoresImpl, resolveStructLiteralFie
 import codegen.ir_type_info.{g_resolvedFieldIndex, g_resolvedFieldTypeCode, decodeFieldTypeCode}
 import codegen.ir_type_layout.{getLlvmTypeSizeImpl, computeStructSizeFromLayoutImpl}
 import codegen.ir_value_coercion.{coerceValueForLlvmTargetImpl, eraseFloatingWordImpl}
-import codegen.ir_codegen_global_state.{boxOwnedValueAsDynState, dynBoxTargetTypeImpl}
+import codegen.ir_codegen_global_state.{dynBoxTargetTypeImpl}
 import codegen.ir_assignment_gen.{coerceMethodCallHandleAssignmentImpl}
 import codegen.ir_assignment_coerce.{coerceOptionStoreValueCoreImpl, parkOwnedValueArgumentCoreImpl, commitOwnedValueArgumentCoreImpl}
 import codegen.type_registry_core.{findStructReg}
@@ -217,8 +220,8 @@ fun resolveStructLiteralFieldValueState(ctx: CodegenLoweringContext,
         fieldSeenType = getSeenFieldTypeState(structName, fieldName)
     }
     if fieldExpr.operands[0].kind == "ArrayLiteral" and
-        (fieldSeenType.startsWith("Array") or
-        fieldSeenType.startsWith("List")) {
+        (typeIsSpelledImpl(fieldSeenType, "Array") or
+        typeIsSpelledImpl(fieldSeenType, "List")) {
 
         setPendingArrayLiteralTypeWithGlobalStateImpl(fieldSeenType)
     }
@@ -244,7 +247,7 @@ fun optionFieldBoxTypeState(fieldSeenType: String, valueSeenType: String)
         return fieldSeenType
     }
     if valueSeenType == "" or valueSeenType == "Unknown" or
-        valueSeenType.startsWith("Option") or valueSeenType.endsWith("?") {
+        (typeIsSpelledImpl(valueSeenType, "Option") or typeIsSpelledImpl(valueSeenType, "Optional")) or valueSeenType.endsWith("?") {
         return fieldSeenType
     }
     var valueBase = valueSeenType
@@ -515,8 +518,12 @@ fun generateStructLiteralState(ctx: CodegenLoweringContext,
     var mallocReg: String = ""
     if dropActiveImmutableValueClass(structName) {
         dropEnsureValueLifetimeState(structName)
+        var fieldsRelease: String = dropValueFieldsSymbol(structName, false)
+        if structIdx >= 0 and regionKeepsValuesImpl() and classHoldsOnlyScalarsImpl(structIdx) {
+            fieldsRelease = ""
+        }
         mallocReg = emitImmutableValueAllocationImpl(getSharedCodegenState().output,
-            structLayout, dropValueFieldsSymbol(structName, false))
+            structLayout, fieldsRelease)
     } else {
     if isDataTypeState(structName) {
         mallocReg = emitTypedInlineStorageAllocImpl(getSharedCodegenState().output,
@@ -624,7 +631,7 @@ fun generateStructLiteralState(ctx: CodegenLoweringContext,
                 // box and the object. A `dyn T?` field then boxes that value.
                 var sourceReg = rawFieldReg
                 var sourceType = fieldValueSeenType
-                let dynBoxedReg = boxOwnedValueAsDynState(getSharedCodegenState().output,
+                let dynBoxedReg = dropBoxOwnedAsDynState(getSharedCodegenState().output,
                     fieldSeenType, fieldValueSeenType, rawFieldReg)
                 if dynBoxedReg != rawFieldReg {
                     fieldReg = dynBoxedReg
@@ -652,7 +659,7 @@ fun generateStructLiteralState(ctx: CodegenLoweringContext,
                 } else if narrowPayloadTypeImpl(fieldSeenType) != "" and
                     (sourceReg == "0" or sourceReg == "null" or
                     (narrowPayloadTypeImpl(sourceType) == "" and
-                    not sourceType.startsWith("Option"))) {
+                    not (typeIsSpelledImpl(sourceType, "Option") or typeIsSpelledImpl(sourceType, "Optional")))) {
                     // The box keeps the String: take a count for it, as the
                     // assignment and argument boxing paths do (E6).
                     var boxSource = sourceReg
@@ -701,7 +708,7 @@ fun generateStructLiteralState(ctx: CodegenLoweringContext,
                 if keptValueType == "" or keptValueType == "Unknown" {
                     keptValueType = fieldSeenType
                 }
-                if not boxedIntoOption and
+                if not boxedIntoOption and dynBoxedReg == rawFieldReg and
                     dropUsesMemberwiseCopyState(keptValueType) {
                     if fieldType != mapTypeState(keptValueType) or
                         not dropTakeValueReferenceState(getSharedCodegenState().output, keptValueType,

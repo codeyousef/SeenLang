@@ -1,3 +1,4 @@
+import codegen.ir_virtual_dispatch.{emitVirtualMethodCallee}
 import codegen.ir_module_function_identity.{moduleTraitMetadataRowImpl, modulePhysicalInstanceMethodSymbolImpl}
 ///
 ir_method_fastpath.seen — Shared method-call fast-path and fallback helpers
@@ -19,7 +20,7 @@ import codegen.ir_call_constructors.{emitStaticCollectionNewImpl, emitArrayWithL
 import codegen.ir_collection_dispatch.{dispatchCollectionMethodImpl}
 import codegen.ir_variable_gen.{emitModuleConstantLoadImpl}
 import codegen.ir_method_receiver.{quoteIdentIfNeededImpl, normalizeExplicitMethodReceiverTypeImpl, fallbackModuleConstantMethodReceiverTypeImpl, convertReceiverToPtrImpl}
-import codegen.ir_type_mapping.{isClassTypeImpl}
+import codegen.ir_type_mapping.{isClassTypeImpl, isProgramCollectionClassImpl}
 import codegen.type_registry_core.{findStructReg}
 import codegen.ir_literal_gen.{normalizeDoubleLiteralForLlvmImpl}
 import codegen.ir_codegen_state.{codegenRegBox, codegenStructNames, codegenStructMethodNames, codegenStructMethodRetTypes}
@@ -30,7 +31,8 @@ fun emitPreparedDynTraitMethodCallImpl(output: StringBuilder,
     structMethodRetTypes: Array<String>, argRegs: Array<String>,
     argTypes: Array<String>, receiverLoadKind: Int) r: String {
 
-    if not receiverType.startsWith("dyn ") {
+    // `job!!` on a `dyn Job?` asks the nullable box, not the trait.
+    if not receiverType.startsWith("dyn ") or receiverType.endsWith("?") {
         return ""
     }
 
@@ -222,7 +224,7 @@ fun tryGenerateLengthLikeMethodCallImpl(output: StringBuilder,
     }
 
     let isNonArrayColl = effectiveReceiverType.startsWith("List<") or
-        effectiveReceiverType == "List" or
+        (effectiveReceiverType == "List" and not isProgramCollectionClassImpl(effectiveReceiverType)) or
         effectiveReceiverType.startsWith("Vec<") or
         effectiveReceiverType == "Vec" or
         effectiveReceiverType.startsWith("BTreeMap<") or
@@ -286,6 +288,16 @@ fun tryGeneratePrimitiveConversionMethodCallImpl(output: StringBuilder,
         var isClassReceiver = 0
         if isClassTypeImpl(receiverType, structNames) == 1 {
             isClassReceiver = 1
+        }
+        if isClassReceiver == 1 or receiverType.contains("::") {
+            let overridden = emitVirtualMethodCallee(output, receiverType, "toString", "i64", receiverReg)
+            if overridden != "" {
+                let object = getNextRegFn(codegenRegBox())
+                output.append("  " + object + " = inttoptr i64 " + receiverReg + " to ptr\n")
+                let text = getNextRegFn(codegenRegBox())
+                output.append("  " + text + " = call %SeenString " + overridden + "(ptr " + object + ")\n")
+                return text
+            }
         }
         // A class receiver spelled by its canonical identity (a hosted
         // Result's unwrap) calls the declaration's physical method symbol.

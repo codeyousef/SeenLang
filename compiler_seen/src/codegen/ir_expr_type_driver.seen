@@ -1,7 +1,12 @@
+import typechecker.ownership_rules.{initializerArmDiverges}
+import typechecker.type_ref.{typeRefWithNull}
 import codegen.ir_codegen_state.{CodegenState, getSharedCodegenState}
 import codegen.ir_when_expr_plan.{currentWhenSubjectTypeImpl}
 import codegen.ir_codegen_target_state.{foreignScalarAliasImpl}
-import typechecker.type_ref.{parseTypeRef}
+import typechecker.type_ref.{parseTypeRef, typeRefNullableSpelling}
+import typechecker.ownership_rules.{nullableValueMember, initializerArmCount, initializerArmAt, initializerArmIsPresent, initializerArmPayloadIsDirect}
+import typechecker.ownership_rules.{nullableGuardCallables, nullableGuardNullLiteral}
+import codegen.ir_string_collect.{typeIsSpelledImpl}
 import codegen.ir_module_function_identity.{moduleNameIsProgramFunctionImpl, moduleNameShadowsPreludeConstructorImpl, moduleRenamedImportTypeRowImpl, moduleSourceOptionIdentityImpl}
 import codegen.ir_type_mapping.{normalizeSeenTypeNameImpl, isTopLevelNullableTypeImpl}
 import codegen.ir_module_function_identity.{moduleMethodReceiverAliasImpl, moduleFunctionValueExpressionSignatureImpl, moduleTransparentAliasImpl}
@@ -20,7 +25,7 @@ import codegen.ir_enum_lookup.{findEnumVariantInParentImpl}
 import codegen.ir_codegen_global_state.{findStructWithGlobalStateImpl, getGlobalStructNamesImpl, getGlobalStructFieldNamesImpl, getGlobalStructFieldTypesImpl, getGlobalStructMethodNamesImpl, getGlobalStructMethodRetTypesImpl, getGlobalCurrentClassNameImpl, getFunctionReturnTypeWithGlobalStateImpl, findActiveVariableIndexWithGlobalStateImpl, getBoundedActiveVarCountWithGlobalStateImpl, narrowPayloadTypeImpl}
 import codegen.ir_generic_aggregate.{genericAggregateMetaBuiltinAllowedImpl, genericAggregateStaticConstantSymbolImpl}
 import codegen.ir_codegen_metrics_state.{inferStringInterpolationExprTypeWithMetricsStateImpl}
-import codegen.ir_codegen_module_state.{findCachedChainedPathTypeRecord, cacheChainedPathType, getCachedChainedPathTypeValue}
+import codegen.ir_codegen_module_state.{findCachedChainedPathTypeRecord, cacheChainedPathType, getCachedChainedPathTypeValue, findModuleConstantWithModuleStateImpl, getModuleConstSeenTypeWithModuleStateImpl}
 import codegen.ir_expr_infer_plan.{planExprInferenceDispatchImpl, planMethodCallInferenceImpl, planGeneratedCallInferenceImpl, planBuiltinCallInferenceImpl, planResolvedCallInferenceImpl, planMemberAccessInferenceImpl, planSpecialExprInferenceImpl}
 import codegen.ir_expr_leaf_driver.{inferLiteralExprTypeLocal}
 import codegen.ir_infer_method_leaf_driver.{tryInferImplicitOrFreeMethodCallType, tryInferStaticMethodCallTypeState, tryInferBuiltinReceiverMethodCallType, tryInferReceiverRegistryMethodCallType, tryInferLateMethodCallFallbackType, tryInferGeneratedCallType, tryInferResolvedCallExprType}
@@ -459,8 +464,9 @@ fun tryInferBuiltinCallExprTypeState(expr: ParserExpressionNode,
         moduleNameShadowsPreludeConstructorImpl(expr.callee) {
         return ""
     }
-    if (expr.callee == "sizeof" or expr.callee == "alignof" or
-        expr.callee == "offsetof" or expr.callee == "includeStr" or
+    if expr.callee.startsWith("sizeof<") or expr.callee.startsWith("alignof<") or
+        expr.callee.startsWith("offsetof<") { return "Int" }
+    if (expr.callee == "includeStr" or
         expr.callee == "includeBytes" or expr.callee.startsWith("transmute<")) and
         not genericAggregateMetaBuiltinAllowedImpl(expr.callee, varNames, getBoundedActiveVarCountWithGlobalStateImpl(varNames)) {
         return ""
@@ -499,6 +505,16 @@ fun inferCallExprTypeLocalState(expr: ParserExpressionNode,
 
         return inferExpressionTypeState(expr.arguments[0], varNames,
             varTypes, stringConstants)
+    }
+    if expr.callee != "" and findVarTypeState(varNames, varTypes, expr.callee) == "" and
+        not moduleNameIsProgramFunctionImpl(expr.callee) {
+        let mcIdx = findModuleConstantWithModuleStateImpl(expr.callee)
+        if mcIdx >= 0 {
+            let mcFnType = functionTypeSpellingState(getModuleConstSeenTypeWithModuleStateImpl(mcIdx))
+            if mcFnType != "" {
+                return inferFunctionValueReturnTypeState(mcFnType)
+            }
+        }
     }
     let generatedCallType = tryInferGeneratedCallType(expr)
     if generatedCallType != "" {
@@ -630,11 +646,21 @@ fun inferArrayLiteralExprTypeLocalState(expr: ParserExpressionNode,
     if expr.kind != "ArrayLiteral" {
         return ""
     }
+    if expr.literalType != "" {
+        return "Array<" + moduleMethodReceiverAliasImpl(expr.literalType) + ">"
+    }
     var knownArrayType: String = ""
     if expr.arguments.length() > 0 {
-        let firstElemType = inferExpressionTypeState(expr.arguments[0],
+        var first = 0
+        while first < expr.arguments.length() - 1 and
+            nullableGuardNullLiteral(expr.arguments[first]) { first = first + 1 }
+        let firstElemType = inferExpressionTypeState(expr.arguments[first],
             varNames, varTypes, stringConstants)
         knownArrayType = inferKnownArrayLiteralTypeImpl(firstElemType)
+        if isTopLevelNullableTypeImpl(firstElemType) or firstElemType.startsWith("dyn ") or
+            functionTypeSpellingState(firstElemType) != "" {
+            knownArrayType = "Array<" + firstElemType + ">"
+        }
         // FEL-3121: `[A{...}, ...]` is an Array<A> of class handles, so
         // `arr[0].f = v` resolves A's field instead of treating it as Int.
         // Data values (inline structs, SIMD-carrying records) are typed
@@ -776,7 +802,7 @@ fun isSafeValueNodeState(expr: ParserExpressionNode) r: Bool {
 fun safeLiftNullableTypeState(plainType: String) r: String {
     if plainType == "" or plainType == "Void" or plainType == "Unit" or
         plainType == "Unknown" { return plainType }
-    if plainType.startsWith("(") or plainType.startsWith("fn(") { return plainType }
+    if plainType.startsWith("(") or plainType.startsWith("fn(") { return typeRefWithNull(plainType) }
     if plainType.endsWith("?") { return plainType }
     if isLinkTypeName(plainType) or plainType.startsWith("*") or
         plainType.startsWith("dyn ") { return plainType }
@@ -791,7 +817,10 @@ fun safeValuePayloadTypeState(receiverType: String) r: String {
     let boxed = safeNavigationPayloadTypeState(receiverType)
     if boxed != "" { return boxed }
     if isLinkTypeName(receiverType) { return receiverType }
-    if receiverType.startsWith("(") or receiverType.startsWith("fn(") { return receiverType }
+    if receiverType.startsWith("(") or receiverType.startsWith("fn(") or receiverType.endsWith("?") {
+        let function = functionTypeSpellingState(receiverType)
+        if function != "" { return function }
+    }
     if receiverType.length() > 1 and receiverType.endsWith("?") {
         return receiverType.substring(0, receiverType.length() - 1)
     }
@@ -832,6 +861,7 @@ fun safeChainReceiverExprState(expr: ParserExpressionNode) r: ParserExpressionNo
 // Arguments are copies: the chain node keeps its own.
 fun safeChainPlainLinkState(link: ParserExpressionNode,
     own receiver: ParserExpressionNode) r: ParserExpressionNode {
+    if link.kind == "SafeNavigation" and link.variableName == nullableValueMember() { return receiver }
     let plain = ParserExpressionNode.new()
     plain.kind = link.kind
     if link.kind == "SafeNavigation" { plain.kind = "MemberAccess" }
@@ -908,6 +938,7 @@ fun inferSafeNavigationTypeState(expr: ParserExpressionNode,
         varTypes, stringConstants)
     let viewType = safeValuePayloadTypeState(receiverType)
     if viewType == "" or viewType == "Unknown" { return "" }
+    if expr.variableName == nullableValueMember() { return safeLiftNullableTypeState(viewType) }
     let view = ParserExpressionNode.new()
     view.kind = "PrecomputedValue"
     view.literalType = viewType
@@ -944,31 +975,67 @@ fun tryInferNullishSpecialExprTypeState(expr: ParserExpressionNode,
     }
     return inferNullishSpecialExprTypeImpl(expr.kind, operandType)
 }
+// The payload type of an arm its own test proves present (`if m != null
+// { m } else { 5 }`), or "" for any other arm.
+fun conditionalArmPayloadTypeState(expr: ParserExpressionNode, index: Int,
+    armType: String, varNames: Array<String>, varTypes: Array<String>) r: String {
+
+    let payload = narrowPayloadTypeImpl(armType)
+    if not initializerArmPayloadIsDirect(payload) { return "" }
+    if not initializerArmIsPresent(expr, index, nullableGuardCallables(varNames, varTypes,
+        getBoundedActiveVarCountWithGlobalStateImpl(varNames))) { return "" }
+    return payload
+}
+
+// The type of an if or when expression: that of its arms, nullable when an
+// arm is null or nullable (localConditionalType). Returning arms have none.
+fun inferConditionalTypeState(expr: ParserExpressionNode,
+    varNames: Array<String>, varTypes: Array<String>,
+    stringConstants: Array<String>) r: String {
+
+    var plain: String = ""
+    var nullable: String = ""
+    var unresolved: String = ""
+    var hasNull = false
+    let count = initializerArmCount(expr)
+    var index = 0
+    while index < count {
+        let kind: String = initializerArmAt(expr, index).kind
+        if nullableGuardNullLiteral(initializerArmAt(expr, index)) { hasNull = true }
+        else if kind != "PatternArm" and not initializerArmDiverges(initializerArmAt(expr, index)) {
+            var armType: String = ""
+            if expr.kind == "IfExpression" {
+                armType = inferExpressionTypeState(expr.operands[index + 1], varNames,
+                    varTypes, stringConstants)
+            } else {
+                armType = inferExpressionTypeState(expr.arguments[index].operands[1],
+                    varNames, varTypes, stringConstants)
+            }
+            if narrowPayloadTypeImpl(armType) != "" {
+                let payload = conditionalArmPayloadTypeState(expr, index, armType,
+                    varNames, varTypes)
+                if payload != "" { armType = payload }
+            }
+            if armType == "" or armType == "Unknown" { unresolved = armType }
+            else if isTopLevelNullableTypeImpl(armType) or typeIsSpelledImpl(armType, "Option") or
+                typeIsSpelledImpl(armType, "Optional") {
+                if nullable == "" { nullable = armType }
+            } else if plain == "" { plain = armType }
+        }
+        index = index + 1
+    }
+    if nullable != "" { return nullable }
+    if plain == "" { return unresolved }
+    if hasNull and plain != "Void" and plain != "Unit" { return typeRefNullableSpelling(plain) }
+    return plain
+}
+
 fun tryInferBranchingSpecialExprTypeState(expr: ParserExpressionNode,
     varNames: Array<String>, varTypes: Array<String>,
     stringConstants: Array<String>) r: String {
     var firstBranchType: String = ""
-    if expr.kind == "WhenExpression" {
-        var armIndex = 0
-        while armIndex < expr.arguments.length() {
-            let arm = expr.arguments[armIndex]
-            if arm.operands.length() > 1 and arm.operands[1].kind != "ReturnExpr" {
-                firstBranchType = inferExpressionTypeState(arm.operands[1],
-                    varNames, varTypes, stringConstants)
-                if firstBranchType != "" and firstBranchType != "Unknown" { break }
-            }
-            armIndex = armIndex + 1
-        }
-    }
-    if expr.kind == "IfExpression" {
-        // A branch that returns has no value: the other branch types it.
-        if expr.operands.length() > 1 and expr.operands[1].kind != "ReturnExpr" {
-            firstBranchType = inferExpressionTypeState(expr.operands[1],
-                varNames, varTypes, stringConstants)
-        } else if expr.operands.length() > 2 and expr.operands[2].kind != "ReturnExpr" {
-            firstBranchType = inferExpressionTypeState(expr.operands[2],
-                varNames, varTypes, stringConstants)
-        }
+    if expr.kind == "WhenExpression" or expr.kind == "IfExpression" {
+        firstBranchType = inferConditionalTypeState(expr, varNames, varTypes, stringConstants)
     }
     return inferBranchingSpecialExprTypeImpl(expr.kind, firstBranchType)
 }
@@ -1176,6 +1243,11 @@ fun inferExpressionTypeState(expr: ParserExpressionNode,
         let closed = moduleClosedTypeIdentityImpl(inferred, g_moduleFunctionOwner)
         if semanticFuturePayload(closed) != "" { return closed }
     }
+    if expr.provenValue {
+        // A read a null test proved present is the payload.
+        let payload = narrowPayloadTypeImpl(inferred)
+        if payload != "" { return payload }
+    }
     return inferred
 }
 
@@ -1186,11 +1258,47 @@ fun inferFunctionValueReturnTypeState(spelling: String) r: String {
     let signature = parseTypeRef(resolved, 0, 0, "")
     defer { signature.free() }
     if not signature.valid or signature.kind != "function" or
-        signature.nullable or signature.arguments.length() == 0 {
+        signature.arguments.length() == 0 {
         return "Unknown"
     }
     return normalizeSeenTypeNameImpl(
         signature.arguments[signature.arguments.length() - 1].canonicalIdentity())
+}
+
+// The non-null function type of `spelling` (an alias or a nullable function
+// included), "" for any other type.
+fun functionTypeSpellingState(spelling: String) r: String {
+    if spelling == "" or spelling == "Unknown" { return "" }
+    let resolved = moduleMethodReceiverAliasImpl(spelling)
+    let signature = parseTypeRef(resolved, 0, 0, "")
+    defer { signature.free() }
+    if not signature.valid { return "" }
+    if signature.kind == "named" and signature.nullable {
+        signature.nullable = false
+        let payload = signature.canonicalIdentity()
+        let target = moduleMethodReceiverAliasImpl(payload)
+        if target == payload { return "" }
+        return functionTypeSpellingState(target)
+    }
+    if signature.kind != "function" { return "" }
+    signature.nullable = false
+    return signature.canonicalIdentity()
+}
+
+// The function type `f.invoke(args)` calls through, "" for a method call.
+fun invokedFunctionTypeState(expr: ParserExpressionNode,
+    varNames: Array<String>, varTypes: Array<String>) r: String {
+    if expr.kind != "MethodCall" or expr.callee != "invoke" { return "" }
+    let constants = Array<String>()
+    if expr.operands.length() > 0 {
+        // A copy: typing may normalise the node it is given.
+        let called = disjointCopyExpression(expr.operands[0])
+        return functionTypeSpellingState(inferExpressionTypeState(called, varNames, varTypes, constants))
+    }
+    if expr.literalValue == "" { return "" }
+    let receiver = buildChainedPathExprImpl(expr.literalValue)
+    if receiver.kind == "None" { return "" }
+    return functionTypeSpellingState(inferExpressionTypeState(receiver, varNames, varTypes, constants))
 }
 
 fun inferExpressionTypeCoreState(expr: ParserExpressionNode,
@@ -1208,6 +1316,8 @@ fun inferExpressionTypeCoreState(expr: ParserExpressionNode,
             varTypes, stringConstants)
         if chainType != "" and not chainType.endsWith("?") { return chainType }
     }
+    let invokedType = invokedFunctionTypeState(expr, varNames, varTypes)
+    if invokedType != "" { return inferFunctionValueReturnTypeState(invokedType) }
     let rawOwnerKind = codegenRawOwnerOperationKind(expr, varNames)
     if rawOwnerKind == 1 { return "UInt64" }
     if rawOwnerKind == 2 {

@@ -1,0 +1,237 @@
+import runtime.{hearton_seen_vk_destroy_buffer, hearton_seen_vk_free_memory, hearton_seen_vk_map_memory, hearton_seen_vk_unmap_memory, seen_vk_allocate_buffer_memory, seen_vk_bind_buffer_memory, seen_vk_cmd_copy_buffer, seen_vk_create_buffer}
+import seen_mem.memory.{MemView, memViewAt}
+
+// GpuBuffer — package-owned wrapper around the live `seen_vk::runtime`
+// buffer and memory helpers.
+//
+// This module keeps the higher-level buffer convenience API but routes it
+// through the current package-owned runtime surface instead of the older
+// memory-requirements ABI that the repo no longer uses directly.
+
+pub let VK_BUF_SUCCESS: Int = 0
+pub let VK_BUF_BUFFER_USAGE_TRANSFER_SRC_BIT: Int = 1
+pub let VK_BUF_BUFFER_USAGE_TRANSFER_DST_BIT: Int = 2
+pub let VK_BUF_BUFFER_USAGE_UNIFORM_BUFFER_BIT: Int = 16
+pub let VK_BUF_BUFFER_USAGE_STORAGE_BUFFER_BIT: Int = 32
+pub let VK_BUF_BUFFER_USAGE_INDEX_BUFFER_BIT: Int = 64
+pub let VK_BUF_BUFFER_USAGE_VERTEX_BUFFER_BIT: Int = 128
+pub let VK_BUF_BUFFER_USAGE_INDIRECT_BUFFER_BIT: Int = 256
+pub let VK_BUF_MEMORY_PROPERTY_DEVICE_LOCAL_BIT: Int = 1
+pub let VK_BUF_MEMORY_PROPERTY_HOST_VISIBLE_BIT: Int = 2
+pub let VK_BUF_MEMORY_PROPERTY_HOST_COHERENT_BIT: Int = 4
+pub let VK_BUF_SHARING_MODE_EXCLUSIVE: Int = 0
+
+pub class BufferUsage {
+    static fun vertex() r: Int {
+        return VK_BUF_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUF_BUFFER_USAGE_TRANSFER_DST_BIT
+    }
+
+    static fun index() r: Int {
+        return VK_BUF_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUF_BUFFER_USAGE_TRANSFER_DST_BIT
+    }
+
+    static fun uniform() r: Int {
+        return VK_BUF_BUFFER_USAGE_UNIFORM_BUFFER_BIT
+    }
+
+    static fun storage() r: Int {
+        return VK_BUF_BUFFER_USAGE_STORAGE_BUFFER_BIT
+    }
+
+    static fun staging() r: Int {
+        return VK_BUF_BUFFER_USAGE_TRANSFER_SRC_BIT
+    }
+
+    static fun indirect() r: Int {
+        return VK_BUF_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUF_BUFFER_USAGE_TRANSFER_DST_BIT
+    }
+}
+
+pub class GpuBuffer {
+    var handle: Int
+    var memory: Int
+    var size: Int
+    var usage: Int
+    var memoryProperties: Int
+    var device: Int
+    var mappedPtr: Int
+    var isMapped: Int
+
+    static fun empty(device: Int, size: Int, usage: Int, memProps: Int) r: GpuBuffer {
+        return GpuBuffer {
+            handle: 0,
+            memory: 0,
+            size: size,
+            usage: usage,
+            memoryProperties: memProps,
+            device: device,
+            mappedPtr: 0,
+            isMapped: 0
+        }
+    }
+
+    static fun create(device: Int, physDevice: Int, size: Int, usage: Int, memProps: Int) r: GpuBuffer {
+        var buf = GpuBuffer.empty(device, size, usage, memProps)
+
+        let handle = seen_vk_create_buffer(device, size, usage, VK_BUF_SHARING_MODE_EXCLUSIVE)
+        if handle == 0 {
+            return buf
+        }
+        buf.handle = handle
+
+        let memory = seen_vk_allocate_buffer_memory(device, physDevice, handle, usage, memProps)
+        if memory == 0 {
+            hearton_seen_vk_destroy_buffer(device, handle)
+            buf.handle = 0
+            return buf
+        }
+        buf.memory = memory
+
+        let bindResult = seen_vk_bind_buffer_memory(device, handle, memory, 0)
+        if bindResult != VK_BUF_SUCCESS {
+            hearton_seen_vk_free_memory(device, memory)
+            hearton_seen_vk_destroy_buffer(device, handle)
+            buf.handle = 0
+            buf.memory = 0
+            return buf
+        }
+
+        return buf
+    }
+
+    static fun vertex(device: Int, physDevice: Int, size: Int) r: GpuBuffer {
+        return GpuBuffer.create(
+            device,
+            physDevice,
+            size,
+            BufferUsage.vertex(),
+            VK_BUF_MEMORY_PROPERTY_DEVICE_LOCAL_BIT
+        )
+    }
+
+    static fun index(device: Int, physDevice: Int, size: Int) r: GpuBuffer {
+        return GpuBuffer.create(
+            device,
+            physDevice,
+            size,
+            BufferUsage.index(),
+            VK_BUF_MEMORY_PROPERTY_DEVICE_LOCAL_BIT
+        )
+    }
+
+    static fun uniform(device: Int, physDevice: Int, size: Int) r: GpuBuffer {
+        return GpuBuffer.create(
+            device,
+            physDevice,
+            size,
+            BufferUsage.uniform(),
+            VK_BUF_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_BUF_MEMORY_PROPERTY_HOST_COHERENT_BIT
+        )
+    }
+
+    static fun storage(device: Int, physDevice: Int, size: Int) r: GpuBuffer {
+        return GpuBuffer.create(
+            device,
+            physDevice,
+            size,
+            BufferUsage.storage() | VK_BUF_BUFFER_USAGE_TRANSFER_DST_BIT,
+            VK_BUF_MEMORY_PROPERTY_DEVICE_LOCAL_BIT
+        )
+    }
+
+    static fun staging(device: Int, physDevice: Int, size: Int) r: GpuBuffer {
+        return GpuBuffer.create(
+            device,
+            physDevice,
+            size,
+            BufferUsage.staging(),
+            VK_BUF_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_BUF_MEMORY_PROPERTY_HOST_COHERENT_BIT
+        )
+    }
+
+    static fun storageHostVisible(device: Int, physDevice: Int, size: Int) r: GpuBuffer {
+        return GpuBuffer.create(
+            device,
+            physDevice,
+            size,
+            BufferUsage.storage(),
+            VK_BUF_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_BUF_MEMORY_PROPERTY_HOST_COHERENT_BIT
+        )
+    }
+
+    fun map() r: Int {
+        if this.isMapped == 1 {
+            return this.mappedPtr
+        }
+
+        let ptr = hearton_seen_vk_map_memory(this.device, this.memory, 0, this.size)
+        if ptr == 0 {
+            return 0
+        }
+
+        this.mappedPtr = ptr
+        this.isMapped = 1
+        return this.mappedPtr
+    }
+
+    // map() as a bounds-checked view of the whole buffer (null on failure).
+    // Valid until unmap() or destroy().
+    fun mapView() r: MemView {
+        let ptr = this.map()
+        // The mapping covers [0, this.size) of this buffer's memory.
+        unsafe { return memViewAt(ptr, this.size) }
+    }
+
+    fun unmap() {
+        if this.isMapped == 1 {
+            hearton_seen_vk_unmap_memory(this.device, this.memory)
+            this.mappedPtr = 0
+            this.isMapped = 0
+        }
+    }
+
+    fun copyTo(cmd: Int, dst: GpuBuffer) {
+        let copySize = this.size
+        if dst.size < copySize {
+            return
+        }
+        seen_vk_cmd_copy_buffer(cmd, this.handle, dst.handle, 0, 0, copySize)
+    }
+
+    fun copyRegionTo(cmd: Int, dst: GpuBuffer, srcOffset: Int, dstOffset: Int, size: Int) {
+        seen_vk_cmd_copy_buffer(cmd, this.handle, dst.handle, srcOffset, dstOffset, size)
+    }
+
+    fun isValid() r: Int {
+        if this.handle != 0 {
+            return 1
+        }
+        return 0
+    }
+
+    fun getHandle() r: Int {
+        return this.handle
+    }
+
+    fun getMemory() r: Int {
+        return this.memory
+    }
+
+    fun getSize() r: Int {
+        return this.size
+    }
+
+    fun destroy() {
+        if this.isMapped == 1 {
+            this.unmap()
+        }
+        if this.handle != 0 {
+            hearton_seen_vk_destroy_buffer(this.device, this.handle)
+            this.handle = 0
+        }
+        if this.memory != 0 {
+            hearton_seen_vk_free_memory(this.device, this.memory)
+            this.memory = 0
+        }
+    }
+}

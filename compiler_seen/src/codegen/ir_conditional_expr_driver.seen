@@ -1,5 +1,26 @@
 // ir_conditional_expr_driver.seen - recursive conditional value lowering.
 
+import typechecker.ownership_rules.{initializerArmDiverges}
+import typechecker.ownership_rules.{unwrapOrOperator}
+import codegen.ir_autofree_state.{castMakesTraitObjectState}
+import codegen.ir_autofree_state.{dropFunctionValueTypeState}
+import codegen.ir_when_arm_gen.{conditionalLendsArmsState}
+import codegen.ir_autofree_state.{dropFreshOwnerTemporaryState}
+import codegen.ir_autofree_state.{dropIsSelectionState}
+import codegen.ir_autofree_state.{dropNullableElvisResultState}
+import codegen.ir_autofree_state.{dropPayloadIsCopiedState}
+import codegen.ir_when_arm_gen.{lowerLentConditionalArmState}
+import codegen.ir_when_arm_gen.{setBorrowedPlaceSelection}
+import codegen.ir_expr_type_driver.{functionTypeSpellingState}
+import codegen.ir_drop_glue.{dropClaimAnyOwnedHandleTemp}
+import codegen.ir_autofree_state.{dropOwnsNullableViewHeaderState}
+import codegen.ir_codegen_type_state.{isDataTypeState}
+import typechecker.ownership_rules.{nullableValueMember}
+import codegen.ir_codegen_global_state.{setActiveVarCountWithGlobalStateImpl}
+import codegen.ir_codegen_global_state.{getBoundedActiveVarCountWithGlobalStateImpl}
+import codegen.ir_drop_glue.{dropStringSlotsReady}
+import codegen.ir_autofree_state.{dropRegisterInlineValueTempState}
+import codegen.ir_autofree_state.{dropEnsureValueLifetimeState}
 import codegen.ir_link_gen.{isLinkTypeName}
 import codegen.ir_optimization.{getNextBlockFn}
 import parser.real_parser.{ParserExpressionNode}
@@ -31,8 +52,8 @@ import codegen.ir_optimization.{narrowIsNullLiteralImpl}
 import codegen.ir_autofree_state.{dropBorrowedRequestReachesState, dropResultCannotBorrowState, dropTemporaryFieldMovePlanState}
 import codegen.ir_autofree_state.{dropTakeElvisOwnerRequestState, dropElvisMoveFallbackState, dropNoteElvisOwnerRegState}
 import codegen.ir_autofree_state.{dropNullableElvisFreshState, dropNullableElvisMixedState, dropNullableElvisArmFreshState}
-import codegen.ir_when_arm_gen.{prepareBranchResultValueState}
-import codegen.ir_when_expression_driver.{isAssignmentArmExpressionImpl, lowerAssignmentArmStatementState}
+import codegen.ir_when_arm_gen.{prepareBranchResultValueState, lowerConditionalArmState, ifExpressionArmIsLocalImpl, emitOptionTypedPayloadState}
+import codegen.ir_when_expression_driver.{bindWhenArmNarrowingState, isAssignmentArmExpressionImpl, lowerAssignmentArmStatementState}
 import codegen.ir_stmt_gen.{emitConditionToI1Impl, normalizeIfConditionTypeImpl, emitIfExpressionBranchValueImpl, emitPhiMergeValueImpl}
 import codegen.ir_string_layout.{emitStringPanicImpl}
 
@@ -57,14 +78,10 @@ fun emitIfExpressionSideEffectsState(ctx: CodegenLoweringContext,
 }
 
 fun emitIfExpressionBranchValueState(ctx: CodegenLoweringContext,
-    branchExpr: ParserExpressionNode,
+    expr: ParserExpressionNode, arm: Int, resultType: String,
     branchLabelPrefix: String, mergeLabel: String, owning: Bool) r: String {
 
-    var rawBranch: String = ""
-    if owning { rawBranch = lowerOwningExpression(ctx, branchExpr) }
-    else { rawBranch = lowerExpression(ctx, branchExpr) }
-    let branchReg = prepareBranchResultValueState(ctx, branchExpr,
-        rawBranch, inferLoweredExpressionType(ctx, branchExpr), owning)
+    let branchReg = lowerConditionalArmState(ctx, expr, arm, resultType, owning)
     let nextRegister = getFeatureRegBoxImpl()[0].toString()
     return emitIfExpressionBranchValueImpl(getSharedCodegenState().output, branchReg,
         branchLabelPrefix, mergeLabel, nextRegister)
@@ -74,6 +91,12 @@ fun emitIfExpressionBranchValueState(ctx: CodegenLoweringContext,
 // cleanup) as a `when` arm's, then the branch block is terminated.
 fun emitIfExpressionReturnState(ctx: CodegenLoweringContext,
     branchExpr: ParserExpressionNode) r: Void {
+    if branchExpr.kind != "ReturnExpr" {
+        // A nested selection whose every arm leaves.
+        lowerExpression(ctx, branchExpr)
+        setBlockTerminatedWithGlobalStateImpl(true)
+        return
+    }
     // A bare `return` has no value: an empty node stands for it.
     if branchExpr.operands.length() > 0 {
         emitIfExpressionReturnValueFromState(ctx, branchExpr.operands[0])
@@ -101,30 +124,28 @@ fun emitPhiMergeValueState(output: StringBuilder, llvmType: String,
         thenReg, thenLabel, elseReg, elseLabel)
 }
 
-// An `if` whose two arm values are plain locals, handed to a borrowing
-// parameter, selects one of the places: neither local is moved and the
-// callee only borrows it, exactly as the checker types it. Set by call
-// argument lowering for that one argument; `let x = if ...` and owning
-// arguments still move the selected owner.
-var g_ifBorrowedPlaceSelection = false
-
-fun ifExpressionArmIsLocalImpl(arm: ParserExpressionNode) r: Bool {
-    return (arm.kind == "VarExpr" or arm.kind == "Variable") and arm.variableName != ""
-}
-fun ifExpressionSelectsLocalsImpl(expr: ParserExpressionNode) r: Bool {
-    return expr.kind == "IfExpression" and expr.operands.length() == 3 and
-        ifExpressionArmIsLocalImpl(expr.operands[1]) and
-        ifExpressionArmIsLocalImpl(expr.operands[2])
-}
-fun setIfBorrowedPlaceSelectionImpl(selecting: Bool) r: Bool {
-    let previous = g_ifBorrowedPlaceSelection
-    g_ifBorrowedPlaceSelection = selecting
-    return previous
+// The value of one arm: lent to a reading consumer, or prepared for the
+// owner of the result.
+fun lowerIfArmState(ctx: CodegenLoweringContext, expr: ParserExpressionNode, arm: Int,
+    resultType: String, branchLabelPrefix: String, mergeLabel: String,
+    owning: Bool, lends: Bool, parks: Bool) r: String {
+    if not lends {
+        return emitIfExpressionBranchValueState(ctx, expr, arm, resultType,
+            branchLabelPrefix, mergeLabel, owning)
+    }
+    let branchReg = lowerLentConditionalArmState(ctx, expr, arm, resultType, parks)
+    let nextRegister = getFeatureRegBoxImpl()[0].toString()
+    return emitIfExpressionBranchValueImpl(getSharedCodegenState().output, branchReg,
+        branchLabelPrefix, mergeLabel, nextRegister)
 }
 
 fun generateIfExpressionState(ctx: CodegenLoweringContext,
     expr: ParserExpressionNode,
-    owningResult: Bool) r: String {
+    owningResult: Bool, borrowedResult: Bool) r: String {
+
+    // Taken here, so a selection nested in the condition or in an arm is
+    // not the one the consumer asked for.
+    let placeSelection = setBorrowedPlaceSelection(false)
 
     // The arms are read through expr.operands[1] and [2] at each use: an arm
     // that returns is lowered through an exclusive borrow, and expr itself is
@@ -146,40 +167,45 @@ fun generateIfExpressionState(ctx: CodegenLoweringContext,
     getSharedCodegenState().output.append("  br i1 " + condBool + ", label %" + thenLabel +
         ", label %" + elseLabel + "\n")
 
-    let thenReturns = expr.operands[1].kind == "ReturnExpr"
-    let elseReturns = expr.operands[2].kind == "ReturnExpr"
-    var resultType = inferLoweredExpressionType(ctx, expr.operands[1])
-    if thenReturns { resultType = inferLoweredExpressionType(ctx, expr.operands[2]) }
-    // Consume the flag here so nested expressions inside the arms are not
-    // treated as the borrowed selection.
-    let borrowedSelection = setIfBorrowedPlaceSelectionImpl(false) and
-        not owningResult and ifExpressionSelectsLocalsImpl(expr)
-    let owning = not borrowedSelection and (owningResult or resultType == "String" or
+    let thenReturns = initializerArmDiverges(expr.operands[1])
+    let elseReturns = initializerArmDiverges(expr.operands[2])
+    let resultType = inferLoweredExpressionType(ctx, expr)
+    let lends = not owningResult and (borrowedResult or placeSelection) and
+        conditionalLendsArmsState(resultType)
+    let owning = not lends and (owningResult or resultType == "String" or
         dropUsesMemberwiseCopyState(resultType) or
         dropInitializerShapeState(ctx, expr) > 0)
+    let narrowedCount = getBoundedActiveVarCountWithGlobalStateImpl(getSharedCodegenState().varNames)
     getSharedCodegenState().output.append(thenLabel + ":\n")
+    // Each arm reads what the test proves present as its payload.
+    if bindWhenArmNarrowingState(ctx, expr.callee) { cseClear() }
     var ifSideIdx = emitIfExpressionSideEffectsState(ctx, expr, 0, true)
     var thenReg: String = ""
     var thenPhiLabel: String = ""
     if thenReturns { emitIfExpressionReturnState(ctx, expr.operands[1]) }
     else {
-        let thenInfo = splitPipe(emitIfExpressionBranchValueState(ctx, expr.operands[1], "if.expr.then", mergeLabel, owning))
+        let thenInfo = splitPipe(lowerIfArmState(ctx, expr, 0, resultType, "if.expr.then", mergeLabel,
+            owning, lends, borrowedResult))
         thenReg = thenInfo[0]
         thenPhiLabel = thenInfo[1]
     }
 
+    setActiveVarCountWithGlobalStateImpl(narrowedCount)
     getSharedCodegenState().output.append(elseLabel + ":\n")
     setBlockTerminatedWithGlobalStateImpl(false)
+    if bindWhenArmNarrowingState(ctx, expr.literalType) { cseClear() }
     emitIfExpressionSideEffectsState(ctx, expr, ifSideIdx, false)
     var elseReg: String = ""
     var elsePhiLabel: String = ""
     if elseReturns { emitIfExpressionReturnState(ctx, expr.operands[2]) }
     else {
-        let elseInfo = splitPipe(emitIfExpressionBranchValueState(ctx, expr.operands[2], "if.expr.else", mergeLabel, owning))
+        let elseInfo = splitPipe(lowerIfArmState(ctx, expr, 1, resultType, "if.expr.else", mergeLabel,
+            owning, lends, borrowedResult))
         elseReg = elseInfo[0]
         elsePhiLabel = elseInfo[1]
     }
 
+    setActiveVarCountWithGlobalStateImpl(narrowedCount)
     getSharedCodegenState().output.append(mergeLabel + ":\n")
     setBlockTerminatedWithGlobalStateImpl(false)
     if thenReturns and elseReturns {
@@ -190,12 +216,16 @@ fun generateIfExpressionState(ctx: CodegenLoweringContext,
     }
     // One branch left the function: the other is the merge's only
     // predecessor, and its value dominates the merge.
-    if thenReturns { return elseReg }
-    if elseReturns { return thenReg }
+    if thenReturns or elseReturns {
+        var only = thenReg
+        if thenReturns { only = elseReg }
+        if lends { dropNoteBorrowedSelectionResultState(only) }
+        return only
+    }
     let irType = mapTypeState(resultType)
     let merged = emitPhiMergeValueState(getSharedCodegenState().output, irType, thenReg, thenPhiLabel,
         elseReg, elsePhiLabel)
-    if borrowedSelection { dropNoteBorrowedSelectionResultState(merged) }
+    if lends { dropNoteBorrowedSelectionResultState(merged) }
     return merged
 }
 
@@ -208,51 +238,6 @@ fun emitOptionIsNoneState(output: StringBuilder, boxReg: String) r: String {
     let noneReg = getNextRegFn(getFeatureRegBoxImpl())
     output.append("  " + noneReg + " = xor i1 " + hasReg + ", true\n")
     return noneReg
-}
-
-fun emitOptionPayloadState(output: StringBuilder, boxReg: String) r: String {
-    let valueReg = getNextRegFn(getFeatureRegBoxImpl())
-    output.append("  " + valueReg + " = call i64 @__seen_opt_val(i64 " +
-        boxReg + ")\n")
-    return valueReg
-}
-
-// The payload of a present `T?` Option box as a value of T's own LLVM type:
-// a String is the two-word SeenString stored in the box ({ i1, %SeenString },
-// as narrowTextPayloadImpl reads it), an Array is the box's word as a
-// pointer, any other payload the word itself. The box keeps ownership.
-fun emitOptionTypedPayloadState(output: StringBuilder, boxReg: String,
-    payloadType: String) r: String {
-    let payloadLlvm = mapTypeState(payloadType)
-    if payloadLlvm == "%SeenString" {
-        let boxPtr = getNextRegFn(getFeatureRegBoxImpl())
-        output.append("  " + boxPtr + " = inttoptr i64 " + boxReg + " to ptr\n")
-        let textPtr = getNextRegFn(getFeatureRegBoxImpl())
-        output.append("  " + textPtr + " = getelementptr inbounds { i1, %SeenString }, ptr " +
-            boxPtr + ", i32 0, i32 1\n")
-        let textReg = getNextRegFn(getFeatureRegBoxImpl())
-        output.append("  " + textReg + " = load %SeenString, ptr " + textPtr + "\n")
-        return textReg
-    }
-    if payloadLlvm == "i1" or payloadLlvm == "double" {
-        // Bool and Float payloads are stored in their own type ({ i1, i1 },
-        // { i1, double }), not in the erased word.
-        let boxPtr = getNextRegFn(getFeatureRegBoxImpl())
-        output.append("  " + boxPtr + " = inttoptr i64 " + boxReg + " to ptr\n")
-        let slot = getNextRegFn(getFeatureRegBoxImpl())
-        output.append("  " + slot + " = getelementptr inbounds { i1, " + payloadLlvm +
-            " }, ptr " + boxPtr + ", i32 0, i32 1\n")
-        let value = getNextRegFn(getFeatureRegBoxImpl())
-        output.append("  " + value + " = load " + payloadLlvm + ", ptr " + slot + "\n")
-        return value
-    }
-    let word = emitOptionPayloadState(output, boxReg)
-    if payloadLlvm == "ptr" {
-        let pointer = getNextRegFn(getFeatureRegBoxImpl())
-        output.append("  " + pointer + " = inttoptr i64 " + word + " to ptr\n")
-        return pointer
-    }
-    return word
 }
 
 // `found ?: fallback` whose fallback is nullable (`a?.n ?: b?.n`, `x ?: y`
@@ -289,13 +274,13 @@ fun generateNullableElvisState(ctx: CodegenLoweringContext,
     let movesNamed = owningResult and not flaggedOwner and not allFresh
     let parksOwner = mixed and not flaggedOwner and not owningResult and borrowedResult
     var leftReg: String = ""
+    let lendsArms = borrowedResult and not owningResult and not flaggedOwner
     if isSafeValueNodeState(left) { leftReg = generateSafeValueState(ctx, left) }
-    else { leftReg = lowerExpression(ctx, left) }
+    else { leftReg = lowerNullableElvisArmState(ctx, left, lendsArms and not leftOwned and not allFresh) }
     let leftType = inferLoweredExpressionType(ctx, left)
     var noneReg: String = ""
     if isLinkTypeName(leftType) or dropNullableDirectWordType(leftType) {
-        noneReg = emitNullishCheckComparisonImpl(getSharedCodegenState().output,
-            getFeatureRegBoxImpl(), leftReg, mapTypeState(leftType))
+        noneReg = emitNullishCheckComparisonImpl(getSharedCodegenState().output, leftReg, mapTypeState(leftType))
     } else {
         noneReg = emitOptionIsNoneState(getSharedCodegenState().output, leftReg)
     }
@@ -310,7 +295,7 @@ fun generateNullableElvisState(ctx: CodegenLoweringContext,
     }
     emitNullishBranchToEndImpl(getSharedCodegenState().output, endLabel)
     enterNullishElseBranchImpl(getSharedCodegenState().output, fallbackLabel)
-    let rightReg = lowerExpression(ctx, right)
+    let rightReg = lowerNullableElvisArmState(ctx, right, lendsArms and not rightOwned and not allFresh)
     if (flaggedOwner and rightOwned) or movesNamed {
         dropElvisMoveFallbackState(getSharedCodegenState().output, right,
             getSharedCodegenState().varNames)
@@ -338,6 +323,17 @@ fun generateNullableElvisState(ctx: CodegenLoweringContext,
     return merged
 }
 
+// An arm of a nullable `?:`. One the result does not own lends what it
+// selects: `((if c { a } else { find(k) }) ?: b) == null`.
+fun lowerNullableElvisArmState(ctx: CodegenLoweringContext,
+    arm: ParserExpressionNode, lends: Bool) r: String {
+    let saved = setBorrowedExpressionRequest(lends and
+        (dropIsSelectionState(arm) or dropNullableElvisResultState(ctx, arm)))
+    let reg = lowerExpression(ctx, arm)
+    setBorrowedExpressionRequest(saved)
+    return reg
+}
+
 // `?:` on a `T?` Option box: the payload when the box holds one, else the
 // fallback. The result has T's LLVM type (safeNavigationPayloadTypeState:
 // a word, a String or an Array payload). An owning consumer moves both
@@ -363,10 +359,22 @@ fun generateOptionElvisState(ctx: CodegenLoweringContext,
     movesFallback: Bool, movesPayload: Bool) r: String {
 
     let niche = dropNicheNullableClassType(leftType) != ""
+    var rightReg: String = ""
+    // `find(k).unwrapOr(make(k))`: an argument runs before the call.
+    let eager = expr.operator == unwrapOrOperator()
+    let takesFallback = flaggedOwner or movesFallback
+    if eager {
+        if takesFallback { rightReg = lowerOwningExpression(ctx, expr.operands[1]) }
+        else {
+            rightReg = lowerExpression(ctx, expr.operands[1])
+            if dropFreshFallbackState(ctx, expr.operands[1], payloadType) {
+                dropParkTemporaryReceiverState(rightReg, payloadType)
+            }
+        }
+    }
     var noneReg: String = ""
     if niche {
-        noneReg = emitNullishCheckComparisonImpl(getSharedCodegenState().output,
-            getFeatureRegBoxImpl(), leftReg, "i64")
+        noneReg = emitNullishCheckComparisonImpl(getSharedCodegenState().output, leftReg, "i64")
     } else {
         noneReg = emitOptionIsNoneState(getSharedCodegenState().output, leftReg)
     }
@@ -379,6 +387,14 @@ fun generateOptionElvisState(ctx: CodegenLoweringContext,
     if not niche {
         payloadReg = emitOptionTypedPayloadState(getSharedCodegenState().output,
             leftReg, payloadType)
+    } else if dropFunctionValueTypeState(payloadType) {
+        payloadReg = getNextRegFn(getFeatureRegBoxImpl())
+        getSharedCodegenState().output.append("  " + payloadReg + " = inttoptr i64 " + leftReg + " to ptr\n")
+    }
+    // A struct result holds its own counts, like any other copy of it.
+    let copiesStruct = isInlineDataStructState(payloadType)
+    if copiesStruct {
+        payloadReg = prepareBranchResultValueState(ctx, expr.operands[0], payloadReg, payloadType, true)
     }
     if movesPayload {
         if niche {
@@ -392,19 +408,24 @@ fun generateOptionElvisState(ctx: CodegenLoweringContext,
     }
     emitNullishBranchToEndImpl(getSharedCodegenState().output, endLabel)
     enterNullishElseBranchImpl(getSharedCodegenState().output, elseLabel)
-    var rightReg: String = ""
     // The let's hidden slot owns the fallback: a `?:` there hands over its arm.
     let ownsNested = flaggedOwner and dropElvisOwnsFreshPayloadState(ctx, expr.operands[1])
-    if movesFallback or ownsNested { rightReg = lowerOwningExpression(ctx, expr.operands[1]) }
-    else { rightReg = lowerElvisOperandState(ctx, expr.operands[1], borrowedResult) }
+    if not eager {
+        if movesFallback or ownsNested { rightReg = lowerOwningExpression(ctx, expr.operands[1]) }
+        else { rightReg = lowerElvisOperandState(ctx, expr.operands[1], borrowedResult) }
+    }
     if flaggedOwner or movesFallback { dropElvisMoveFallbackState(getSharedCodegenState().output, expr.operands[1], getSharedCodegenState().varNames) }
+    if copiesStruct and not elvisFallbackAbortsState(expr.operands[1]) {
+        rightReg = prepareBranchResultValueState(ctx, expr.operands[1], rightReg, payloadType, true)
+    }
     if elvisFallbackAbortsState(expr.operands[1]) {
         enterElvisFoundOnlyJoinState(endLabel)
+        if copiesStruct { parkStructResultState(payloadType, payloadReg) }
         // The hidden owner slot holds only a fallback, and none ran.
         if flaggedOwner and mapTypeState(payloadType) == "i64" { dropNoteElvisOwnerRegState("0") }
         // The found value is the result: a fresh found box whose payload
         // moved, or that is only read in the statement, is a temporary.
-        if not niche and (movesPayload or borrowedResult or payloadType == "String") and
+        if not niche and (movesPayload or borrowedResult or dropPayloadIsCopiedState(payloadType)) and
             dropFreshNullableBoxState(ctx, expr.operands[0], leftType) {
             dropParkTemporaryReceiverState(leftReg, leftType)
         }
@@ -419,14 +440,19 @@ fun generateOptionElvisState(ctx: CodegenLoweringContext,
     let payloadLlvm = mapTypeState(payloadType)
     let merged = finalizeNullishMergeImpl(getSharedCodegenState().output, getFeatureRegBoxImpl(), endLabel,
         payloadLlvm, payloadReg, thenLabel, rightReg, elseJoinLabel)
+    if copiesStruct { parkStructResultState(payloadType, merged) }
     if flaggedOwner and payloadLlvm == "i64" {
         dropNoteElvisOwnerRegState(emitPhiMergeValueImpl(getSharedCodegenState().output,
             getFeatureRegBoxImpl(), "i64", "0", thenLabel, rightReg,
             elseJoinLabel))
     }
+    // The default nothing took ends with the statement.
+    if eager and takesFallback {
+        parkFreshFallbackState(ctx, expr.operands[1], rightReg, payloadLlvm, elseJoinLabel, thenLabel)
+    }
     // A fresh fallback (`(find(k) ?: make(k)).n`) that is only read within
     // the statement is a statement temporary on its edge.
-    if borrowedResult and not flaggedOwner and not movesFallback {
+    if borrowedResult and not takesFallback and not eager {
         parkFreshFallbackState(ctx, expr.operands[1], rightReg, payloadLlvm, thenLabel, elseJoinLabel)
     }
     // A fresh box (`find(k) ?: other`) is a statement temporary once nothing
@@ -436,11 +462,21 @@ fun generateOptionElvisState(ctx: CodegenLoweringContext,
     // A niche found handle that moved out is the result itself: nothing is
     // left to release.
     if not (niche and movesPayload) and
-        (movesPayload or borrowedResult or payloadType == "String") and
+        (movesPayload or borrowedResult or dropPayloadIsCopiedState(payloadType)) and
         dropFreshNullableBoxState(ctx, expr.operands[0], leftType) {
         dropParkTemporaryReceiverState(leftReg, leftType)
     }
     return merged
+}
+
+// The counts a struct result holds end with the statement; a consumer that
+// keeps the value takes its own.
+fun parkStructResultState(typeName: String, valueReg: String) r: Void {
+    if not dropUsesMemberwiseCopyState(typeName) or not dropStringSlotsReady() { return }
+    dropEnsureValueLifetimeState(typeName)
+    if not dropRegisterInlineValueTempState(getSharedCodegenState().output, typeName, valueReg, false) {
+        abort("error[E_VALUE_REFERENCE_TRACKING]: cannot track the struct result of ?:")
+    }
 }
 
 // Right after the phi of a `?:` that its consumer only reads: a fresh fallback
@@ -472,7 +508,7 @@ fun lowerElvisOperandState(ctx: CodegenLoweringContext,
     return reg
 }
 
-// A `Bool?` or `Float?` Option box: its payload has its own LLVM type in the
+// A `Bool?`, `Float?` or narrow integer Option box: its payload has its own LLVM type in the
 // box, so `?:` reads it typed (the word path phi'd the box itself).
 fun elvisTypedScalarPayloadState(leftType: String) r: String {
     if isLinkTypeName(leftType) or dropNullableDirectWordType(leftType) or
@@ -480,7 +516,9 @@ fun elvisTypedScalarPayloadState(leftType: String) r: String {
     let payload = narrowPayloadTypeImpl(leftType)
     if payload == "" { return "" }
     let payloadLlvm = mapTypeState(payload)
-    if payloadLlvm == "i1" or payloadLlvm == "double" { return payload }
+    if payloadLlvm == "i1" or payloadLlvm == "double" or payloadLlvm == "float" or
+        payloadLlvm == "i8" or payloadLlvm == "i16" or payloadLlvm == "i32" { return payload }
+    if isInlineDataStructState(payload) { return payload }
     return ""
 }
 
@@ -528,15 +566,20 @@ fun generateElvisState(ctx: CodegenLoweringContext,
     }
     var leftReg: String = ""
     if movesPayload and dropNicheNullableClassType(leftType) != "" and
-        dropTemporaryFieldMovePlanState(ctx, expr.operands[0]) == 1 {
+        (dropTemporaryFieldMovePlanState(ctx, expr.operands[0]) == 1 or
+            castMakesTraitObjectState(ctx, expr.operands[0])) {
         // A niche `C?` (0.24 WP-7) field of a fresh temporary
         // (`make(k).inner ?: fallback`) has no box to empty: the field moves
         // out of the temporary (its slot zeroed, a null one stays null), and
         // the temporary's drop releases only the rest.
         leftReg = lowerOwningExpression(ctx, expr.operands[0])
     } else {
+        // The payload moves out of a selection as a whole: its arms are
+        // lowered for that owner, not lent.
         leftReg = lowerElvisOperandState(ctx, expr.operands[0],
-            borrowedOperands or movesPayload)
+            borrowedOperands or (movesPayload and not dropIsSelectionState(expr.operands[0])) or
+                // A String found in a selection is copied out of its arm.
+                (dropIsSelectionState(expr.operands[0]) and dropPayloadIsCopiedState(optionPayload)))
     }
     // A temporary nullable header found arm is released with the
     // statement's temporaries, like any other call result.
@@ -546,8 +589,7 @@ fun generateElvisState(ctx: CodegenLoweringContext,
             movesPayload)
     }
     let llvmType = mapTypeState(leftType)
-    let cmpReg = emitNullishCheckComparisonImpl(getSharedCodegenState().output,
-        getFeatureRegBoxImpl(), leftReg, llvmType)
+    let cmpReg = emitNullishCheckComparisonImpl(getSharedCodegenState().output, leftReg, llvmType)
     let branchLabels = splitPipe(emitNullishBranchingImpl(getSharedCodegenState().output,
         getFeatureBlockBoxImpl(), cmpReg))
     let thenLabel = branchLabels[0]
@@ -604,24 +646,29 @@ var g_safeValuePlainType: String = ""
 // itself, or a receiver that cannot be null as it is (no test).
 fun emitSafeReceiverTestState(recvReg: String, recvType: String,
     nullLabel: String) r: String {
-    if recvType.startsWith("(") or recvType.startsWith("fn(") { return recvReg }
+    let functionWord = functionTypeSpellingState(recvType) != ""
+    if functionWord and not isTopLevelNullableTypeImpl(recvType) { return recvReg }
     if not recvType.endsWith("?") and safeNavigationPayloadTypeState(recvType) == "" {
         return recvReg
     }
     let payloadType = safeValuePayloadTypeState(recvType)
     let boxed = safeNavigationPayloadTypeState(recvType)
-    let boxLayer = boxed != "" or
-        not (isLinkTypeName(recvType) or dropNullableDirectWordType(recvType))
+    let boxLayer = not functionWord and (boxed != "" or
+        not (isLinkTypeName(recvType) or dropNullableDirectWordType(recvType)))
     var testReg: String = ""
     if boxLayer {
         testReg = emitOptionIsNoneState(getSharedCodegenState().output, recvReg)
     } else {
-        testReg = emitNullishCheckComparisonImpl(getSharedCodegenState().output,
-            getFeatureRegBoxImpl(), recvReg, mapTypeState(recvType))
+        testReg = emitNullishCheckComparisonImpl(getSharedCodegenState().output, recvReg, mapTypeState(recvType))
     }
     let presentLabel = getNextBlockFn(getFeatureBlockBoxImpl())
     getSharedCodegenState().output.append("  br i1 " + testReg + ", label %" + nullLabel +
         ", label %" + presentLabel + "\n" + presentLabel + ":\n")
+    if functionWord and mapTypeState(recvType) != "ptr" {
+        let target = getNextRegFn(getFeatureRegBoxImpl())
+        getSharedCodegenState().output.append("  " + target + " = inttoptr i64 " + recvReg + " to ptr\n")
+        return target
+    }
     if not boxLayer { return recvReg }
     if boxed != "" {
         return emitOptionTypedPayloadState(getSharedCodegenState().output, recvReg, boxed)
@@ -648,25 +695,7 @@ fun parkFreshSafeReceiverState(ctx: CodegenLoweringContext,
 
 fun parkFreshSafeReceiverSourceState(ctx: CodegenLoweringContext,
     source: ParserExpressionNode, receiverType: String, receiverReg: String) r: Void {
-    if receiverType.endsWith("?") {
-        if dropFreshNullableBoxState(ctx, source, receiverType) {
-            dropParkTemporaryReceiverState(receiverReg, receiverType)
-        }
-        return
-    }
-    if dropFreshFieldReceiverState(ctx, source, receiverType) {
-        dropParkTemporaryReceiverState(receiverReg, receiverType)
-        return
-    }
-    // A fresh native collection or other owned handle (`a?.lines()?.length()`),
-    // as a plain fresh method receiver is (dropTemporaryReceiverDropsState).
-    if source.kind != "Call" and source.kind != "MethodCall" { return }
-    if source.callee.startsWith("__") or receiverType == "" or
-        receiverType.startsWith("dyn ") or dropUsesMemberwiseCopyState(receiverType) or
-        isInlineDataStructState(receiverType) { return }
-    let kind = dropKindOfTypeState(receiverType)
-    if kind != 2 and kind != 5 and kind != 6 and kind != 7 and kind != 8 { return }
-    if dropInitializerShapeState(ctx, source) == 1 {
+    if dropFreshOwnerTemporaryState(ctx, source, receiverType) {
         dropParkTemporaryReceiverState(receiverReg, receiverType)
     }
 }
@@ -713,9 +742,12 @@ fun lowerSafeChainPlainValueState(ctx: CodegenLoweringContext,
         // a fresh temporary (`hold(k).b?.n`) its temporary.
         let savedBorrow = setBorrowedExpressionRequest(dropGlueActive() and
             (readOnly or safeChainValueKeepsNothingState(ctx, expr, receiverType)) and
-            (receiverExpr.kind == "MemberAccess" or
+            (dropBorrowedRequestReachesState(receiverExpr) or
                 dropNullableElvisMixedState(ctx, receiverExpr)))
+        // A selection is never moved by the chain that reads it.
+        let savedSelection = setBorrowedPlaceSelection(dropIsSelectionState(receiverExpr))
         receiverReg = lowerComparisonOperandState(ctx, receiverExpr, receiverType)
+        setBorrowedPlaceSelection(savedSelection)
         setBorrowedExpressionRequest(savedBorrow)
     }
     let payloadType = safeValuePayloadTypeState(receiverType)
@@ -760,6 +792,18 @@ fun emitSafeOwnedBoxState(plainView: ParserExpressionNode, plainReg: String,
 // nullable yields that value itself. A Void chain yields no value.
 fun generateSafeValueState(ctx: CodegenLoweringContext,
     expr: ParserExpressionNode) r: String {
+    if expr.variableName == nullableValueMember() and expr.operands.length() == 1 {
+        // The header a lookup returns around a number, a Char, a Bool or an
+        // enum holds the value itself: it is already the copy.
+        let lookup = expr.operands[0]
+        let held = safeValuePayloadTypeState(inferLoweredExpressionType(ctx, lookup))
+        if held != "String" and mapTypeState(held) != "%SeenString" and not isDataTypeState(held) and
+            dropOwnsNullableViewHeaderState(ctx, lookup) {
+            let header = lowerExpression(ctx, lookup)
+            dropClaimAnyOwnedHandleTemp(getSharedCodegenState().output, header)
+            return header
+        }
+    }
     let nullLabel = getNextBlockFn(getFeatureBlockBoxImpl())
     let endLabel = getNextBlockFn(getFeatureBlockBoxImpl())
     let plainReg = lowerSafeChainPlainValueState(ctx, expr, nullLabel, false)
@@ -778,6 +822,11 @@ fun generateSafeValueState(ctx: CodegenLoweringContext,
                 valueType, plainType, borrowed)
         } else {
             presentReg = emitSafeOwnedBoxState(plainView, plainReg, plainType, valueType)
+        }
+        if presentReg == plainReg and mapTypeState(plainType) == "ptr" and valueLlvm == "i64" {
+            // A nullable function is its word.
+            presentReg = getNextRegFn(getFeatureRegBoxImpl())
+            getSharedCodegenState().output.append("  " + presentReg + " = ptrtoint ptr " + plainReg + " to i64\n")
         }
     }
     // The plain chain may open blocks of its own; the phi names the block
@@ -916,8 +965,7 @@ fun generateSafeElvisState(ctx: CodegenLoweringContext,
         // A fresh plain box is a statement temporary once nothing keeps its
         // payload (generateOptionElvisState's rule).
         let boxReg = foundReg
-        if (movesPayload or borrowedOperands or resultType == "String" or
-            dropResultCannotBorrowState(resultType)) and
+        if (movesPayload or borrowedOperands or dropPayloadIsCopiedState(resultType)) and
             dropFreshNullableBoxState(ctx, plainView, plainType) {
             dropParkTemporaryReceiverState(boxReg, plainType)
         }

@@ -66,11 +66,11 @@ fun emitBoxedOptionValueComparisonImpl(output: StringBuilder,
     var optionReg = ""
     var valueReg = ""
     if boxedOptionIntPayloadImpl(leftType) and wordIntegerSeenTypeImpl(rightType) and
-        (rightReg != "0" or rightExprKind == "Literal") {
+        not isNullLiteralOperandImpl(rightReg, rightExprKind) {
         optionReg = leftReg
         valueReg = rightReg
     } else if boxedOptionIntPayloadImpl(rightType) and wordIntegerSeenTypeImpl(leftType) and
-        (leftReg != "0" or leftExprKind == "Literal") {
+        not isNullLiteralOperandImpl(leftReg, leftExprKind) {
         optionReg = rightReg
         valueReg = leftReg
     }
@@ -84,9 +84,9 @@ fun emitBoxedOptionValueComparisonImpl(output: StringBuilder,
     return resultReg
 }
 
-// The null literal lowers to the bare word "0" without being a Literal.
+// The null literal is the name `null`, which lowers to the bare word "0".
 fun isNullLiteralOperandImpl(reg: String, exprKind: String) r: Bool {
-    return reg == "0" and exprKind != "Literal"
+    return reg == "0" and (exprKind == "VarExpr" or exprKind == "Variable" or exprKind == "")
 }
 
 // Both operands are String values: String itself or a type that lowers to
@@ -152,6 +152,11 @@ fun emitCharStringEqualityImpl(output: StringBuilder, leftReg: String,
     return resultReg
 }
 
+fun comparesAsSignedWord(seenType: String) r: Bool {
+    return seenType == "Int" or seenType == "Int64" or seenType == "Int32" or
+        seenType == "Int16" or seenType == "Int8"
+}
+
 fun emitComparisonBinaryOpImpl(output: StringBuilder,
     operator: String, resultReg: String, leftReg: String, rightReg: String,
     leftType: String, rightType: String,
@@ -159,6 +164,23 @@ fun emitComparisonBinaryOpImpl(output: StringBuilder,
     rightExprKind: String, rightLiteralValue: String,
     leftMappedType: String) r: String {
 
+    // A signed and an unsigned number compare by value: a negative number is
+    // less than every unsigned one.
+    let signedLeft = rightType == "UInt64" and leftExprKind != "Literal" and comparesAsSignedWord(leftType)
+    if signedLeft or (leftType == "UInt64" and rightExprKind != "Literal" and comparesAsSignedWord(rightType)) {
+        let core = emitComparisonBinaryOpImpl(output, operator, resultReg, leftReg, rightReg, "UInt64", "UInt64",
+            leftExprKind, leftLiteralValue, rightExprKind, rightLiteralValue, leftMappedType)
+        if core == "" { return "" }
+        let signedReg = if signedLeft { leftReg } else { rightReg }
+        let whenNegative = operator == "!=" or (signedLeft and operator.startsWith("<")) or
+            (not signedLeft and operator.startsWith(">"))
+        let negative = getNextRegFn(codegenRegBox())
+        output.append("  " + negative + " = icmp slt i64 " + signedReg + ", 0\n")
+        let result = getNextRegFn(codegenRegBox())
+        let constant = if whenNegative { "true" } else { "false" }
+        output.append("  " + result + " = select i1 " + negative + ", i1 " + constant + ", i1 " + core + "\n")
+        return result
+    }
     if leftType == "Float32" and rightType == "Float32" {
         var float32Predicate = ""
         if operator == "==" { float32Predicate = "oeq" }
@@ -228,14 +250,12 @@ fun emitComparisonBinaryOpImpl(output: StringBuilder,
             if stringEqualityOperandsImpl(leftType, rightType, leftReg,
                 rightReg, leftExprKind, rightExprKind) {
                 if rightExprKind == "Literal" {
-                    emitStringLiteralEqualityImpl(output, resultReg, leftStrReg,
+                    return emitStringLiteralEqualityImpl(output, leftStrReg,
                         rightStrReg, rightLiteralValue, true)
-                    return resultReg
                 }
                 if leftExprKind == "Literal" {
-                    emitStringLiteralEqualityImpl(output, resultReg, rightStrReg,
+                    return emitStringLiteralEqualityImpl(output, rightStrReg,
                         leftStrReg, leftLiteralValue, true)
-                    return resultReg
                 }
                 output.append("  " + resultReg + " = call i1 @seen_str_eq_ss(%SeenString " + leftStrReg + ", %SeenString " + rightStrReg + ")\n")
                 return resultReg
@@ -351,14 +371,12 @@ fun emitComparisonBinaryOpImpl(output: StringBuilder,
             if stringEqualityOperandsImpl(leftType, rightType, leftReg,
                 rightReg, leftExprKind, rightExprKind) {
                 if rightExprKind == "Literal" {
-                    emitStringLiteralEqualityImpl(output, resultReg, leftStrReg,
+                    return emitStringLiteralEqualityImpl(output, leftStrReg,
                         rightStrReg, rightLiteralValue, false)
-                    return resultReg
                 }
                 if leftExprKind == "Literal" {
-                    emitStringLiteralEqualityImpl(output, resultReg, rightStrReg,
+                    return emitStringLiteralEqualityImpl(output, rightStrReg,
                         leftStrReg, leftLiteralValue, false)
-                    return resultReg
                 }
                 output.append("  " + resultReg + " = call i1 @seen_str_ne_ss(%SeenString " + leftStrReg + ", %SeenString " + rightStrReg + ")\n")
                 return resultReg

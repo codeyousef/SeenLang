@@ -1,5 +1,47 @@
 // ir_special_expr_driver.seen - cast/is/try-propagate expression leaves.
 
+import codegen.ir_autofree_state.{dropFreshOwnerTemporaryState}
+import codegen.ir_drop_glue.{dropNicheNullableClassType}
+import codegen.ir_drop_glue.{dropNoteDynViewFrame}
+import codegen.ir_drop_glue.{dropStringSlotsReady}
+import codegen.ir_codegen_global_state.{dynBoxSourceClassImpl}
+import codegen.ir_codegen_global_state.{dynTraitPhysicalNameImpl}
+import codegen.ir_autofree_state.{emitDynViewBoxState}
+import codegen.ir_nullish_gen.{emitNullishBranchToEndImpl}
+import codegen.ir_nullish_gen.{emitNullishBranchingImpl}
+import codegen.ir_nullish_gen.{emitNullishCheckComparisonImpl}
+import codegen.ir_nullish_gen.{enterNullishElseBranchImpl}
+import codegen.ir_nullish_gen.{finalizeNullishMergeImpl}
+import codegen.ir_codegen_feature_state.{getFeatureBlockBoxImpl}
+import codegen.ir_codegen_global_state.{getGlobalStructNamesImpl}
+import codegen.ir_optimization.{getNextBlockFn}
+import codegen.ir_module_function_identity.{modulePhysicalClassNameForIdentityImpl}
+import codegen.ir_codegen_global_state.{registerBoxedTraitImplWithGlobalStateImpl}
+import codegen.ir_optimization.{splitPipe}
+import codegen.ir_autofree_state.{dropIsSelectionState}
+import codegen.ir_autofree_state.{dropNoteBorrowedSelectionResultState}
+import codegen.ir_autofree_state.{dropNullableElvisMixedState}
+import codegen.ir_autofree_state.{ifBorrowedSelectionResultImpl}
+import codegen.ir_when_arm_gen.{setBorrowedPlaceSelection}
+import codegen.ir_autofree_state.{dropBoxOwnedAsDynState}
+import codegen.ir_autofree_state.{castMakesTraitObjectState}
+import codegen.ir_autofree_state.{dropParkTemporaryReceiverState}
+import codegen.ir_codegen_global_state.{dynBoxTargetTypeImpl}
+import codegen.ir_enum_lookup.{findEnumVariantInParentImpl}
+import codegen.ir_codegen_feature_state.{getEnumVariantCountWithFeatureStateImpl}
+import codegen.ir_codegen_feature_state.{getFeatureEnumTypeNamesImpl}
+import codegen.ir_codegen_feature_state.{getFeatureEnumVariantNamesImpl}
+import codegen.ir_codegen_feature_state.{getFeatureEnumVariantParentImpl}
+import codegen.ir_codegen_feature_state.{getFeatureEnumVariantTagsImpl}
+import codegen.ir_type_mapping.{getFixedWidthScalarLlvmTypeImpl}
+import codegen.ir_optimization.{parseIntManual}
+import codegen.ir_optimization.{pipeGet}
+import codegen.ir_string_collect.{typeNameListContainsImpl}
+import codegen.ir_string_collect.{typeIsSpelledImpl}
+import codegen.ir_type_mapping.{isTopLevelNullableTypeImpl}
+import codegen.ir_autofree_state.{castBoxesValueState, dropElvisPayloadIsOwnerState}
+import codegen.ir_when_arm_gen.{boxConditionalArmState}
+import typechecker.ownership_rules.{nullableGuardNullLiteral}
 import codegen.ir_codegen_state.{getSharedCodegenState, setBorrowedExpressionRequest}
 import codegen.ir_link_gen.{emitLinkPinReleasesForReturn}
 import codegen.ir_function_state.{getCurrentFunctionEmissionStateImpl}
@@ -23,9 +65,81 @@ import codegen.ir_stmt_gen.{emitRegionFramesExitAllImpl}
 import codegen.ir_codegen_metrics_state.{cseClear}
 import codegen.ir_return_statement_driver.{emitErrorExitDefersState}
 
+// `object as dyn T`, and `found as dyn T?` of a `C?`, where null stays null.
+// The object moves into the trait object. Where nothing takes the result, an
+// object of its own lives until the statement ends, and one held in a place
+// is lent: the trait object is then a view of it.
+fun emitObjectAsDynState(ctx: CodegenLoweringContext, expr: ParserExpressionNode, owningResult: Bool) r: String {
+    let source: String = inferLoweredExpressionType(ctx, expr.operands[0])
+    let mayBeNull = source.endsWith("?")
+    let objectType = if mayBeNull { dropNicheNullableClassType(source) } else { source }
+    let target = dynBoxTargetTypeImpl(expr.literalValue)
+    let selects = dropIsSelectionState(expr.operands[0])
+    let lent = not owningResult and dropGlueActive() and dropStringSlotsReady() and
+        (selects or not dropFreshOwnerTemporaryState(ctx, expr.operands[0], source))
+    var object: String = ""
+    if lent {
+        let savedSelection = setBorrowedPlaceSelection(selects)
+        object = lowerExpression(ctx, expr.operands[0])
+        setBorrowedPlaceSelection(savedSelection)
+    } else { object = lowerOwningExpression(ctx, expr.operands[0]) }
+    let output = getSharedCodegenState().output
+    var labels = Array<String>()
+    if mayBeNull {
+        let absent = emitNullishCheckComparisonImpl(output, object, "i64")
+        labels = splitPipe(emitNullishBranchingImpl(output, getFeatureBlockBoxImpl(), absent))
+    }
+    var boxed: String = ""
+    if lent {
+        let traitName = dynTraitPhysicalNameImpl(target.substring(4, target.length()).trim())
+        let className = modulePhysicalClassNameForIdentityImpl(
+            dynBoxSourceClassImpl(expr.literalValue, objectType), getGlobalStructNamesImpl())
+        registerBoxedTraitImplWithGlobalStateImpl(className, traitName)
+        boxed = emitDynViewBoxState(output, object, className, traitName)
+        dropNoteDynViewFrame()
+    } else { boxed = dropBoxOwnedAsDynState(output, expr.literalValue, objectType, object) }
+    if mayBeNull {
+        // The box may have opened blocks: name the one that reaches the end.
+        let boxedLabel = getNextBlockFn(getFeatureBlockBoxImpl())
+        output.append("  br label %" + boxedLabel + "\n" + boxedLabel + ":\n")
+        emitNullishBranchToEndImpl(output, labels[2])
+        enterNullishElseBranchImpl(output, labels[1])
+        emitNullishBranchToEndImpl(output, labels[2])
+        boxed = finalizeNullishMergeImpl(output, getFeatureRegBoxImpl(), labels[2], "i64", boxed, boxedLabel,
+            "0", labels[1])
+    }
+    if lent { return boxed }
+    dropMoveOutOfExprCtxState(ctx, expr.operands[0])
+    if not owningResult and dropGlueActive() {
+        dropParkTemporaryReceiverState(boxed, if mayBeNull { target + "?" } else { target })
+    }
+    return boxed
+}
+
 fun emitCastSpecialExpressionState(ctx: CodegenLoweringContext,
     expr: ParserExpressionNode,
     owningResult: Bool, borrowedResult: Bool) r: String {
+
+    if isTopLevelNullableTypeImpl(expr.literalValue) and
+        nullableGuardNullLiteral(expr.operands[0]) {
+        if mapTypeState(expr.literalValue) == "ptr" { return "null" }
+        return "0"
+    }
+    if castMakesTraitObjectState(ctx, expr) { return emitObjectAsDynState(ctx, expr, owningResult) }
+    if castBoxesValueState(ctx, expr) {
+        let sourceType: String = inferLoweredExpressionType(ctx, expr.operands[0])
+        let owner = dropElvisPayloadIsOwnerState(sourceType)
+        if owner and not owningResult {
+            abort("error[E_CAST_NULLABLE]: a value of type " + sourceType +
+                " converted to " + expr.literalValue + " here has no owner; bind it to a variable of that type first")
+        }
+        var plain: String = ""
+        if owner { plain = lowerOwningExpression(ctx, expr.operands[0]) }
+        else { plain = lowerExpression(ctx, expr.operands[0]) }
+        let boxed = boxConditionalArmState(ctx, expr.operands[0], plain, sourceType, expr.literalValue)
+        if owner { dropMoveOutOfExprCtxState(ctx, expr.operands[0]) }
+        return boxed
+    }
 
     // Casts preserve the sink convention, but an ordinary read must not
     // acquire ownership just because its operand is a conditional. A cast
@@ -48,9 +162,14 @@ fun emitCastSpecialExpressionState(ctx: CodegenLoweringContext,
         let savedBorrow = setBorrowedExpressionRequest(borrowedResult and
             not ownershipCastReadsAddress(expr) and
             dropBorrowedRequestReachesState(expr.operands[0]))
+        // A selection under a cast that nothing takes is read through it.
+        let savedSelection = setBorrowedPlaceSelection(not owningResult and
+            dropIsSelectionState(expr.operands[0]) and (borrowedResult or ownershipCastReadsAddress(expr)))
         cSrcReg = lowerExpression(ctx, expr.operands[0])
+        setBorrowedPlaceSelection(savedSelection)
         setBorrowedExpressionRequest(savedBorrow)
     }
+    let lent = ifBorrowedSelectionResultImpl(cSrcReg)
     let cSrcType = inferLoweredExpressionType(ctx, expr.operands[0])
     var cTgtType = expr.literalValue
     if cTgtType.startsWith("Future<") {
@@ -64,14 +183,35 @@ fun emitCastSpecialExpressionState(ctx: CodegenLoweringContext,
     // conversions require the actual physical ABI, not a lowercase-name guess.
     let sourcePhysical = mapTypeState(cSrcType)
     let targetPhysical = mapTypeState(cTgtType)
+    var converted: String = ""
     if sourcePhysical == "ptr" and targetPhysical == "i64" {
-        return emitCastExprImpl(getSharedCodegenState().output, getFeatureRegBoxImpl(), cSrcReg, "ptr", "Int")
+        converted = emitCastExprImpl(getSharedCodegenState().output, getFeatureRegBoxImpl(), cSrcReg, "ptr", "Int")
+    } else if sourcePhysical == "i64" and targetPhysical == "ptr" {
+        converted = emitCastExprImpl(getSharedCodegenState().output, getFeatureRegBoxImpl(), cSrcReg, "Int", "ptr")
+    } else {
+        converted = emitCastExprImpl(getSharedCodegenState().output, getFeatureRegBoxImpl(), cSrcReg,
+            cSrcType, cTgtType)
     }
-    if sourcePhysical == "i64" and targetPhysical == "ptr" {
-        return emitCastExprImpl(getSharedCodegenState().output, getFeatureRegBoxImpl(), cSrcReg, "Int", "ptr")
-    }
-    return emitCastExprImpl(getSharedCodegenState().output, getFeatureRegBoxImpl(), cSrcReg,
-        cSrcType, cTgtType)
+    if lent { dropNoteBorrowedSelectionResultState(converted) }
+    return converted
+}
+
+// The number of value `name` of enum `typeName`: -1 when the enum has no
+// such value, -2 when the type is not an enum. Two enums may share names.
+fun enumValueTagState(typeName: String, name: String) r: Int {
+    var owner = typeName
+    let qualifier = owner.lastIndexOf("::")
+    if qualifier >= 0 { owner = owner.substring(qualifier + 2, owner.length()) }
+    if owner == "" or not typeNameListContainsImpl(getFeatureEnumTypeNamesImpl() + "|", owner) { return -2 }
+    let index = findEnumVariantInParentImpl(owner, name, getFeatureEnumVariantNamesImpl(),
+        getFeatureEnumVariantParentImpl(), getEnumVariantCountWithFeatureStateImpl())
+    if index < 0 { return -1 }
+    return parseIntManual(pipeGet(getFeatureEnumVariantTagsImpl(), index))
+}
+
+fun enumSubjectIsBuiltinState(typeName: String) r: Bool {
+    return typeName == "Int" or typeName == "Float" or typeName == "Bool" or typeName == "Char" or
+        typeName == "String" or typeName == "UInt" or getFixedWidthScalarLlvmTypeImpl(typeName) != ""
 }
 
 fun emitIsExpressionTestState(ctx: CodegenLoweringContext,
@@ -80,10 +220,28 @@ fun emitIsExpressionTestState(ctx: CodegenLoweringContext,
     enumVariantCount: Int) r: String {
 
     let isTypeName = expr.literalValue
-    if isEnumVariantStateImpl(isTypeName, enumVariantNames, enumVariantCount) {
-        let isSubjectReg = lowerExpression(ctx, expr.operands[0])
-        let isTagIdx = lookupEnumVariantTagStateImpl(isTypeName,
+    let testedType = comparisonOperandTypeState(expr.operands[0],
+        inferLoweredExpressionType(ctx, expr.operands[0]))
+    let enumPayload = nullableComparisonLayerState(testedType)
+    var ownerType = testedType
+    if enumPayload != "" { ownerType = enumPayload }
+    var isTagIdx = enumValueTagState(ownerType, isTypeName)
+    if isTagIdx == -2 and not enumSubjectIsBuiltinState(ownerType) and
+        isEnumVariantStateImpl(isTypeName, enumVariantNames, enumVariantCount) {
+        isTagIdx = lookupEnumVariantTagStateImpl(isTypeName,
             enumVariantNames, enumVariantTags, enumVariantCount)
+    }
+    if isTagIdx >= 0 {
+        if enumPayload != "" {
+            // `x is East` on a `Dir?`: present and that value.
+            let matches = ParserExpressionNode.new()
+            matches.kind = "Binary"
+            matches.operator = "=="
+            matches.operands.push(cloneParserExpression(expr.operands[0]))
+            matches.operands.push(resultRegisterExpressionState(isTagIdx.toString(), enumPayload))
+            return lowerExpression(ctx, matches)
+        }
+        let isSubjectReg = lowerReadOnlySubjectState(ctx, expr.operands[0])
         var isTag = isSubjectReg
         // A payload-free enum is its tag word; others point at the tag.
         if mapTypeState(inferLoweredExpressionType(ctx, expr.operands[0])) != "i64" {
@@ -124,7 +282,7 @@ fun emitIsExpressionTestState(ctx: CodegenLoweringContext,
     }
     // The test is decided statically, but the subject is still evaluated
     // (Kotlin); a fresh owner (`make() is Box`) is dropped right away.
-    let discardedReg = lowerExpression(ctx, expr.operands[0])
+    let discardedReg = lowerReadOnlySubjectState(ctx, expr.operands[0])
     dropDiscardedStatementValueState(ctx, expr.operands[0], discardedReg,
         isLoweringBlockTerminated(ctx))
     if isTypeNameMatchState(isSubjectType, isTypeName) {
@@ -161,12 +319,12 @@ fun emitTryPropagateExpressionState(ctx: CodegenLoweringContext,
         g_moduleFunctionOwner)
     let targetConcreteResult = genericAggregateTypedResultNameImpl(
         currentFunctionReturnType, g_moduleFunctionOwner)
-    let returningResult = currentFunctionReturnType.startsWith("Result") or
+    let returningResult = typeIsSpelledImpl(currentFunctionReturnType, "Result") or
         currentFunctionReturnType.contains("::Result<") or
         currentFunctionReturnType.endsWith("::Result") or
         targetConcreteResult != "" or
         genericAggregateSpecializedResultArgumentImpl(currentFunctionReturnType, 0) != ""
-    if tryInnerType.startsWith("Result") or
+    if typeIsSpelledImpl(tryInnerType, "Result") or
         tryInnerType.contains("::Result<") or
         tryInnerType.endsWith("::Result") or
         concreteResult != "" or
@@ -317,4 +475,14 @@ fun emitTryPropagateExpressionState(ctx: CodegenLoweringContext,
         return payloadReg
     }
     return tryInnerReg
+}
+
+// The value of an expression nothing keeps: the subject of `is`, or a
+// statement used for its side effects.
+fun lowerReadOnlySubjectState(ctx: CodegenLoweringContext, expr: ParserExpressionNode) r: String {
+    let saved = setBorrowedExpressionRequest(dropGlueActive() and
+        (dropBorrowedRequestReachesState(expr) or dropNullableElvisMixedState(ctx, expr)))
+    let reg = lowerExpression(ctx, expr)
+    setBorrowedExpressionRequest(saved)
+    return reg
 }

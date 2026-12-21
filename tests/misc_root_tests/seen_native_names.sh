@@ -4,6 +4,12 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 COMPILER="${COMPILER:-$ROOT/compiler_seen/target/seen}"
+CAPPED_ENTRY="$ROOT/scripts/run_capped_regression.sh"
+SCOPE=seen-native-names
+if [ "${SEEN_CAPPED_REGRESSION_ACTIVE:-0}" != "1" ]; then
+    exec bash "$CAPPED_ENTRY" "$SCOPE" --compiler "$COMPILER" -- bash "$0" "$@"
+fi
+bash "$CAPPED_ENTRY" --verify-active "$SCOPE" --compiler "$COMPILER"
 mkdir -p "$ROOT/.seen/agent-tools"
 WORK="$(mktemp -d "$ROOT/.seen/agent-tools/native-names.XXXXXX")"
 trap 'rm -rf "${WORK:?}"' EXIT

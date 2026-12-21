@@ -1,0 +1,205 @@
+import core.{FacadeColor, FacadeRect}
+import render.{facadeAppendRectVertices, facadeAppendRectVerticesCoords, facadePxToNdcX, facadePxToNdcY}
+
+// Facade draw-list primitives. Vertices are x, y, r, g, b float tuples.
+
+
+pub class FacadeWidgetId {
+    var value: Int
+
+    static fun new(value: Int) r: FacadeWidgetId {
+        return FacadeWidgetId { value: value }
+    }
+}
+
+pub class FacadePanelState {
+    var selectedTab: Int
+    var scrollY: Int
+    var splitter: Int
+    var selectedRow: Int
+
+    static fun new() r: FacadePanelState {
+        return FacadePanelState {
+            selectedTab: 0,
+            scrollY: 0,
+            splitter: 0,
+            selectedRow: -1
+        }
+    }
+}
+
+pub class FacadeDrawList {
+    var vertices: Array<Float>
+    var windowWidth: Int
+    var windowHeight: Int
+    var clipEnabled: Int
+    var clipRect: FacadeRect
+    var textVertexCount: Int
+    var widgetCount: Int
+    // Signed-distance glyphs (opt-in, sdfGlyphs = 1): textured quads in a
+    // separate stream, 7 floats per vertex (x, y, u, v, r, g, b). Segments
+    // keep paint order with the rect stream: draw rects up to
+    // segmentRectEnds[i] vertices, then glyphs up to segmentGlyphEnds[i], in
+    // turn, then whatever remains of each.
+    var sdfGlyphs: Int
+    var glyphVertices: Array<Float>
+    var segmentRectEnds: Array<Int>
+    var segmentGlyphEnds: Array<Int>
+    var lastAppendWasGlyph: Int
+
+    static fun new(width: Int, height: Int) r: FacadeDrawList {
+        return FacadeDrawList {
+            vertices: Array<Float>(),
+            windowWidth: width,
+            windowHeight: height,
+            clipEnabled: 0,
+            clipRect: FacadeRect.new(0, 0, width, height),
+            textVertexCount: 0,
+            widgetCount: 0,
+            sdfGlyphs: 0,
+            glyphVertices: Array<Float>(),
+            segmentRectEnds: Array<Int>(),
+            segmentGlyphEnds: Array<Int>(),
+            lastAppendWasGlyph: 0
+        }
+    }
+
+    fun clear(width: Int, height: Int) {
+        this.vertices.clear()
+        this.windowWidth = width
+        this.windowHeight = height
+        this.clipEnabled = 0
+        this.clipRect = FacadeRect.new(0, 0, width, height)
+        this.textVertexCount = 0
+        this.widgetCount = 0
+        this.glyphVertices.clear()
+        this.segmentRectEnds = Array<Int>()
+        this.segmentGlyphEnds = Array<Int>()
+        this.lastAppendWasGlyph = 0
+    }
+
+    // A rect after glyphs must paint over them: close the segment.
+    fun noteRectAppend() {
+        if this.lastAppendWasGlyph == 1 {
+            this.segmentRectEnds.push(this.vertices.length() / 5)
+            this.segmentGlyphEnds.push(this.glyphVertices.length() / 7)
+            this.lastAppendWasGlyph = 0
+        }
+    }
+
+    // Appends a glyph quad covering the pixel rect, sampling atlas UVs
+    // (u0, v0) at its top-left and (u1, v1) at its bottom-right. Clipping
+    // trims the quad and its UVs together.
+    fun appendGlyphQuad(x: Int, y: Int, width: Int, height: Int, u0: Float, v0: Float, u1: Float, v1: Float, color: FacadeColor) {
+        var x0 = x
+        var y0 = y
+        var x1 = x + width
+        var y1 = y + height
+        if this.clipEnabled == 1 {
+            if x0 < this.clipRect.x { x0 = this.clipRect.x }
+            if y0 < this.clipRect.y { y0 = this.clipRect.y }
+            if x1 > this.clipRect.right() { x1 = this.clipRect.right() }
+            if y1 > this.clipRect.bottom() { y1 = this.clipRect.bottom() }
+        }
+        if x1 <= x0 || y1 <= y0 { return }
+        let fw = width as Float
+        let fh = height as Float
+        let cu0 = u0 + (u1 - u0) * (((x0 - x) as Float) / fw)
+        let cu1 = u0 + (u1 - u0) * (((x1 - x) as Float) / fw)
+        let cv0 = v0 + (v1 - v0) * (((y0 - y) as Float) / fh)
+        let cv1 = v0 + (v1 - v0) * (((y1 - y) as Float) / fh)
+        let nx0 = facadePxToNdcX(x0, this.windowWidth)
+        let nx1 = facadePxToNdcX(x1, this.windowWidth)
+        // Vulkan NDC y grows down like pixel y, so top stays top.
+        let ny0 = facadePxToNdcY(y0, this.windowHeight)
+        let ny1 = facadePxToNdcY(y1, this.windowHeight)
+        let g = this.glyphVertices
+        facadePushGlyphVertex(g, nx0, ny1, cu0, cv1, color)
+        facadePushGlyphVertex(g, nx1, ny1, cu1, cv1, color)
+        facadePushGlyphVertex(g, nx1, ny0, cu1, cv0, color)
+        facadePushGlyphVertex(g, nx0, ny1, cu0, cv1, color)
+        facadePushGlyphVertex(g, nx1, ny0, cu1, cv0, color)
+        facadePushGlyphVertex(g, nx0, ny0, cu0, cv0, color)
+        this.lastAppendWasGlyph = 1
+    }
+
+    fun pushClip(rect: FacadeRect) {
+        if this.clipEnabled == 1 {
+            this.clipRect = facadeIntersectRect(this.clipRect, rect)
+        } else {
+            this.clipRect = rect
+            this.clipEnabled = 1
+        }
+    }
+
+    fun popClip() {
+        this.clipEnabled = 0
+        this.clipRect = FacadeRect.new(0, 0, this.windowWidth, this.windowHeight)
+    }
+
+    fun appendRect(rect: FacadeRect, color: FacadeColor) {
+        var drawRect = rect
+        if this.clipEnabled == 1 {
+            drawRect = facadeIntersectRect(rect, this.clipRect)
+        }
+        if drawRect.width <= 0 { return }
+        if drawRect.height <= 0 { return }
+        this.noteRectAppend()
+        facadeAppendRectVertices(this.vertices, drawRect, color, this.windowWidth, this.windowHeight)
+    }
+
+    fun appendRectCoords(x: Int, y: Int, width: Int, height: Int, color: FacadeColor) {
+        var x0 = x
+        var y0 = y
+        var x1 = x + width
+        var y1 = y + height
+        if this.clipEnabled == 1 {
+            if x0 < this.clipRect.x { x0 = this.clipRect.x }
+            if y0 < this.clipRect.y { y0 = this.clipRect.y }
+            if x1 > this.clipRect.right() { x1 = this.clipRect.right() }
+            if y1 > this.clipRect.bottom() { y1 = this.clipRect.bottom() }
+        }
+        if x1 <= x0 || y1 <= y0 { return }
+        this.noteRectAppend()
+        facadeAppendRectVerticesCoords(this.vertices, x0, y0, x1 - x0, y1 - y0, color, this.windowWidth, this.windowHeight)
+    }
+
+    fun appendBorder(rect: FacadeRect, color: FacadeColor, thickness: Int) {
+        var t = thickness
+        if t < 1 { t = 1 }
+        this.appendRect(FacadeRect.new(rect.x, rect.y, rect.width, t), color)
+        this.appendRect(FacadeRect.new(rect.x, rect.bottom() - t, rect.width, t), color)
+        this.appendRect(FacadeRect.new(rect.x, rect.y, t, rect.height), color)
+        this.appendRect(FacadeRect.new(rect.right() - t, rect.y, t, rect.height), color)
+    }
+
+    fun appendSeparator(x: Int, y: Int, width: Int, horizontal: Int, color: FacadeColor) {
+        if horizontal == 1 {
+            this.appendRect(FacadeRect.new(x, y, width, 1), color)
+        } else {
+            this.appendRect(FacadeRect.new(x, y, 1, width), color)
+        }
+    }
+}
+
+pub fun facadePushGlyphVertex(verts: Array<Float>, x: Float, y: Float, u: Float, v: Float, color: FacadeColor) {
+    verts.push(x)
+    verts.push(y)
+    verts.push(u)
+    verts.push(v)
+    verts.push(color.red)
+    verts.push(color.green)
+    verts.push(color.blue)
+}
+
+pub fun facadeIntersectRect(a: FacadeRect, b: FacadeRect) r: FacadeRect {
+    var x0 = a.x
+    var y0 = a.y
+    var x1 = a.right()
+    var y1 = a.bottom()
+    if b.x > x0 { x0 = b.x }
+    if b.y > y0 { y0 = b.y }
+    if b.right() < x1 { x1 = b.right() }
+    if b.bottom() < y1 { y1 = b.bottom() }
+    return FacadeRect.new(x0, y0, x1 - x0, y1 - y0)
+}

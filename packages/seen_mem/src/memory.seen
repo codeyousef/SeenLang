@@ -1,0 +1,251 @@
+// Shared raw memory helpers reused by project code and first-party packages.
+//
+// Every helper that takes an address is an `unsafe fun`: the caller vouches
+// that the address range is live memory it may read or write (a mapped GPU
+// buffer, or a block from seen_mem_alloc that has not been freed).
+
+extern "C" fun calloc(count: UInt64, size: UInt64) r: *Void
+extern "C" fun free(ptr: *Void)
+extern "C" fun memcpy(dst: *Void, src: *Void, count: UInt64) r: *Void
+extern fun fread(ptr: Int, size: Int, count: Int, file: Int) r: Int
+extern fun __OpenFile(path: String, mode: String) r: Int
+extern fun __FileSize(fd: Int) r: Int
+extern fun __CloseFile(fd: Int) r: Int
+extern fun __ReadFileBytes(fd: Int, size: Int) r: Array<Int>
+
+// calloc accepts any size, so allocating is safe; releasing is not.
+pub fun seen_mem_alloc(size: Int) r: Int {
+    if size <= 0 {
+        return 0
+    }
+    unsafe {
+        return calloc(1 as UInt64, size as UInt64) as Int
+    }
+}
+
+pub unsafe fun seen_mem_free(ptr: Int) {
+    if ptr == 0 {
+        return
+    }
+    free(ptr as *Void)
+}
+
+pub unsafe fun seen_mem_store_f64(ptr: Int, offset: Int, value: Float) {
+    ptr_store_f64(ptr + offset, value)
+}
+
+pub unsafe fun seen_mem_store_i64(ptr: Int, offset: Int, value: Int) {
+    ptr_store(ptr + offset, value)
+}
+
+pub unsafe fun seen_mem_store_f32(ptr: Int, offset: Int, value: Float) {
+    ptr_store_f32(ptr + offset, value as Float32)
+}
+
+pub unsafe fun seen_mem_store_i32(ptr: Int, offset: Int, value: Int) {
+    ptr_store_i32(ptr + offset, value as Int32)
+}
+
+pub unsafe fun seen_mem_load_i32(ptr: Int, offset: Int) r: Int {
+    return ptr_deref_i32(ptr + offset) as Int
+}
+
+pub unsafe fun seen_mem_load_f32(ptr: Int, offset: Int) r: Float {
+    return ptr_deref_f32(ptr + offset) as Float
+}
+
+pub unsafe fun seen_memcpy_floats(dst: Int, src: Int, count: Int) {
+    if count <= 0 {
+        return
+    }
+    let _ = memcpy(dst as *Void, src as *Void, (count * 4) as UInt64)
+}
+
+pub unsafe fun seen_memcpy_ints(dst: Int, src: Int, count: Int) {
+    if count <= 0 {
+        return
+    }
+    let _ = memcpy(dst as *Void, src as *Void, (count * 4) as UInt64)
+}
+
+// dst must hold values.length() f32 slots. The array is only read.
+pub unsafe fun seen_memcpy_array_floats_to_f32(dst: Int, values: Array<Float>) {
+    let count = values.length()
+    let source: Int = values.data()
+    var i = 0
+    // Load the 64-bit Float bits directly, avoiding an accessor call per
+    // value. Integer load + transmute preserves bits and avoids Seen
+    // FEL-1734's invalid Float pointer dereference lowering.
+    while i < count {
+        let pointer = (source + i * 8) as *Int
+        let bits = *pointer
+        let value: Float = transmute<Float>(bits)
+        ptr_store_f32(dst + i * 4, value as Float32)
+        i = i + 1
+    }
+}
+
+// dst must hold values.length() i32 slots. The array is only read.
+pub unsafe fun seen_memcpy_array_ints_to_i32(dst: Int, values: Array<Int>) {
+    let count = values.length()
+    let source: Int = values.data()
+    var i = 0
+    while i < count {
+        let pointer = (source + i * 8) as *Int
+        let value = *pointer
+        ptr_store_i32(dst + i * 4, value as Int32)
+        i = i + 1
+    }
+}
+
+pub unsafe fun seen_memcpy_bytes(dst: Int, src: Int, count: Int) {
+    if count <= 0 {
+        return
+    }
+    let _ = memcpy(dst as *Void, src as *Void, count as UInt64)
+}
+
+// Read up to size bytes from a runtime file handle (__OpenFile) into
+// destination, which must hold size bytes. Large asset files stay 1 byte per
+// byte instead of the 8-byte Array<Int> elements __ReadFileBytes produces.
+pub unsafe fun seen_file_read_into(fileHandle: Int, destination: Int, size: Int) r: Int {
+    if fileHandle == 0 || destination == 0 || size <= 0 { return 0 }
+    return fread(destination, 1, size, fileHandle)
+}
+
+// Read a whole file into the Array<Int> byte layout __ReadFileBytes(path)
+// returns. The installed runtime's path variant reads with fgetc and pushes
+// one byte at a time (repeated array growth), which made startup model loads
+// of 30-90 MB HMODEL files a major cost. The descriptor variant sizes the array
+// once and reads in 64 KiB fread blocks. Same contents; empty array on error.
+pub fun seen_read_file_bytes_sized(path: String) r: Array<Int> {
+    let fd = __OpenFile(path, "rb")
+    if fd == -1 || fd == 0 { return Array<Int>() }
+    let size = __FileSize(fd)
+    if size < 0 {
+        __CloseFile(fd)
+        return Array<Int>()
+    }
+    let bytes = __ReadFileBytes(fd, size)
+    __CloseFile(fd)
+    return bytes
+}
+
+// A bounds-checked view of raw memory: a mapped GPU buffer range or a block
+// from seen_mem_alloc. Creating one is unsafe (the creator vouches that
+// [address, address + size) stays live while the view is used); using one is
+// safe, because every access is checked against the size and an access out
+// of range stops the program instead of writing past the block. A null view
+// (address 0, size 0) rejects every access.
+// Fields are `let`: in 0.23.0 only a struct of immutable Copy fields is
+// itself Copy, and a view must copy freely (fields, arrays, returns).
+pub struct MemView {
+    let address: Int
+    let size: Int
+
+    fun isNull() r: Bool {
+        return this.address == 0
+    }
+
+    fun checkRange(offset: Int, bytes: Int) {
+        if this.address == 0 || offset < 0 || bytes < 0 || offset > this.size - bytes {
+            panic("MemView access out of range: offset " + offset.toString() +
+                " + " + bytes.toString() + " bytes, view size " + this.size.toString())
+        }
+    }
+
+    // A sub-range of this view, checked against it.
+    fun slice(offset: Int, size: Int) r: MemView {
+        this.checkRange(offset, size)
+        return MemView { address: this.address + offset, size: size }
+    }
+
+    fun storeF32(offset: Int, value: Float) {
+        this.checkRange(offset, 4)
+        unsafe { ptr_store_f32(this.address + offset, value as Float32) }
+    }
+
+    fun storeI32(offset: Int, value: Int) {
+        this.checkRange(offset, 4)
+        unsafe { ptr_store_i32(this.address + offset, value as Int32) }
+    }
+
+    fun storeI64(offset: Int, value: Int) {
+        this.checkRange(offset, 8)
+        unsafe { ptr_store(this.address + offset, value) }
+    }
+
+    fun storeF64(offset: Int, value: Float) {
+        this.checkRange(offset, 8)
+        unsafe { ptr_store_f64(this.address + offset, value) }
+    }
+
+    fun storeU8(offset: Int, value: Int) {
+        this.checkRange(offset, 1)
+        unsafe { ptr_store_i8(this.address + offset, value as Int8) }
+    }
+
+    fun loadI32(offset: Int) r: Int {
+        this.checkRange(offset, 4)
+        unsafe { return ptr_deref_i32(this.address + offset) as Int }
+    }
+
+    fun loadF32(offset: Int) r: Float {
+        this.checkRange(offset, 4)
+        unsafe { return ptr_deref_f32(this.address + offset) as Float }
+    }
+
+    fun loadI64(offset: Int) r: Int {
+        this.checkRange(offset, 8)
+        unsafe { return ptr_deref_i64(this.address + offset) }
+    }
+
+    fun loadU8(offset: Int) r: Int {
+        this.checkRange(offset, 1)
+        unsafe { return (ptr_deref_i8(this.address + offset) as Int) & 255 }
+    }
+
+    // Writes every value as f32 starting at offset.
+    fun storeFloatsF32(offset: Int, values: Array<Float>) {
+        this.checkRange(offset, values.length() * 4)
+        unsafe { seen_memcpy_array_floats_to_f32(this.address + offset, values) }
+    }
+
+    // Writes every value as i32 starting at offset.
+    fun storeIntsI32(offset: Int, values: Array<Int>) {
+        this.checkRange(offset, values.length() * 4)
+        unsafe { seen_memcpy_array_ints_to_i32(this.address + offset, values) }
+    }
+
+    // Copies bytes from another view.
+    fun copyFrom(offset: Int, source: MemView, sourceOffset: Int, bytes: Int) {
+        this.checkRange(offset, bytes)
+        source.checkRange(sourceOffset, bytes)
+        unsafe { seen_memcpy_bytes(this.address + offset, source.address + sourceOffset, bytes) }
+    }
+}
+
+pub fun memViewNull() r: MemView {
+    return MemView { address: 0, size: 0 }
+}
+
+// The caller vouches that [address, address + size) is live memory for as
+// long as the view is used.
+pub unsafe fun memViewAt(address: Int, size: Int) r: MemView {
+    if address == 0 || size <= 0 { return memViewNull() }
+    return MemView { address: address, size: size }
+}
+
+// Allocates a zeroed block and returns a view of it. The block lives until
+// memViewFree; views copied from it must not be used after that.
+pub fun memViewAlloc(size: Int) r: MemView {
+    let address = seen_mem_alloc(size)
+    if address == 0 { return memViewNull() }
+    return MemView { address: address, size: size }
+}
+
+// Releases a block from memViewAlloc. Unsafe: no other copy of the view may
+// be used afterwards.
+pub unsafe fun memViewFree(view: MemView) {
+    seen_mem_free(view.address)
+}

@@ -2232,6 +2232,18 @@ if [ "${SEEN_DISABLE_MEMORY_GUARD:-0}" != "1" ]; then
     DERIVED_MEMORY_CAP_KB=$(derive_memory_guard_rss_kb "$SYSTEM_MEMORY_KB" "$SYSTEM_AVAILABLE_KB" "$MEMORY_GUARD_RESERVE_KB")
     MEMORY_CAP_CEILING_KB=$DERIVED_MEMORY_CAP_KB
     VERIFIED_CONTAINING_RSS_KB=""
+    if [ "${SEEN_REBUILD_AGGREGATE_SCOPE_ACTIVE:-0}" = "1" ] &&
+        [ "${SEEN_MEMORY_GUARD_IN_SCOPE:-0}" = "1" ] && [ -r /proc/self/cgroup ]; then
+
+        # This script entered its own cgroup a moment ago. The limit the kernel
+        # enforces there is the ceiling, not a later free-memory snapshot.
+        own_scope_max=$(cat "/sys/fs/cgroup$(sed -n 's/^0:://p' /proc/self/cgroup)/memory.max" 2>/dev/null || true)
+        if is_positive_integer "$own_scope_max" &&
+            [ $((own_scope_max / 1024)) -gt "$MEMORY_CAP_CEILING_KB" ] &&
+            [ $((own_scope_max / 1024)) -le $((SYSTEM_MEMORY_KB * 60 / 100)) ]; then
+            MEMORY_CAP_CEILING_KB=$((own_scope_max / 1024))
+        fi
+    fi
     if [ "${SEEN_CI_CONTAINMENT_IN_SCOPE:-0}" = "1" ] &&
         [ "${SEEN_HARD_MEMORY_SCOPE_ACTIVE:-0}" = "1" ] &&
         [ "${SEEN_MEMORY_GUARD_IN_SCOPE:-0}" = "1" ] &&
@@ -2321,6 +2333,14 @@ if [ "${SEEN_LOW_MEMORY:-0}" = "1" ]; then
         exit 1
     fi
     MAIN_COMPILER_VMEM_KB="${SEEN_MAIN_VMEM_KB:-$(derive_main_compiler_vmem_kb "$SYSTEM_MEMORY_KB" "$SYSTEM_AVAILABLE_KB")}"
+    # The guard keeps a larger reserve than the compiler cap does, so a cap
+    # derived here can come out above its ceiling. A value that was asked for
+    # is still rejected below.
+    if [ -z "${SEEN_MAIN_VMEM_KB:-}" ] && is_positive_integer "$MAIN_COMPILER_VMEM_KB" &&
+        is_positive_integer "${MEMORY_CAP_CEILING_KB:-}" &&
+        [ "$MAIN_COMPILER_VMEM_KB" -gt "$MEMORY_CAP_CEILING_KB" ]; then
+        MAIN_COMPILER_VMEM_KB=$MEMORY_CAP_CEILING_KB
+    fi
     OPT_VMEM_KB="${SEEN_OPT_VMEM_KB:-$(derive_opt_vmem_kb "$SYSTEM_MEMORY_KB" "$MAIN_COMPILER_VMEM_KB")}"
     if ! is_positive_integer "$MAIN_COMPILER_VMEM_KB" || ! is_positive_integer "$OPT_VMEM_KB"; then
         echo -e "${RED}ERROR: Low-memory rebuild caps must be positive integer KB values.${NC}"

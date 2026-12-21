@@ -1,0 +1,417 @@
+import runtime.{CHUNK_BRICK_SIZE, PACKED_CHUNK_SIZE_BYTES, readByte, seen_packed_chunk_data_ptr, seen_packed_chunk_fill, seen_rle_byte_length, writeByte}
+
+// Reusable voxel compression helpers for chunk codecs and 10B residency experiments.
+
+pub let SEEN_VOXEL_CODEC_NONE = 0
+pub let SEEN_VOXEL_CODEC_PACKED = 1
+pub let SEEN_VOXEL_CODEC_RLE = 2
+pub let SEEN_VOXEL_CODEC_PALETTE_BITPACK = 3
+pub let SEEN_VOXEL_CODEC_SVDAG = 4
+
+pub let SEEN_VOXEL_SPECIAL_FIELD_NONE = 0
+pub let SEEN_VOXEL_SPECIAL_FIELD_FOG = 1
+pub let SEEN_VOXEL_SPECIAL_FIELD_SDF = 2
+pub let SEEN_VOXEL_SPECIAL_FIELD_CLOUD = 3
+pub let SEEN_VOXEL_SPECIAL_FIELD_DAMAGE = 4
+
+pub let SEEN_VOXEL_SPECIAL_LAYOUT_NONE = 0
+pub let SEEN_VOXEL_SPECIAL_LAYOUT_DENSE_GRID = 1
+pub let SEEN_VOXEL_SPECIAL_LAYOUT_VDB_TILE_TREE = 2
+pub let SEEN_VOXEL_SPECIAL_LAYOUT_PAGE_SPARSE = 3
+
+pub let SEEN_VOXEL_RESEARCH_TRANSFORM_DAG = 1
+pub let SEEN_VOXEL_RESEARCH_SYMMETRY_DAG = 2
+pub let SEEN_VOXEL_RESEARCH_POINTERLESS_DAG = 4
+pub let SEEN_VOXEL_RESEARCH_CLUSTERED_SVO = 8
+pub let SEEN_VOXEL_RESEARCH_DGF_MESHLET = 16
+pub let SEEN_VOXEL_RESEARCH_NEURAL_VDB = 32
+pub let SEEN_VOXEL_RESEARCH_CBT_TERRAIN = 64
+
+pub class SeenVoxelPaletteBitpack {
+    var palette: Array<Int>
+    var bytes: Array<Int>
+    var bitsPerIndex: Int
+    var voxelCount: Int
+
+    static fun empty() r: SeenVoxelPaletteBitpack {
+        var palette = Array<Int>()
+        palette.push(0)
+        return SeenVoxelPaletteBitpack {
+            palette: palette,
+            bytes: Array<Int>(),
+            bitsPerIndex: 0,
+            voxelCount: 0
+        }
+    }
+
+    fun paletteSize() r: Int {
+        return this.palette.length()
+    }
+
+    fun dataBytes() r: Int {
+        return this.bytes.length()
+    }
+
+    fun encodedBytes() r: Int {
+        return this.palette.length() + this.bytes.length()
+    }
+}
+
+pub class SeenVoxelCompressionStats {
+    var packedBytes: Int
+    var rleBytes: Int
+    var paletteSize: Int
+    var paletteBits: Int
+    var paletteBytes: Int
+    var paletteBitpackBytes: Int
+    var chunkBrickBytes: Int
+    var svdagBytes: Int
+    var bestLosslessCodec: Int
+    var bestLosslessBytes: Int
+
+    static fun empty() r: SeenVoxelCompressionStats {
+        return SeenVoxelCompressionStats {
+            packedBytes: PACKED_CHUNK_SIZE_BYTES,
+            rleBytes: 0,
+            paletteSize: 0,
+            paletteBits: 0,
+            paletteBytes: 0,
+            paletteBitpackBytes: 0,
+            chunkBrickBytes: CHUNK_BRICK_SIZE,
+            svdagBytes: 0,
+            bestLosslessCodec: SEEN_VOXEL_CODEC_PACKED,
+            bestLosslessBytes: PACKED_CHUNK_SIZE_BYTES
+        }
+    }
+}
+
+pub class SeenVoxelSpecialFieldEval {
+    var enabled: Int
+    var fieldKind: Int
+    var layout: Int
+    var denseBytes: Int
+    var leafTiles: Int
+    var internalNodes: Int
+    var metadataBytes: Int
+    var payloadBytes: Int
+    var totalBytes: Int
+    var frameCostUs: Int
+    var benefitsSpecialUseCase: Int
+
+    static fun disabled() r: SeenVoxelSpecialFieldEval {
+        return SeenVoxelSpecialFieldEval {
+            enabled: 0,
+            fieldKind: SEEN_VOXEL_SPECIAL_FIELD_NONE,
+            layout: SEEN_VOXEL_SPECIAL_LAYOUT_NONE,
+            denseBytes: 0,
+            leafTiles: 0,
+            internalNodes: 0,
+            metadataBytes: 0,
+            payloadBytes: 0,
+            totalBytes: 0,
+            frameCostUs: 0,
+            benefitsSpecialUseCase: 0
+        }
+    }
+}
+
+pub fun seen_voxel_div_ceil(numer: Int, denom: Int) r: Int {
+    if denom <= 0 { return 0 }
+    if numer <= 0 { return 0 }
+    return (numer + denom - 1) / denom
+}
+
+pub fun seen_voxel_special_field_kind_label(kind: Int) r: String {
+    if kind == SEEN_VOXEL_SPECIAL_FIELD_FOG { return "fog" }
+    if kind == SEEN_VOXEL_SPECIAL_FIELD_SDF { return "sdf" }
+    if kind == SEEN_VOXEL_SPECIAL_FIELD_CLOUD { return "cloud" }
+    if kind == SEEN_VOXEL_SPECIAL_FIELD_DAMAGE { return "damage" }
+    return "none"
+}
+
+pub fun seen_voxel_special_field_layout_label(layout: Int) r: String {
+    if layout == SEEN_VOXEL_SPECIAL_LAYOUT_DENSE_GRID { return "dense_grid" }
+    if layout == SEEN_VOXEL_SPECIAL_LAYOUT_VDB_TILE_TREE { return "vdb_tile_tree" }
+    if layout == SEEN_VOXEL_SPECIAL_LAYOUT_PAGE_SPARSE { return "page_sparse" }
+    return "none"
+}
+
+pub fun seen_voxel_special_field_kind_from_name(raw: String) r: Int {
+    if raw == "fog" { return SEEN_VOXEL_SPECIAL_FIELD_FOG }
+    if raw == "sdf" { return SEEN_VOXEL_SPECIAL_FIELD_SDF }
+    if raw == "cloud" { return SEEN_VOXEL_SPECIAL_FIELD_CLOUD }
+    if raw == "clouds" { return SEEN_VOXEL_SPECIAL_FIELD_CLOUD }
+    if raw == "damage" { return SEEN_VOXEL_SPECIAL_FIELD_DAMAGE }
+    if raw == "damage_preview" { return SEEN_VOXEL_SPECIAL_FIELD_DAMAGE }
+    return SEEN_VOXEL_SPECIAL_FIELD_FOG
+}
+
+pub fun seen_voxel_special_field_estimate(radiusChunks: Int, visibleChunks: Int, farResidentChunks: Int, fieldKind: Int) r: SeenVoxelSpecialFieldEval {
+    if fieldKind <= SEEN_VOXEL_SPECIAL_FIELD_NONE {
+        return SeenVoxelSpecialFieldEval.disabled()
+    }
+
+    var radius = radiusChunks
+    if radius < 1 { radius = 1 }
+    var activeChunks = visibleChunks + farResidentChunks
+    if activeChunks < 1 { activeChunks = 1 }
+
+    let chunkVolume = 32 * 32 * 32
+    let denseChunks = radius * radius * radius
+    let denseBytes = denseChunks * chunkVolume
+    let leafTiles = seen_voxel_div_ceil(activeChunks, 4)
+    let internalNodes = seen_voxel_div_ceil(leafTiles, 16) + 1
+    let metadataBytes = internalNodes * 32 + leafTiles * 24 + 64
+    let payloadBytes = leafTiles * 512
+    let totalBytes = metadataBytes + payloadBytes
+    let frameCostUs = leafTiles * 2 + internalNodes
+
+    var benefits = 0
+    if totalBytes > 0 and denseBytes / totalBytes >= 4 {
+        benefits = 1
+    }
+
+    return SeenVoxelSpecialFieldEval {
+        enabled: 1,
+        fieldKind: fieldKind,
+        layout: SEEN_VOXEL_SPECIAL_LAYOUT_VDB_TILE_TREE,
+        denseBytes: denseBytes,
+        leafTiles: leafTiles,
+        internalNodes: internalNodes,
+        metadataBytes: metadataBytes,
+        payloadBytes: payloadBytes,
+        totalBytes: totalBytes,
+        frameCostUs: frameCostUs,
+        benefitsSpecialUseCase: benefits
+    }
+}
+
+pub fun seen_voxel_research_full_mask() r: Int {
+    return SEEN_VOXEL_RESEARCH_TRANSFORM_DAG + SEEN_VOXEL_RESEARCH_SYMMETRY_DAG + SEEN_VOXEL_RESEARCH_POINTERLESS_DAG + SEEN_VOXEL_RESEARCH_CLUSTERED_SVO + SEEN_VOXEL_RESEARCH_DGF_MESHLET + SEEN_VOXEL_RESEARCH_NEURAL_VDB + SEEN_VOXEL_RESEARCH_CBT_TERRAIN
+}
+
+pub fun seen_voxel_research_candidate_count(mask: Int) r: Int {
+    var count = 0
+    if mask / SEEN_VOXEL_RESEARCH_TRANSFORM_DAG % 2 == 1 { count = count + 1 }
+    if mask / SEEN_VOXEL_RESEARCH_SYMMETRY_DAG % 2 == 1 { count = count + 1 }
+    if mask / SEEN_VOXEL_RESEARCH_POINTERLESS_DAG % 2 == 1 { count = count + 1 }
+    if mask / SEEN_VOXEL_RESEARCH_CLUSTERED_SVO % 2 == 1 { count = count + 1 }
+    if mask / SEEN_VOXEL_RESEARCH_DGF_MESHLET % 2 == 1 { count = count + 1 }
+    if mask / SEEN_VOXEL_RESEARCH_NEURAL_VDB % 2 == 1 { count = count + 1 }
+    if mask / SEEN_VOXEL_RESEARCH_CBT_TERRAIN % 2 == 1 { count = count + 1 }
+    return count
+}
+
+pub fun seen_voxel_research_rejected_mask(candidateMask: Int, beatsProduction: Int, compileStable: Int) r: Int {
+    if candidateMask <= 0 { return 0 }
+    if compileStable == 1 and beatsProduction == 1 {
+        return 0
+    }
+    return candidateMask
+}
+
+pub fun seen_voxel_pow2(exp: Int) r: Int {
+    var value = 1
+    var i = 0
+    while i < exp {
+        value = value * 2
+        i = i + 1
+    }
+    return value
+}
+
+pub fun seen_voxel_palette_bits_for_size(size: Int) r: Int {
+    if size <= 1 { return 0 }
+    if size <= 2 { return 1 }
+    if size <= 4 { return 2 }
+    if size <= 16 { return 4 }
+    if size <= 256 { return 8 }
+    if size <= 65536 { return 16 }
+    return 32
+}
+
+pub fun seen_voxel_palette_table_bytes(size: Int) r: Int {
+    if size <= 0 { return 0 }
+    return size
+}
+
+pub fun seen_voxel_bitpack_data_bytes(voxelCount: Int, bitsPerIndex: Int) r: Int {
+    if bitsPerIndex <= 0 { return 0 }
+    return seen_voxel_div_ceil(voxelCount * bitsPerIndex, 8)
+}
+
+pub fun seen_voxel_palette_bitpack_total_bytes(paletteSize: Int, voxelCount: Int) r: Int {
+    let bits = seen_voxel_palette_bits_for_size(paletteSize)
+    return seen_voxel_palette_table_bytes(paletteSize) + seen_voxel_bitpack_data_bytes(voxelCount, bits)
+}
+
+pub fun seen_voxel_find_palette_index(palette: Array<Int>, voxelType: Int) r: Int {
+    var i = 0
+    while i < palette.length() {
+        if palette.get(i) == voxelType {
+            return i
+        }
+        i = i + 1
+    }
+    return -1
+}
+
+pub fun seen_voxel_palette_add_or_get(palette: Array<Int>, voxelType: Int) r: Int {
+    let existing = seen_voxel_find_palette_index(palette, voxelType)
+    if existing >= 0 { return existing }
+    palette.push(voxelType)
+    return palette.length() - 1
+}
+
+
+pub fun seen_voxel_palette_size_from_packed(packedHandle: Int) r: Int {
+    let src = seen_packed_chunk_data_ptr(packedHandle)
+    if src.isNull() { return 0 }
+    var palette = Array<Int>()
+    palette.push(0)
+    var i = 0
+    while i < PACKED_CHUNK_SIZE_BYTES {
+        let _ = seen_voxel_palette_add_or_get(palette, readByte(src, i))
+        i = i + 1
+    }
+    let size = palette.length()
+    return size
+}
+
+pub fun seen_voxel_estimate_rle_bytes_from_packed(packedHandle: Int) r: Int {
+    let src = seen_packed_chunk_data_ptr(packedHandle)
+    if src.isNull() { return 0 }
+    var runCount = 0
+    var i = 0
+    while i < PACKED_CHUNK_SIZE_BYTES {
+        let voxelType = readByte(src, i)
+        var count = 1
+        while i + count < PACKED_CHUNK_SIZE_BYTES and readByte(src, i + count) == voxelType and count < 65535 {
+            count = count + 1
+        }
+        runCount = runCount + 1
+        i = i + count
+    }
+    return runCount * 3
+}
+
+pub fun seen_voxel_palette_bitpack_write(bytes: Array<Int>, index: Int, bitsPerIndex: Int, paletteIndex: Int) {
+    if bitsPerIndex <= 0 { return }
+    let bitPos = index * bitsPerIndex
+    let byteIndex = bitPos / 8
+    let bitOffset = bitPos - byteIndex * 8
+    while bytes.length() <= byteIndex {
+        bytes.push(0)
+    }
+    if bitsPerIndex == 8 {
+        bytes.set(byteIndex, paletteIndex)
+        return
+    }
+    let factor = seen_voxel_pow2(bitOffset)
+    bytes.set(byteIndex, bytes.get(byteIndex) + paletteIndex * factor)
+}
+
+pub fun seen_voxel_palette_bitpack_read_index(pack: SeenVoxelPaletteBitpack, index: Int) r: Int {
+    if index < 0 or index >= pack.voxelCount { return 0 }
+    if pack.bitsPerIndex <= 0 { return 0 }
+    let bitPos = index * pack.bitsPerIndex
+    let byteIndex = bitPos / 8
+    if byteIndex < 0 or byteIndex >= pack.bytes.length() { return 0 }
+    let bitOffset = bitPos - byteIndex * 8
+    let shifted = pack.bytes.get(byteIndex) / seen_voxel_pow2(bitOffset)
+    return shifted % seen_voxel_pow2(pack.bitsPerIndex)
+}
+
+pub fun seen_voxel_palette_bitpack_read_voxel(pack: SeenVoxelPaletteBitpack, index: Int) r: Int {
+    let paletteIndex = seen_voxel_palette_bitpack_read_index(pack, index)
+    if paletteIndex < 0 or paletteIndex >= pack.palette.length() {
+        return 0
+    }
+    return pack.palette.get(paletteIndex)
+}
+
+pub fun seen_voxel_palette_bitpack_from_packed(packedHandle: Int) r: SeenVoxelPaletteBitpack {
+    let src = seen_packed_chunk_data_ptr(packedHandle)
+    if src.isNull() { return SeenVoxelPaletteBitpack.empty() }
+
+    var palette = Array<Int>()
+    palette.push(0)
+    var i = 0
+    while i < PACKED_CHUNK_SIZE_BYTES {
+        let _ = seen_voxel_palette_add_or_get(palette, readByte(src, i))
+        i = i + 1
+    }
+
+    let bits = seen_voxel_palette_bits_for_size(palette.length())
+    var bytes = Array<Int>()
+    if bits > 0 {
+        i = 0
+        while i < PACKED_CHUNK_SIZE_BYTES {
+            let paletteIndex = seen_voxel_find_palette_index(palette, readByte(src, i))
+            seen_voxel_palette_bitpack_write(bytes, i, bits, paletteIndex)
+            i = i + 1
+        }
+    }
+
+    return SeenVoxelPaletteBitpack {
+        palette: palette,
+        bytes: bytes,
+        bitsPerIndex: bits,
+        voxelCount: PACKED_CHUNK_SIZE_BYTES
+    }
+}
+
+pub fun seen_voxel_palette_bitpack_decode_to_packed(pack: SeenVoxelPaletteBitpack, packedHandle: Int) {
+    let dst = seen_packed_chunk_data_ptr(packedHandle)
+    if dst.isNull() { return }
+    seen_packed_chunk_fill(packedHandle, 0, PACKED_CHUNK_SIZE_BYTES)
+    var limit = pack.voxelCount
+    if limit > PACKED_CHUNK_SIZE_BYTES { limit = PACKED_CHUNK_SIZE_BYTES }
+    var i = 0
+    while i < limit {
+        writeByte(dst, i, seen_voxel_palette_bitpack_read_voxel(pack, i))
+        i = i + 1
+    }
+}
+
+pub fun seen_voxel_compression_stats_from_packed(packedHandle: Int, rleHandle: Int, svdagBytes: Int) r: SeenVoxelCompressionStats {
+    let src = seen_packed_chunk_data_ptr(packedHandle)
+    if src.isNull() { return SeenVoxelCompressionStats.empty() }
+
+    let paletteSize = seen_voxel_palette_size_from_packed(packedHandle)
+    let paletteBits = seen_voxel_palette_bits_for_size(paletteSize)
+    let paletteBytes = seen_voxel_palette_table_bytes(paletteSize)
+    let paletteBitpackBytes = paletteBytes + seen_voxel_bitpack_data_bytes(PACKED_CHUNK_SIZE_BYTES, paletteBits)
+    var rleBytes = seen_rle_byte_length(rleHandle)
+    if rleBytes <= 0 {
+        rleBytes = seen_voxel_estimate_rle_bytes_from_packed(packedHandle)
+    }
+
+    var bestCodec = SEEN_VOXEL_CODEC_PACKED
+    var bestBytes = PACKED_CHUNK_SIZE_BYTES
+    if rleBytes > 0 and rleBytes < bestBytes {
+        bestCodec = SEEN_VOXEL_CODEC_RLE
+        bestBytes = rleBytes
+    }
+    if paletteBitpackBytes > 0 and paletteBitpackBytes < bestBytes {
+        bestCodec = SEEN_VOXEL_CODEC_PALETTE_BITPACK
+        bestBytes = paletteBitpackBytes
+    }
+    if svdagBytes > 0 and svdagBytes < bestBytes {
+        bestCodec = SEEN_VOXEL_CODEC_SVDAG
+        bestBytes = svdagBytes
+    }
+
+    return SeenVoxelCompressionStats {
+        packedBytes: PACKED_CHUNK_SIZE_BYTES,
+        rleBytes: rleBytes,
+        paletteSize: paletteSize,
+        paletteBits: paletteBits,
+        paletteBytes: paletteBytes,
+        paletteBitpackBytes: paletteBitpackBytes,
+        chunkBrickBytes: CHUNK_BRICK_SIZE,
+        svdagBytes: svdagBytes,
+        bestLosslessCodec: bestCodec,
+        bestLosslessBytes: bestBytes
+    }
+}

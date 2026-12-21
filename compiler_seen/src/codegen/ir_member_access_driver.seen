@@ -1,5 +1,9 @@
 // ir_member_access_driver.seen - acyclic member/field access lowering leaves.
 
+import codegen.ir_autofree_state.{dropBorrowedRequestReachesState}
+import codegen.ir_autofree_state.{dropFreshProducerState}
+import codegen.ir_autofree_state.{dropIsSelectionState}
+import codegen.ir_when_arm_gen.{setBorrowedPlaceSelection}
 import codegen.ir_codegen_state.{getSharedCodegenState, setBorrowedExpressionRequest}
 import codegen.ir_autofree_state.{dropFreshFieldReceiverState, dropFieldReadDetachedState, dropTemporaryFieldMovePlanState, dropMoveFieldOutOfTemporaryState, dropParkTemporaryReceiverState, dropPayloadExtractionCallState}
 import codegen.ir_drop_glue.{dropGlueActive, dropNicheNullableClassType}
@@ -75,7 +79,7 @@ fun reifyErasedGenericFieldState(output: StringBuilder, value: String,
         structType.substring(0, open), declared)
     if concrete == "" { return value }
     let target = mapTypeState(concrete)
-    if target != "double" and target != "float" { return value }
+    if target == "i64" or target == "ptr" { return value }
     return reifyErasedWordImpl(output, target, value)
 }
 
@@ -456,11 +460,15 @@ fun planTemporaryFieldUseState(ctx: CodegenLoweringContext,
     let receiverKind = expr.operands[0].kind
     // `(find(k) ?: make(k)).n` read within the statement: the `?:` drops its
     // fresh arms at the statement end.
-    if (receiverKind == "Elvis" or receiverKind == "NullCoalesce") and
+    // A selection, also under a cast, lends its arms, and `find(k)!!` the
+    // payload of its fresh receiver.
+    if (dropPayloadExtractionCallState(expr.operands[0]) or receiverKind == "MethodCall" or
+        receiverKind == "Elvis" or receiverKind == "NullCoalesce" or
+        dropIsSelectionState(expr.operands[0]) or
+        (receiverKind == "Cast" and not dropFreshProducerState(ctx, expr.operands[0]))) and
         not isTopLevelNullableTypeImpl(inferLoweredExpressionType(ctx, expr.operands[0])) and
         (borrowedResult or dropFieldReadDetachedState(inferLoweredExpressionType(ctx, expr))) { return 1 }
-    if receiverKind != "Call" and receiverKind != "MethodCall" and
-        receiverKind != "StructLiteral" and receiverKind != "MemberAccess" { return 0 }
+    if receiverKind != "MemberAccess" and not dropFreshProducerState(ctx, expr.operands[0]) { return 0 }
     if borrowedResult or
         dropFieldReadDetachedState(inferLoweredExpressionType(ctx, expr)) { return 1 }
     if owningResult and dropTemporaryFieldMovePlanState(ctx, expr) == 1 { return 2 }
@@ -588,12 +596,14 @@ fun generateMemberAccessState(ctx: CodegenLoweringContext,
             owningResult, borrowedResult)
         // The object of a field read is only read within this statement.
         // So is the payload of `find(k).unwrap().value` (its box is then a
-        // statement temporary, dropExtractionBoxIsTemporaryState).
+        // statement temporary, dropReceiverEndsWithStatementState).
         let savedBorrow = setBorrowedExpressionRequest((temporaryUse != 0 and
             receiverExpr.kind == "MemberAccess") or
-            (temporaryUse == 1 and (dropPayloadExtractionCallState(receiverExpr) or
-                receiverExpr.kind == "Elvis" or receiverExpr.kind == "NullCoalesce")))
+            (temporaryUse == 1 and dropBorrowedRequestReachesState(receiverExpr)))
+        // Reading a field never takes the object a selection names.
+        let savedSelection = setBorrowedPlaceSelection(dropIsSelectionState(receiverExpr))
         var receiverReg = lowerExpression(ctx, receiverExpr)
+        setBorrowedPlaceSelection(savedSelection)
         setBorrowedExpressionRequest(savedBorrow)
         var receiverType = inferLoweredExpressionType(ctx, receiverExpr)
         let freshReceiver = temporaryUse != 0 and

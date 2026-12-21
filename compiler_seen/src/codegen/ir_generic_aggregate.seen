@@ -421,11 +421,13 @@ fun configureGenericAggregateReparseImpl(own parser: (String, String) -> Void,
 // alias-normalizing parser. This detached owner stays live through the proof.
 fun loadGenericAggregateFunctionBodyImpl(file: String, name: String, owner: String) r: ItemNode {
     let before = g_genericAggregateReparseResults.length()
-    // Call through a local: the current builder lowers a direct call of a
-    // function-typed module global as a call to the global's own address.
-    let reparse = g_genericAggregateReparse
+    // The parser leaves the global for the call and returns to it after: a
+    // function value has one owner, and a call through a borrow of the
+    // global could have it replaced under the running function.
+    let reparse = replace(g_genericAggregateReparse, missingGenericAggregateReparseImpl)
     g_genericAggregateReparseName = name
     reparse(file, g_genericAggregateLanguage)
+    g_genericAggregateReparse = reparse
     g_genericAggregateReparseName = ""
     if g_genericAggregateReparseResults.length() != before + 1 {
         rejectGenericAggregateImpl("Error: [E_GENERIC_AGGREGATE] source parser must produce exactly one owner: " + file)
@@ -972,6 +974,8 @@ fun genericAggregateSensitiveActualImpl(reference: TypeRef, moduleName: String,
     // instance needs its typed body. This covers every class the niche
     // rule (dropNicheNullableClassType) can select.
     if genericAggregateHeapClassActualImpl(reference, moduleName, depth) { return true }
+    // So is the `T?` of a function value and of a trait object.
+    if reference.kind == "function" or reference.kind == "dynamic" { return true }
     let identity = reference.canonicalIdentity()
     if genericAggregateRegistryImpl().lifecycleIdentityPropertyState("", identity, "Value") == 1 or
         genericAggregateRegistryImpl().lifecycleIdentityPropertyState("", identity, "Drop") == 1 {
@@ -1226,12 +1230,41 @@ fun genericAggregateTypedResultSourceImpl(spelling: String,
     return g_genericAggregateDemands[index].key
 }
 
+// The concrete class a closed generic class use was prepared as, or "" when
+// it keeps its erased class. Never asks for a new one.
+fun genericAggregatePreparedClassNameImpl(spelling: String, moduleName: String) r: String {
+    if g_genericAggregateDemands.length() == 0 or not spelling.contains("<") { return "" }
+    let reference = parseTypeRef(spelling, 0, 0, "")
+    defer { reference.free() }
+    if not reference.valid or reference.kind != "named" or reference.arguments.length() == 0 { return "" }
+    genericAggregateResolveTypeImpl(reference, moduleName, 0)
+    reference.nullable = false
+    reference.ownership = ""
+    let key = genericAggregateSourceKeyImpl(reference, moduleName)
+    var i = 0
+    while i < g_genericAggregateDemands.length() {
+        if g_genericAggregateDemands[i].key == key { return g_genericAggregateDemands[i].name }
+        i = i + 1
+    }
+    return ""
+}
+
+// A type argument as lowered code spells it: `Result<G<String>, E>` holds the
+// concrete class prepared for `G<String>`.
+fun genericAggregateLoweredArgumentImpl(reference: TypeRef, moduleName: String) r: String {
+    let identity = reference.canonicalIdentity()
+    if reference.nullable { return identity }
+    let concrete = genericAggregatePreparedClassNameImpl(identity, moduleName)
+    return if concrete == "" { identity } else { concrete }
+}
+
 fun genericAggregateTypedResultArgumentImpl(spelling: String,
     moduleName: String, argument: Int) r: String {
     if argument < 0 or argument > 1 { return "" }
     let index = genericAggregateTypedResultDemandIndexImpl(spelling, moduleName)
     if index < 0 { return "" }
-    return genericAggregateDemandAtImpl(index).arguments[argument].canonicalIdentity()
+    return genericAggregateLoweredArgumentImpl(
+        genericAggregateDemandAtImpl(index).arguments[argument], moduleName)
 }
 
 fun genericAggregateSpecializedResultArgumentImpl(spelling: String,
@@ -1242,7 +1275,7 @@ fun genericAggregateSpecializedResultArgumentImpl(spelling: String,
         let demand = g_genericAggregateDemands[i]
         if demand.name == spelling and demand.declaration == "Result" and
             demand.arguments.length() == 2 {
-            return demand.arguments[argument].canonicalIdentity()
+            return genericAggregateLoweredArgumentImpl(demand.arguments[argument], g_moduleFunctionOwner)
         }
         i = i + 1
     }
@@ -1822,6 +1855,31 @@ fun rewriteGenericAggregateRefImpl(typeRef: TypeRef, moduleName: String,
     typeRef.arguments = Array<TypeRef>()
 }
 
+// Does `typeRef` name a function or trait object type through an alias
+// (`F?` and `Array<F>` with `type F = (Int) -> Int`)? Such a value has the
+// layout of its target, which code generation reads off the spelling.
+fun genericAggregateNamesValueAliasImpl(typeRef: TypeRef, moduleName: String, depth: Int) r: Bool {
+    if depth > 128 { return false }
+    if typeRef.kind == "named" and typeRef.arguments.length() == 0 and not semanticIsBuiltinType(typeRef.base) {
+        var index = -1
+        if typeRef.identityBase != "" { index = g_moduleFunctionBindingRegistry.findCanonical(typeRef.identityBase) }
+        else { index = g_moduleFunctionBindingRegistry.lookupIndex(moduleName, typeRef.base) }
+        if index < 0 or g_moduleFunctionBindingRegistry.kinds[index] != "Alias" and
+            g_moduleFunctionBindingRegistry.kinds[index] != "TypeAlias" { return false }
+        let target = parseTypeRef(g_moduleFunctionBindingRegistry.declarationDetails[index], 0, 0, "")
+        if not target.valid { return false }
+        if target.kind == "function" or target.kind == "dynamic" { return true }
+        let aliasModule: String = g_moduleFunctionBindingRegistry.modules[index]
+        return genericAggregateNamesValueAliasImpl(target, aliasModule, depth + 1)
+    }
+    var i = 0
+    while i < typeRef.arguments.length() {
+        if genericAggregateNamesValueAliasImpl(typeRef.arguments[i], moduleName, depth + 1) { return true }
+        i = i + 1
+    }
+    return false
+}
+
 fun rewriteGenericAggregateSpellingImpl(spelling: String,
     moduleName: String, discover: Bool) r: String {
     if spelling == "" or spelling == "Unknown" or semanticIsBuiltinType(spelling) {
@@ -1834,16 +1892,20 @@ fun rewriteGenericAggregateSpellingImpl(spelling: String,
             spelling.substring(defaultIndex, spelling.length())
     }
     if not spelling.contains("<") {
-        let index = g_moduleFunctionBindingRegistry.lookupIndex(moduleName, spelling)
+        var named = spelling
+        if named.endsWith("?") { named = named.substring(0, named.length() - 1) }
+        let index = g_moduleFunctionBindingRegistry.lookupIndex(moduleName, named)
         if index < 0 { return spelling }
         if g_moduleFunctionBindingRegistry.kinds[index] != "Alias" { return spelling }
     }
     let typeRef = parseTypeRef(spelling, 0, 0, "")
     if not typeRef.valid { return spelling }
+    let valueAlias = genericAggregateNamesValueAliasImpl(typeRef, moduleName, 0)
     genericAggregateResolveTypeImpl(typeRef, moduleName, 0)
     let originalIdentity = typeRef.canonicalIdentity()
     rewriteGenericAggregateRefImpl(typeRef, moduleName, discover, 0)
-    if discover or typeRef.canonicalIdentity() == originalIdentity { return spelling }
+    if discover { return spelling }
+    if typeRef.canonicalIdentity() == originalIdentity and not valueAlias { return spelling }
     return typeRef.canonical()
 }
 
@@ -2781,6 +2843,9 @@ fun collectGenericFunctionItemsImpl(program: ProgramNode, moduleName: String,
         }
         if closed and not trustedDefault and
             (not use.isCall or use.forceSpecialization or sensitive or
+                // `Some(x)` always builds the library's object: the built-in
+                // form makes a `T?`, which is another layout (enum, Link).
+                useCanonical == "seen_std.src.core.option::Some" or
                 genericHierarchyBodyRequiredImpl(useCanonical)) {
             let found = ensureGenericFunctionDemandImpl(reference, discover)
             if not discover {
@@ -2884,6 +2949,7 @@ fun removeGenericBoundTemplateBodiesImpl(program: ProgramNode,
             while method < item.classNode.methods.length() {
                 noteGenericAggregateRewriteImpl()
                 item.classNode.methods[method].body = BlockNode.new()
+                item.classNode.methods[method].decorators.push(AnnotationNode.new("seen_template_body"))
                 method = method + 1
             }
         } else if item.itemType == "Class" {

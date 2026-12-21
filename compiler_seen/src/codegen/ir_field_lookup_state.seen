@@ -1,3 +1,4 @@
+import trace.{traceGen}
 import codegen.ir_generic_aggregate.{genericAggregateNativeBTreeEntryImpl, genericAggregateNativeCollectionBaseImpl, genericAggregateNativeVecSnapshotImpl}
 import codegen.ir_module_function_identity.{moduleFunctionOwnerImpl, moduleInheritedGenericResultImpl, moduleSharedClassCanonicalRowImpl}
 import typechecker.semantic_registry.{semanticFutureType, semanticFuturePayload}
@@ -224,7 +225,7 @@ fun shadowedCollectionMethodReturnTypeState(receiverType: String,
 
 // Declared result of a method, including one inherited from a closed generic
 // parent (`Named extends Wrapper<String>` returns what the parent's physical
-// row declares, `String`, as the inherited thunk does; the child row knows
+// row declares, `String`; the child row knows
 // only the open spelling `T`, or nothing). Call lowering and expression
 // typing both read this, so they agree on the call's type.
 fun getMethodReturnTypeState(structName: String, methodName: String)
@@ -235,7 +236,9 @@ fun getMethodReturnTypeState(structName: String, methodName: String)
     var parentDepth = 0
     while parentRow != "" and parentDepth < 16 and
         (result == "" or moduleInheritedGenericResultImpl(structName, result)) {
-        if parentRow.startsWith("__seen_module_") {
+        // An open spelling (`T`) only gives way to what a closed instance
+        // declares; a class that declares nothing inherits from any parent.
+        if result == "" or parentRow.startsWith("__seen_module_") {
             let parentResult = getMethodReturnTypeDirectState(parentRow, methodName)
             if parentResult != "" { result = parentResult }
         }

@@ -1,0 +1,651 @@
+import core.{FacadeColor}
+import draw_list.{FacadeDrawList}
+
+// Built-in Facade ASCII bitmap font rendered as colored overlay quads.
+
+pub let FACADE_FONT_CELL = 2
+pub let FACADE_FONT_GLYPH_WIDTH = 5
+pub let FACADE_FONT_GLYPH_HEIGHT = 7
+pub let FACADE_FONT_ADVANCE = 6
+
+pub fun facadeAsciiCharAt(text: String, index: Int) r: Int {
+    if index < 0 { return 0 }
+    if index >= text.length() { return 0 }
+    return text.byteAt(index)
+}
+
+pub fun facadeAppendAscii(text: String, value: Int) r: String {
+    if value <= 0 { return text }
+    return text + String.fromCharCode(value)
+}
+
+pub fun facadeStringDropLast(text: String) r: String {
+    if text.length() <= 0 { return text }
+    var next = ""
+    let last = text.length() - 1
+    for i in 0..last {
+        next = facadeAppendAscii(next, facadeAsciiCharAt(text, i))
+    }
+    return next
+}
+
+pub fun facadeTextWidth(text: String, scale: Int) r: Int {
+    var s = scale
+    if s < 1 { s = 1 }
+    return text.length() * FACADE_FONT_ADVANCE * s
+}
+
+pub fun facadeTextHeight(scale: Int) r: Int {
+    var s = scale
+    if s < 1 { s = 1 }
+    return FACADE_FONT_GLYPH_HEIGHT * s
+}
+
+pub fun facadeGlyphBit(col: Int) r: Int {
+    if col == 0 { return 16 }
+    if col == 1 { return 8 }
+    if col == 2 { return 4 }
+    if col == 3 { return 2 }
+    return 1
+}
+
+pub fun facadeGlyphRowForDigit(code: Int, row: Int) r: Int {
+    if code == 48 {
+        if row == 0 { return 14 }
+        if row == 1 { return 17 }
+        if row == 2 { return 19 }
+        if row == 3 { return 21 }
+        if row == 4 { return 25 }
+        if row == 5 { return 17 }
+        return 14
+    }
+    if code == 49 {
+        if row == 0 { return 4 }
+        if row == 1 { return 12 }
+        if row == 2 { return 4 }
+        if row == 3 { return 4 }
+        if row == 4 { return 4 }
+        if row == 5 { return 4 }
+        return 14
+    }
+    if code == 50 {
+        if row == 0 { return 14 }
+        if row == 1 { return 17 }
+        if row == 2 { return 1 }
+        if row == 3 { return 2 }
+        if row == 4 { return 4 }
+        if row == 5 { return 8 }
+        return 31
+    }
+    if code == 51 {
+        if row == 0 { return 30 }
+        if row == 1 { return 1 }
+        if row == 2 { return 1 }
+        if row == 3 { return 14 }
+        if row == 4 { return 1 }
+        if row == 5 { return 1 }
+        return 30
+    }
+    if code == 52 {
+        if row == 0 { return 2 }
+        if row == 1 { return 6 }
+        if row == 2 { return 10 }
+        if row == 3 { return 18 }
+        if row == 4 { return 31 }
+        if row == 5 { return 2 }
+        return 2
+    }
+    if code == 53 {
+        if row == 0 { return 31 }
+        if row == 1 { return 16 }
+        if row == 2 { return 30 }
+        if row == 3 { return 1 }
+        if row == 4 { return 1 }
+        if row == 5 { return 17 }
+        return 14
+    }
+    if code == 54 {
+        if row == 0 { return 6 }
+        if row == 1 { return 8 }
+        if row == 2 { return 16 }
+        if row == 3 { return 30 }
+        if row == 4 { return 17 }
+        if row == 5 { return 17 }
+        return 14
+    }
+    if code == 55 {
+        if row == 0 { return 31 }
+        if row == 1 { return 1 }
+        if row == 2 { return 2 }
+        if row == 3 { return 4 }
+        if row == 4 { return 8 }
+        if row == 5 { return 8 }
+        return 8
+    }
+    if code == 56 {
+        if row == 0 { return 14 }
+        if row == 1 { return 17 }
+        if row == 2 { return 17 }
+        if row == 3 { return 14 }
+        if row == 4 { return 17 }
+        if row == 5 { return 17 }
+        return 14
+    }
+    if code == 57 {
+        if row == 0 { return 14 }
+        if row == 1 { return 17 }
+        if row == 2 { return 17 }
+        if row == 3 { return 15 }
+        if row == 4 { return 1 }
+        if row == 5 { return 2 }
+        return 12
+    }
+    return 0
+}
+
+pub fun facadeGlyphRowForLetter(code: Int, row: Int) r: Int {
+    if code >= 97 { if code <= 122 { code = code - 32 } }
+
+    if code == 65 {
+        if row == 0 { return 14 }
+        if row == 1 { return 17 }
+        if row == 2 { return 17 }
+        if row == 3 { return 31 }
+        if row == 4 { return 17 }
+        if row == 5 { return 17 }
+        return 17
+    }
+    if code == 66 {
+        if row == 0 { return 30 }
+        if row == 1 { return 17 }
+        if row == 2 { return 17 }
+        if row == 3 { return 30 }
+        if row == 4 { return 17 }
+        if row == 5 { return 17 }
+        return 30
+    }
+    if code == 67 {
+        if row == 0 { return 14 }
+        if row == 1 { return 17 }
+        if row == 2 { return 16 }
+        if row == 3 { return 16 }
+        if row == 4 { return 16 }
+        if row == 5 { return 17 }
+        return 14
+    }
+    if code == 68 {
+        if row == 0 { return 30 }
+        if row == 1 { return 17 }
+        if row == 2 { return 17 }
+        if row == 3 { return 17 }
+        if row == 4 { return 17 }
+        if row == 5 { return 17 }
+        return 30
+    }
+    if code == 69 {
+        if row == 0 { return 31 }
+        if row == 1 { return 16 }
+        if row == 2 { return 16 }
+        if row == 3 { return 30 }
+        if row == 4 { return 16 }
+        if row == 5 { return 16 }
+        return 31
+    }
+    if code == 70 {
+        if row == 0 { return 31 }
+        if row == 1 { return 16 }
+        if row == 2 { return 16 }
+        if row == 3 { return 30 }
+        if row == 4 { return 16 }
+        if row == 5 { return 16 }
+        return 16
+    }
+    if code == 71 {
+        if row == 0 { return 14 }
+        if row == 1 { return 17 }
+        if row == 2 { return 16 }
+        if row == 3 { return 23 }
+        if row == 4 { return 17 }
+        if row == 5 { return 17 }
+        return 15
+    }
+    if code == 72 {
+        if row == 0 { return 17 }
+        if row == 1 { return 17 }
+        if row == 2 { return 17 }
+        if row == 3 { return 31 }
+        if row == 4 { return 17 }
+        if row == 5 { return 17 }
+        return 17
+    }
+    if code == 73 {
+        if row == 0 { return 14 }
+        if row == 1 { return 4 }
+        if row == 2 { return 4 }
+        if row == 3 { return 4 }
+        if row == 4 { return 4 }
+        if row == 5 { return 4 }
+        return 14
+    }
+    if code == 74 {
+        if row == 0 { return 1 }
+        if row == 1 { return 1 }
+        if row == 2 { return 1 }
+        if row == 3 { return 1 }
+        if row == 4 { return 17 }
+        if row == 5 { return 17 }
+        return 14
+    }
+    if code == 75 {
+        if row == 0 { return 17 }
+        if row == 1 { return 18 }
+        if row == 2 { return 20 }
+        if row == 3 { return 24 }
+        if row == 4 { return 20 }
+        if row == 5 { return 18 }
+        return 17
+    }
+    if code == 76 {
+        if row == 0 { return 16 }
+        if row == 1 { return 16 }
+        if row == 2 { return 16 }
+        if row == 3 { return 16 }
+        if row == 4 { return 16 }
+        if row == 5 { return 16 }
+        return 31
+    }
+    if code == 77 {
+        if row == 0 { return 17 }
+        if row == 1 { return 27 }
+        if row == 2 { return 21 }
+        if row == 3 { return 21 }
+        if row == 4 { return 17 }
+        if row == 5 { return 17 }
+        return 17
+    }
+    if code == 78 {
+        if row == 0 { return 17 }
+        if row == 1 { return 25 }
+        if row == 2 { return 21 }
+        if row == 3 { return 19 }
+        if row == 4 { return 17 }
+        if row == 5 { return 17 }
+        return 17
+    }
+    if code == 79 {
+        if row == 0 { return 14 }
+        if row == 1 { return 17 }
+        if row == 2 { return 17 }
+        if row == 3 { return 17 }
+        if row == 4 { return 17 }
+        if row == 5 { return 17 }
+        return 14
+    }
+    if code == 80 {
+        if row == 0 { return 30 }
+        if row == 1 { return 17 }
+        if row == 2 { return 17 }
+        if row == 3 { return 30 }
+        if row == 4 { return 16 }
+        if row == 5 { return 16 }
+        return 16
+    }
+    if code == 81 {
+        if row == 0 { return 14 }
+        if row == 1 { return 17 }
+        if row == 2 { return 17 }
+        if row == 3 { return 17 }
+        if row == 4 { return 21 }
+        if row == 5 { return 18 }
+        return 13
+    }
+    if code == 82 {
+        if row == 0 { return 30 }
+        if row == 1 { return 17 }
+        if row == 2 { return 17 }
+        if row == 3 { return 30 }
+        if row == 4 { return 20 }
+        if row == 5 { return 18 }
+        return 17
+    }
+    if code == 83 {
+        if row == 0 { return 15 }
+        if row == 1 { return 16 }
+        if row == 2 { return 16 }
+        if row == 3 { return 14 }
+        if row == 4 { return 1 }
+        if row == 5 { return 1 }
+        return 30
+    }
+    if code == 84 {
+        if row == 0 { return 31 }
+        if row == 1 { return 4 }
+        if row == 2 { return 4 }
+        if row == 3 { return 4 }
+        if row == 4 { return 4 }
+        if row == 5 { return 4 }
+        return 4
+    }
+    if code == 85 {
+        if row == 0 { return 17 }
+        if row == 1 { return 17 }
+        if row == 2 { return 17 }
+        if row == 3 { return 17 }
+        if row == 4 { return 17 }
+        if row == 5 { return 17 }
+        return 14
+    }
+    if code == 86 {
+        if row == 0 { return 17 }
+        if row == 1 { return 17 }
+        if row == 2 { return 17 }
+        if row == 3 { return 17 }
+        if row == 4 { return 10 }
+        if row == 5 { return 10 }
+        return 4
+    }
+    if code == 87 {
+        if row == 0 { return 17 }
+        if row == 1 { return 17 }
+        if row == 2 { return 17 }
+        if row == 3 { return 21 }
+        if row == 4 { return 21 }
+        if row == 5 { return 21 }
+        return 10
+    }
+    if code == 88 {
+        if row == 0 { return 17 }
+        if row == 1 { return 17 }
+        if row == 2 { return 10 }
+        if row == 3 { return 4 }
+        if row == 4 { return 10 }
+        if row == 5 { return 17 }
+        return 17
+    }
+    if code == 89 {
+        if row == 0 { return 17 }
+        if row == 1 { return 17 }
+        if row == 2 { return 10 }
+        if row == 3 { return 4 }
+        if row == 4 { return 4 }
+        if row == 5 { return 4 }
+        return 4
+    }
+    if code == 90 {
+        if row == 0 { return 31 }
+        if row == 1 { return 1 }
+        if row == 2 { return 2 }
+        if row == 3 { return 4 }
+        if row == 4 { return 8 }
+        if row == 5 { return 16 }
+        return 31
+    }
+    return 0
+}
+
+pub fun facadeGlyphRowForPunctuation(code: Int, row: Int) r: Int {
+    if code == 32 { return 0 }
+    if code == 33 {
+        if row <= 4 { return 4 }
+        if row == 5 { return 0 }
+        return 4
+    }
+    if code == 34 {
+        if row == 0 { return 10 }
+        if row == 1 { return 10 }
+        return 0
+    }
+    if code == 35 {
+        if row == 1 { return 10 }
+        if row == 2 { return 31 }
+        if row == 3 { return 10 }
+        if row == 4 { return 31 }
+        if row == 5 { return 10 }
+        return 0
+    }
+    if code == 37 {
+        if row == 0 { return 17 }
+        if row == 1 { return 2 }
+        if row == 2 { return 4 }
+        if row == 3 { return 4 }
+        if row == 4 { return 8 }
+        if row == 5 { return 17 }
+        return 0
+    }
+    if code == 38 {
+        if row == 0 { return 12 }
+        if row == 1 { return 18 }
+        if row == 2 { return 20 }
+        if row == 3 { return 8 }
+        if row == 4 { return 21 }
+        if row == 5 { return 18 }
+        return 13
+    }
+    if code == 39 {
+        if row == 0 { return 4 }
+        if row == 1 { return 4 }
+        return 0
+    }
+    if code == 40 {
+        if row == 0 { return 2 }
+        if row == 1 { return 4 }
+        if row == 2 { return 8 }
+        if row == 3 { return 8 }
+        if row == 4 { return 8 }
+        if row == 5 { return 4 }
+        return 2
+    }
+    if code == 41 {
+        if row == 0 { return 8 }
+        if row == 1 { return 4 }
+        if row == 2 { return 2 }
+        if row == 3 { return 2 }
+        if row == 4 { return 2 }
+        if row == 5 { return 4 }
+        return 8
+    }
+    if code == 42 {
+        if row == 1 { return 21 }
+        if row == 2 { return 14 }
+        if row == 3 { return 31 }
+        if row == 4 { return 14 }
+        if row == 5 { return 21 }
+        return 0
+    }
+    if code == 43 {
+        if row == 2 { return 4 }
+        if row == 3 { return 31 }
+        if row == 4 { return 4 }
+        return 0
+    }
+    if code == 44 {
+        if row == 5 { return 4 }
+        if row == 6 { return 8 }
+        return 0
+    }
+    if code == 45 {
+        if row == 3 { return 31 }
+        return 0
+    }
+    if code == 46 {
+        if row == 6 { return 4 }
+        return 0
+    }
+    if code == 47 {
+        if row == 0 { return 1 }
+        if row == 1 { return 2 }
+        if row == 2 { return 4 }
+        if row == 3 { return 4 }
+        if row == 4 { return 8 }
+        if row == 5 { return 16 }
+        return 0
+    }
+    if code == 58 {
+        if row == 2 { return 4 }
+        if row == 5 { return 4 }
+        return 0
+    }
+    if code == 59 {
+        if row == 2 { return 4 }
+        if row == 5 { return 4 }
+        if row == 6 { return 8 }
+        return 0
+    }
+    if code == 60 {
+        if row == 1 { return 2 }
+        if row == 2 { return 4 }
+        if row == 3 { return 8 }
+        if row == 4 { return 4 }
+        if row == 5 { return 2 }
+        return 0
+    }
+    if code == 61 {
+        if row == 2 { return 31 }
+        if row == 4 { return 31 }
+        return 0
+    }
+    if code == 62 {
+        if row == 1 { return 8 }
+        if row == 2 { return 4 }
+        if row == 3 { return 2 }
+        if row == 4 { return 4 }
+        if row == 5 { return 8 }
+        return 0
+    }
+    if code == 63 {
+        if row == 0 { return 14 }
+        if row == 1 { return 17 }
+        if row == 2 { return 1 }
+        if row == 3 { return 2 }
+        if row == 4 { return 4 }
+        if row == 5 { return 0 }
+        return 4
+    }
+    if code == 91 {
+        if row == 0 { return 14 }
+        if row >= 1 { if row <= 5 { return 8 } }
+        return 14
+    }
+    if code == 92 {
+        if row == 0 { return 16 }
+        if row == 1 { return 8 }
+        if row == 2 { return 4 }
+        if row == 3 { return 4 }
+        if row == 4 { return 2 }
+        if row == 5 { return 1 }
+        return 0
+    }
+    if code == 93 {
+        if row == 0 { return 14 }
+        if row >= 1 { if row <= 5 { return 2 } }
+        return 14
+    }
+    if code == 95 {
+        if row == 6 { return 31 }
+        return 0
+    }
+    if code == 124 {
+        return 4
+    }
+    return 31
+}
+
+pub fun facadeGlyphRow(code: Int, row: Int) r: Int {
+    if code >= 48 { if code <= 57 { return facadeGlyphRowForDigit(code, row) } }
+    if code >= 65 { if code <= 90 { return facadeGlyphRowForLetter(code, row) } }
+    if code >= 97 { if code <= 122 { return facadeGlyphRowForLetter(code, row) } }
+    return facadeGlyphRowForPunctuation(code, row)
+}
+
+
+// The second pixel face draws lowercase letters as lowercase; the first keeps
+// every letter a capital. Descenders sit one row higher to fit seven rows.
+pub let FACADE_FONT_FACE_PIXEL_LOWERCASE = 2
+
+pub fun facadeRow7(row: Int, r0: Int, r1: Int, r2: Int, r3: Int, r4: Int, r5: Int, r6: Int) r: Int {
+    if row == 0 { return r0 }
+    if row == 1 { return r1 }
+    if row == 2 { return r2 }
+    if row == 3 { return r3 }
+    if row == 4 { return r4 }
+    if row == 5 { return r5 }
+    return r6
+}
+
+pub fun facadeGlyphRowForLowercase(code: Int, row: Int) r: Int {
+    if code == 97 { return facadeRow7(row, 0, 0, 14, 1, 15, 17, 15) }
+    if code == 98 { return facadeRow7(row, 16, 16, 22, 25, 17, 17, 30) }
+    if code == 99 { return facadeRow7(row, 0, 0, 14, 16, 16, 17, 14) }
+    if code == 100 { return facadeRow7(row, 1, 1, 13, 19, 17, 17, 15) }
+    if code == 101 { return facadeRow7(row, 0, 0, 14, 17, 31, 16, 14) }
+    if code == 102 { return facadeRow7(row, 6, 9, 8, 28, 8, 8, 8) }
+    if code == 103 { return facadeRow7(row, 0, 15, 17, 17, 15, 1, 14) }
+    if code == 104 { return facadeRow7(row, 16, 16, 22, 25, 17, 17, 17) }
+    if code == 105 { return facadeRow7(row, 4, 0, 12, 4, 4, 4, 14) }
+    if code == 106 { return facadeRow7(row, 2, 0, 6, 2, 2, 18, 12) }
+    if code == 107 { return facadeRow7(row, 16, 16, 18, 20, 24, 20, 18) }
+    if code == 108 { return facadeRow7(row, 12, 4, 4, 4, 4, 4, 14) }
+    if code == 109 { return facadeRow7(row, 0, 0, 26, 21, 21, 17, 17) }
+    if code == 110 { return facadeRow7(row, 0, 0, 22, 25, 17, 17, 17) }
+    if code == 111 { return facadeRow7(row, 0, 0, 14, 17, 17, 17, 14) }
+    if code == 112 { return facadeRow7(row, 0, 30, 17, 17, 30, 16, 16) }
+    if code == 113 { return facadeRow7(row, 0, 15, 17, 17, 15, 1, 1) }
+    if code == 114 { return facadeRow7(row, 0, 0, 22, 25, 16, 16, 16) }
+    if code == 115 { return facadeRow7(row, 0, 0, 15, 16, 14, 1, 30) }
+    if code == 116 { return facadeRow7(row, 8, 8, 28, 8, 8, 9, 6) }
+    if code == 117 { return facadeRow7(row, 0, 0, 17, 17, 17, 19, 13) }
+    if code == 118 { return facadeRow7(row, 0, 0, 17, 17, 17, 10, 4) }
+    if code == 119 { return facadeRow7(row, 0, 0, 17, 17, 21, 21, 10) }
+    if code == 120 { return facadeRow7(row, 0, 0, 17, 10, 4, 10, 17) }
+    if code == 121 { return facadeRow7(row, 0, 17, 17, 17, 15, 1, 14) }
+    if code == 122 { return facadeRow7(row, 0, 0, 31, 2, 4, 8, 31) }
+    return 0
+}
+
+pub fun facadeGlyphRowCased(code: Int, row: Int, lowercase: Int) r: Int {
+    if lowercase == 1 { if code >= 97 { if code <= 122 { return facadeGlyphRowForLowercase(code, row) } } }
+    return facadeGlyphRow(code, row)
+}
+
+pub fun facadeAppendGlyph(drawList: FacadeDrawList, x: Int, y: Int, code: Int, color: FacadeColor, scale: Int) {
+    facadeAppendGlyphCased(drawList, x, y, code, color, scale, 0)
+}
+
+pub fun facadeAppendGlyphCased(drawList: FacadeDrawList, x: Int, y: Int, code: Int, color: FacadeColor, scale: Int, lowercase: Int) {
+    if code == 10 { return }
+    var s = scale
+    if s < 1 { s = 1 }
+    for row in 0..FACADE_FONT_GLYPH_HEIGHT {
+        let mask = facadeGlyphRowCased(code, row, lowercase)
+        for col in 0..FACADE_FONT_GLYPH_WIDTH {
+            let bit = facadeGlyphBit(col)
+            if ((mask / bit) % 2) == 1 {
+                let before = drawList.vertices.length()
+                drawList.appendRectCoords(x + col * s, y + row * s, s, s, color)
+                let after = drawList.vertices.length()
+                drawList.textVertexCount = drawList.textVertexCount + ((after - before) / 5)
+            }
+        }
+    }
+}
+
+pub fun facadeDrawText(drawList: FacadeDrawList, x: Int, y: Int, text: String, color: FacadeColor, scale: Int) {
+    facadeDrawTextCased(drawList, x, y, text, color, scale, 0)
+}
+
+pub fun facadeDrawTextCased(drawList: FacadeDrawList, x: Int, y: Int, text: String, color: FacadeColor, scale: Int, lowercase: Int) {
+    var cursorX = x
+    var cursorY = y
+    var s = scale
+    if s < 1 { s = 1 }
+    for i in 0..text.length() {
+        let code = facadeAsciiCharAt(text, i)
+        if code == 10 {
+            cursorX = x
+            cursorY = cursorY + facadeTextHeight(s) + s
+        } else {
+            facadeAppendGlyphCased(drawList, cursorX, cursorY, code, color, s, lowercase)
+            cursorX = cursorX + FACADE_FONT_ADVANCE * s
+        }
+    }
+}

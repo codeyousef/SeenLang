@@ -1,0 +1,1071 @@
+import model_asset.{HMODEL_GPU_VERTEX_FLOATS, HMODEL_TEXTURE_FORMAT_JPEG_SRGB, HMODEL_TEXTURE_FORMAT_JPEG_UNORM, HMODEL_TEXTURE_FORMAT_PNG_SRGB, HMODEL_TEXTURE_FORMAT_RGBA8_SRGB, HMODEL_TEXTURE_FORMAT_RGBA8_UNORM, ModelAsset, ModelInstance, ModelPoseNode, ModelSkinPose, ModelTexture}
+import model_texture.{modelDecodeJpegTexture, modelDecodePngTexture}
+import seen_mem.memory.{MemView, memViewFree, memViewNull}
+import seen_vk.buffer.{BufferUsage, GpuBuffer, VK_BUF_MEMORY_PROPERTY_HOST_COHERENT_BIT, VK_BUF_MEMORY_PROPERTY_HOST_VISIBLE_BIT}
+import seen_vk.image.{Sampler, VK_IMG_FORMAT_R8G8B8A8_SRGB, VK_IMG_FORMAT_R8G8B8A8_UNORM, VK_IMG_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMG_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, VK_IMG_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT, VK_IMG_SAMPLER_ADDRESS_MODE_REPEAT, VulkanImage}
+import seen_vk.runtime.{VK_ACCESS_TRANSFER_WRITE_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, hearton_seen_vk_allocate_descriptor_set, hearton_seen_vk_begin_command_buffer, hearton_seen_vk_create_descriptor_pool_arrays, hearton_seen_vk_create_descriptor_set_layout_arrays, hearton_seen_vk_device_wait_idle, hearton_seen_vk_end_command_buffer, hearton_seen_vk_update_descriptor_set_image, seen_vk_allocate_single_command_buffer, seen_vk_cmd_copy_buffer_to_image, seen_vk_destroy_descriptor_pool, seen_vk_destroy_descriptor_set_layout, seen_vk_free_single_command_buffer, seen_vk_queue_submit_with_wait_stage}
+
+import math.math.{sin, cos, sqrt}
+// GPU resources and instance storage for reusable HMDL model assets.
+
+pub let MODEL_GPU_VERTEX_BYTES = HMODEL_GPU_VERTEX_FLOATS * 4
+pub let MODEL_GPU_INDEX_BYTES = 4
+pub let MODEL_ANIMATION_FRAME_BUFFERS = 2
+pub let MODEL_TEXTURE_DESCRIPTOR_TYPE = 1
+pub let MODEL_TEXTURE_DESCRIPTOR_STAGE_FRAGMENT = 16
+pub let MODEL_TEXTURE_BINDING_COUNT = 5
+pub let MODEL_TEXTURE_DESCRIPTOR_SET_CAPACITY = 4097
+pub let MODEL_TEXTURE_DESCRIPTOR_CAPACITY =
+    MODEL_TEXTURE_DESCRIPTOR_SET_CAPACITY * MODEL_TEXTURE_BINDING_COUNT
+pub let MODEL_TEXTURE_MAX_ANISOTROPY = 8
+
+pub class ModelGpuTexture {
+    var image: VulkanImage
+    var sampler: Sampler
+    var descriptorSet: Int
+    var uploaded: Int
+    // 1 when the renderer's shared-texture table owns this texture; the
+    // models using it must not destroy it.
+    var shared: Int
+    // Average linear colour, taken at upload: ray-traced hits on models use
+    // it where the texture itself is out of reach.
+    var averageR: Float
+    var averageG: Float
+    var averageB: Float
+
+    static fun empty(device: Int) r: ModelGpuTexture {
+        return ModelGpuTexture {
+            image: VulkanImage.empty(device),
+            sampler: Sampler.empty(device),
+            descriptorSet: 0,
+            uploaded: 0,
+            shared: 0,
+            averageR: 0.5,
+            averageG: 0.5,
+            averageB: 0.5
+        }
+    }
+
+    fun destroy() {
+        this.sampler.destroy()
+        this.image.destroy()
+        this.descriptorSet = 0
+        this.uploaded = 0
+    }
+
+    // A non-owning entry for a model's texture list: the same Vulkan
+    // handles, marked shared so the model never destroys them. The shared
+    // texture table keeps the owning entry.
+    fun sharedEntry() r: ModelGpuTexture {
+        return ModelGpuTexture {
+            image: VulkanImage {
+                image: this.image.image,
+                memory: this.image.memory,
+                view: this.image.view,
+                device: this.image.device,
+                format: this.image.format,
+                width: this.image.width,
+                height: this.image.height,
+                mipLevels: this.image.mipLevels,
+                arrayLayers: this.image.arrayLayers,
+                aspectMask: this.image.aspectMask,
+                currentLayout: this.image.currentLayout
+            },
+            sampler: Sampler { handle: this.sampler.handle, device: this.sampler.device },
+            descriptorSet: this.descriptorSet,
+            uploaded: this.uploaded,
+            shared: 1,
+            averageR: this.averageR,
+            averageG: this.averageG,
+            averageB: this.averageB
+        }
+    }
+}
+
+pub class ModelGpuResource {
+    var asset: ModelAsset
+    var vertexBuffer: GpuBuffer
+    var indexBuffer: GpuBuffer
+    var textures: Array<ModelGpuTexture>
+    var materialDescriptorSets: Array<Int>
+    var uploaded: Int
+
+    static fun empty(asset: ModelAsset) r: ModelGpuResource {
+        return ModelGpuResource {
+            asset: asset,
+            vertexBuffer: GpuBuffer.empty(0, 0, 0, 0),
+            indexBuffer: GpuBuffer.empty(0, 0, 0, 0),
+            textures: Array<ModelGpuTexture>(),
+            materialDescriptorSets: Array<Int>(),
+            uploaded: 0
+        }
+    }
+
+    fun destroy() {
+        for textureIndex in 0..this.textures.length() {
+            ref texture = this.textures[textureIndex]
+            if texture.shared == 0 { texture.destroy() }
+        }
+        this.textures = Array<ModelGpuTexture>()
+        this.materialDescriptorSets = Array<Int>()
+        this.vertexBuffer.destroy()
+        this.indexBuffer.destroy()
+        this.uploaded = 0
+    }
+}
+
+pub class ModelInstanceGpuResource {
+    var vertexBuffers: Array<GpuBuffer>
+    // Persistent mappings of vertexBuffers, one per buffer.
+    var mappedPtrs: Array<MemView>
+    var uploaded: Int
+
+    static fun empty() r: ModelInstanceGpuResource {
+        return ModelInstanceGpuResource {
+            vertexBuffers: Array<GpuBuffer>(),
+            mappedPtrs: Array<MemView>(),
+            uploaded: 0
+        }
+    }
+
+    fun destroy() {
+        for bufferIndex in 0..this.vertexBuffers.length() {
+            this.vertexBuffers[bufferIndex].destroy()
+        }
+        this.vertexBuffers = Array<GpuBuffer>()
+        this.mappedPtrs = Array<MemView>()
+        this.uploaded = 0
+    }
+}
+
+pub class ModelRendererState {
+    var failedUploadNames: Array<String>
+    var failedUploadRetryFrames: Array<Int>
+    var resources: Array<ModelGpuResource>
+    var instances: Array<ModelInstance>
+    var instanceResources: Array<ModelInstanceGpuResource>
+    var mainVertModule: Int
+    var mainFragModule: Int
+    var shadowVertModule: Int
+    var mainPipelineLayout: Int
+    var mainPipeline: Int
+    var shadowPipeline: Int
+    var textureSetLayout: Int
+    var textureDescPool: Int
+    var fallbackBaseColorTexture: ModelGpuTexture
+    var fallbackMetallicRoughnessTexture: ModelGpuTexture
+    var fallbackNormalTexture: ModelGpuTexture
+    var fallbackOcclusionTexture: ModelGpuTexture
+    var fallbackEmissiveTexture: ModelGpuTexture
+    var fallbackMaterialDescriptorSet: Int
+    // Compressed textures with identical bytes are uploaded once and shared
+    // between models (the village buildings reuse one kit's materials).
+    // sharedTextureMeta holds MODEL_SHARED_TEXTURE_META_INTS ints per entry.
+    var sharedTextures: Array<ModelGpuTexture>
+    var sharedTextureMeta: Array<Int>
+    var sharedTextureHits: Int
+
+    static fun new() r: ModelRendererState {
+        return ModelRendererState {
+            failedUploadNames: Array<String>(),
+            failedUploadRetryFrames: Array<Int>(),
+            resources: Array<ModelGpuResource>(),
+            instances: Array<ModelInstance>(),
+            instanceResources: Array<ModelInstanceGpuResource>(),
+            mainVertModule: 0,
+            mainFragModule: 0,
+            shadowVertModule: 0,
+            mainPipelineLayout: 0,
+            mainPipeline: 0,
+            shadowPipeline: 0,
+            textureSetLayout: 0,
+            textureDescPool: 0,
+            fallbackBaseColorTexture: ModelGpuTexture.empty(0),
+            fallbackMetallicRoughnessTexture: ModelGpuTexture.empty(0),
+            fallbackNormalTexture: ModelGpuTexture.empty(0),
+            fallbackOcclusionTexture: ModelGpuTexture.empty(0),
+            fallbackEmissiveTexture: ModelGpuTexture.empty(0),
+            fallbackMaterialDescriptorSet: 0,
+            sharedTextures: Array<ModelGpuTexture>(),
+            sharedTextureMeta: Array<Int>(),
+            sharedTextureHits: 0
+        }
+    }
+
+    fun findAsset(name: String) r: Int {
+        for index in 0..this.resources.length() {
+            if this.resources.get(index).asset.name == name {
+                return index
+            }
+        }
+        return -1
+    }
+
+    fun addInstance(assetIndex: Int, transform: Array<Float>) r: Int {
+        if assetIndex < 0 || assetIndex >= this.resources.length() {
+            return -1
+        }
+        this.instances.push(ModelInstance.new(assetIndex, transform))
+        this.instanceResources.push(ModelInstanceGpuResource.empty())
+        return this.instances.length() - 1
+    }
+
+    fun retargetStaticInstance(
+        instanceIndex: Int,
+        assetIndex: Int
+    ) r: Int {
+        if instanceIndex < 0 || instanceIndex >= this.instances.length() {
+            return 0
+        }
+        if assetIndex < 0 || assetIndex >= this.resources.length() {
+            return 0
+        }
+        if instanceIndex >= this.instanceResources.length() {
+            return 0
+        }
+        if this.instances.get(instanceIndex).animationIndex >= 0 {
+            return 0
+        }
+        if this.instanceResources.get(instanceIndex).uploaded == 1 {
+            return 0
+        }
+        let asset = this.resources.get(assetIndex).asset
+        if asset.skins.length() > 0 || asset.animations.length() > 0 {
+            return 0
+        }
+        ref instance = this.instances[instanceIndex]
+        instance.assetIndex = assetIndex
+        instance.poseNodes = Array<ModelPoseNode>()
+        instance.skinPoses = Array<ModelSkinPose>()
+        instance.skinnedGpuVertices = Array<Float>()
+        instance.poseDirty = 0
+        return 1
+    }
+
+    fun destroyGpuResources() {
+        for index in 0..this.resources.length() {
+            this.resources[index].destroy()
+        }
+        for index in 0..this.instanceResources.length() {
+            this.instanceResources[index].destroy()
+        }
+        for index in 0..this.instances.length() {
+            ref instance = this.instances[index]
+            if not instance.drawMatrixPtr.isNull() {
+                // The draw-matrix block is owned by this field alone; draw
+                // code only borrows the view within a frame.
+                unsafe { memViewFree(instance.drawMatrixPtr) }
+                instance.drawMatrixPtr = memViewNull()
+                instance.drawMatrixPrimitiveCount = 0
+            }
+        }
+        for index in 0..this.sharedTextures.length() {
+            ref texture = this.sharedTextures[index]
+            texture.shared = 0
+            texture.destroy()
+        }
+        this.sharedTextures = Array<ModelGpuTexture>()
+        this.sharedTextureMeta = Array<Int>()
+        this.fallbackBaseColorTexture.destroy()
+        this.fallbackMetallicRoughnessTexture.destroy()
+        this.fallbackNormalTexture.destroy()
+        this.fallbackOcclusionTexture.destroy()
+        this.fallbackEmissiveTexture.destroy()
+        this.fallbackMaterialDescriptorSet = 0
+    }
+}
+
+pub fun modelTextureAddressMode(wrapMode: Int) r: Int {
+    if wrapMode == 33648 {
+        return VK_IMG_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT
+    }
+    if wrapMode == 33071 {
+        return VK_IMG_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE
+    }
+    return VK_IMG_SAMPLER_ADDRESS_MODE_REPEAT
+}
+
+pub fun modelGpuUploadTexture(
+    device: Int,
+    physicalDevice: Int,
+    commandPool: Int,
+    graphicsQueue: Int,
+    width: Int,
+    height: Int,
+    format: Int,
+    byteLength: Int,
+    wrapS: Int,
+    wrapT: Int,
+    pixels: Array<Int>
+) r: ModelGpuTexture {
+    var texture = ModelGpuTexture.empty(device)
+    if width <= 0 || height <= 0 {
+        return texture
+    }
+    let textureBytes = width * height * 4
+    if textureBytes <= 0 {
+        return texture
+    }
+    if format == HMODEL_TEXTURE_FORMAT_RGBA8_SRGB ||
+       format == HMODEL_TEXTURE_FORMAT_RGBA8_UNORM {
+        if byteLength != textureBytes || pixels.length() != width * height {
+            return texture
+        }
+    } else {
+        if format == HMODEL_TEXTURE_FORMAT_JPEG_SRGB ||
+           format == HMODEL_TEXTURE_FORMAT_JPEG_UNORM {
+            if byteLength < 4 || pixels.length() != (byteLength + 3) / 4 {
+                return texture
+            }
+        } else {
+            if format == HMODEL_TEXTURE_FORMAT_PNG_SRGB {
+                if byteLength < 16 ||
+                   pixels.length() != (byteLength + 3) / 4 {
+                    return texture
+                }
+            } else {
+                return texture
+            }
+        }
+    }
+    var gpuFormat = VK_IMG_FORMAT_R8G8B8A8_SRGB
+    if format == HMODEL_TEXTURE_FORMAT_RGBA8_UNORM ||
+       format == HMODEL_TEXTURE_FORMAT_JPEG_UNORM {
+        gpuFormat = VK_IMG_FORMAT_R8G8B8A8_UNORM
+    }
+    texture.image = VulkanImage.texture2DMipmapped(
+        device,
+        physicalDevice,
+        width,
+        height,
+        gpuFormat
+    )
+    if texture.image.isValid() == 0 {
+        return texture
+    }
+    texture.sampler = Sampler.linearUvMipmappedAnisotropic(
+        device,
+        modelTextureAddressMode(wrapS),
+        modelTextureAddressMode(wrapT),
+        texture.image.mipLevels - 1,
+        MODEL_TEXTURE_MAX_ANISOTROPY
+    )
+    if texture.sampler.isValid() == 0 {
+        texture.destroy()
+        return texture
+    }
+
+    var staging = GpuBuffer.staging(device, physicalDevice, textureBytes)
+    if staging.isValid() == 0 {
+        texture.destroy()
+        return texture
+    }
+    let mapped = staging.mapView()
+    if mapped.isNull() {
+        staging.destroy()
+        texture.destroy()
+        return texture
+    }
+    var uploadReady = 0
+    if format == HMODEL_TEXTURE_FORMAT_RGBA8_SRGB ||
+       format == HMODEL_TEXTURE_FORMAT_RGBA8_UNORM {
+        // Raw ModelTexture payloads store one packed RGBA8 texel per Int.
+        mapped.storeIntsI32(0, pixels)
+        uploadReady = 1
+    } else {
+        if format == HMODEL_TEXTURE_FORMAT_PNG_SRGB {
+            uploadReady = modelDecodePngTexture(
+                width,
+                height,
+                byteLength,
+                pixels,
+                mapped
+            )
+        } else {
+            uploadReady = modelDecodeJpegTexture(
+                width,
+                height,
+                byteLength,
+                pixels,
+                mapped
+            )
+        }
+    }
+    if uploadReady == 1 {
+        modelTextureMeasureAverage(texture, mapped, width, height, format)
+    }
+    staging.unmap()
+    if uploadReady == 0 {
+        staging.destroy()
+        texture.destroy()
+        return texture
+    }
+
+    let commandBuffer = seen_vk_allocate_single_command_buffer(
+        device,
+        commandPool
+    )
+    if commandBuffer == 0 {
+        staging.destroy()
+        texture.destroy()
+        return texture
+    }
+    hearton_seen_vk_begin_command_buffer(commandBuffer)
+    texture.image.transitionLayoutAll(
+        commandBuffer,
+        VK_IMG_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+        VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+        VK_PIPELINE_STAGE_TRANSFER_BIT,
+        0,
+        VK_ACCESS_TRANSFER_WRITE_BIT
+    )
+    seen_vk_cmd_copy_buffer_to_image(
+        commandBuffer,
+        staging.handle,
+        texture.image.image,
+        width,
+        height
+    )
+    texture.image.generateMipmaps(commandBuffer)
+    hearton_seen_vk_end_command_buffer(commandBuffer)
+    seen_vk_queue_submit_with_wait_stage(
+        graphicsQueue,
+        commandBuffer,
+        0,
+        0,
+        0,
+        0
+    )
+    let _ = hearton_seen_vk_device_wait_idle(device)
+    seen_vk_free_single_command_buffer(
+        device,
+        commandPool,
+        commandBuffer
+    )
+    staging.destroy()
+
+    texture.uploaded = 1
+    return texture
+}
+
+// ---- Shared textures ----
+
+pub let MODEL_SHARED_TEXTURE_META_INTS = 7
+
+// Content key of a compressed texture: two independent rolling hashes over
+// its packed bytes. Values stay well inside 63 bits.
+pub fun modelTextureContentKey(pixels: Array<Int>) r: Int {
+    var h1 = 7
+    var h2 = 11
+    let count = pixels.length()
+    var i = 0
+    while i < count {
+        var v = pixels.get(i)
+        if v < 0 { v = 0 - v }
+        v = v % 2147483647
+        h1 = (h1 * 131 + v) % 2147483647
+        h2 = (h2 * 137 + v + i) % 2147483629
+        i = i + 1
+    }
+    return h1 * 2147483648 + h2
+}
+
+pub fun modelTextureShareable(format: Int) r: Int {
+    if format == HMODEL_TEXTURE_FORMAT_JPEG_SRGB { return 1 }
+    if format == HMODEL_TEXTURE_FORMAT_JPEG_UNORM { return 1 }
+    if format == HMODEL_TEXTURE_FORMAT_PNG_SRGB { return 1 }
+    return 0
+}
+
+// Index of an already uploaded texture with the same bytes, size, format
+// and wrap modes, or -1.
+pub fun modelFindSharedTexture(state: ModelRendererState, key: Int, source: ModelTexture) r: Int {
+    let count = state.sharedTextures.length()
+    var i = 0
+    while i < count {
+        let m = i * MODEL_SHARED_TEXTURE_META_INTS
+        if state.sharedTextureMeta.get(m) == key {
+            if state.sharedTextureMeta.get(m + 1) == source.width &&
+               state.sharedTextureMeta.get(m + 2) == source.height &&
+               state.sharedTextureMeta.get(m + 3) == source.format &&
+               state.sharedTextureMeta.get(m + 4) == source.byteLength &&
+               state.sharedTextureMeta.get(m + 5) == source.wrapS &&
+               state.sharedTextureMeta.get(m + 6) == source.wrapT {
+                return i
+            }
+        }
+        i = i + 1
+    }
+    return -1
+}
+
+// The table takes ownership of texture; models hold sharedEntry() copies.
+pub fun modelRememberSharedTexture(state: ModelRendererState, key: Int, source: ModelTexture, own texture: ModelGpuTexture) {
+    texture.shared = 1
+    state.sharedTextures.push(texture)
+    state.sharedTextureMeta.push(key)
+    state.sharedTextureMeta.push(source.width)
+    state.sharedTextureMeta.push(source.height)
+    state.sharedTextureMeta.push(source.format)
+    state.sharedTextureMeta.push(source.byteLength)
+    state.sharedTextureMeta.push(source.wrapS)
+    state.sharedTextureMeta.push(source.wrapT)
+}
+
+pub fun modelGpuCreateMaterialDescriptorSet(
+    device: Int,
+    descriptorPool: Int,
+    descriptorSetLayout: Int,
+    baseColor: ModelGpuTexture,
+    metallicRoughness: ModelGpuTexture,
+    normal: ModelGpuTexture,
+    occlusion: ModelGpuTexture,
+    emissive: ModelGpuTexture
+) r: Int {
+    if baseColor.uploaded == 0 ||
+       metallicRoughness.uploaded == 0 ||
+       normal.uploaded == 0 ||
+       occlusion.uploaded == 0 ||
+       emissive.uploaded == 0 {
+        return 0
+    }
+    let descriptorSet = hearton_seen_vk_allocate_descriptor_set(
+        device,
+        descriptorPool,
+        descriptorSetLayout
+    )
+    if descriptorSet == 0 { return 0 }
+    // Bindings 0-4 in MODEL_TEXTURE_BINDING_COUNT order.
+    modelGpuWriteTextureBinding(device, descriptorSet, 0, baseColor)
+    modelGpuWriteTextureBinding(device, descriptorSet, 1, metallicRoughness)
+    modelGpuWriteTextureBinding(device, descriptorSet, 2, normal)
+    modelGpuWriteTextureBinding(device, descriptorSet, 3, occlusion)
+    modelGpuWriteTextureBinding(device, descriptorSet, 4, emissive)
+    return descriptorSet
+}
+
+pub fun modelGpuWriteTextureBinding(device: Int, descriptorSet: Int, binding: Int, texture: ModelGpuTexture) {
+    hearton_seen_vk_update_descriptor_set_image(
+        device,
+        descriptorSet,
+        binding,
+        MODEL_TEXTURE_DESCRIPTOR_TYPE,
+        texture.sampler.handle,
+        texture.image.view,
+        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+    )
+}
+
+pub fun modelGpuDestroyFallbackTextures(state: ModelRendererState) {
+    state.fallbackBaseColorTexture.destroy()
+    state.fallbackMetallicRoughnessTexture.destroy()
+    state.fallbackNormalTexture.destroy()
+    state.fallbackOcclusionTexture.destroy()
+    state.fallbackEmissiveTexture.destroy()
+    state.fallbackMaterialDescriptorSet = 0
+}
+
+pub fun modelGpuInitTextureDescriptors(
+    device: Int,
+    physicalDevice: Int,
+    commandPool: Int,
+    graphicsQueue: Int,
+    state: ModelRendererState
+) r: Int {
+    let bindings = Array<Int>()
+    let types = Array<Int>()
+    let counts = Array<Int>()
+    let stages = Array<Int>()
+    for binding in 0..MODEL_TEXTURE_BINDING_COUNT {
+        bindings.push(binding)
+        types.push(MODEL_TEXTURE_DESCRIPTOR_TYPE)
+        counts.push(1)
+        stages.push(MODEL_TEXTURE_DESCRIPTOR_STAGE_FRAGMENT)
+    }
+    state.textureSetLayout = hearton_seen_vk_create_descriptor_set_layout_arrays(
+        device,
+        MODEL_TEXTURE_BINDING_COUNT,
+        bindings,
+        types,
+        counts,
+        stages
+    )
+    if state.textureSetLayout == 0 {
+        return 0
+    }
+
+    let poolTypes = Array<Int>()
+    poolTypes.push(MODEL_TEXTURE_DESCRIPTOR_TYPE)
+    let poolCounts = Array<Int>()
+    poolCounts.push(MODEL_TEXTURE_DESCRIPTOR_CAPACITY)
+    state.textureDescPool = hearton_seen_vk_create_descriptor_pool_arrays(
+        device,
+        MODEL_TEXTURE_DESCRIPTOR_SET_CAPACITY,
+        1,
+        poolTypes,
+        poolCounts
+    )
+    if state.textureDescPool == 0 {
+        seen_vk_destroy_descriptor_set_layout(device, state.textureSetLayout)
+        state.textureSetLayout = 0
+        return 0
+    }
+
+    let whitePixels = Array<Int>()
+    whitePixels.push(4294967295)
+    let flatNormalPixels = Array<Int>()
+    flatNormalPixels.push(4294934656)
+    state.fallbackBaseColorTexture = modelGpuUploadTexture(
+        device,
+        physicalDevice,
+        commandPool,
+        graphicsQueue,
+        1,
+        1,
+        HMODEL_TEXTURE_FORMAT_RGBA8_SRGB,
+        4,
+        10497,
+        10497,
+        whitePixels
+    )
+    state.fallbackMetallicRoughnessTexture = modelGpuUploadTexture(
+        device,
+        physicalDevice,
+        commandPool,
+        graphicsQueue,
+        1,
+        1,
+        HMODEL_TEXTURE_FORMAT_RGBA8_UNORM,
+        4,
+        10497,
+        10497,
+        whitePixels
+    )
+    state.fallbackNormalTexture = modelGpuUploadTexture(
+        device,
+        physicalDevice,
+        commandPool,
+        graphicsQueue,
+        1,
+        1,
+        HMODEL_TEXTURE_FORMAT_RGBA8_UNORM,
+        4,
+        10497,
+        10497,
+        flatNormalPixels
+    )
+    state.fallbackOcclusionTexture = modelGpuUploadTexture(
+        device,
+        physicalDevice,
+        commandPool,
+        graphicsQueue,
+        1,
+        1,
+        HMODEL_TEXTURE_FORMAT_RGBA8_UNORM,
+        4,
+        10497,
+        10497,
+        whitePixels
+    )
+    state.fallbackEmissiveTexture = modelGpuUploadTexture(
+        device,
+        physicalDevice,
+        commandPool,
+        graphicsQueue,
+        1,
+        1,
+        HMODEL_TEXTURE_FORMAT_RGBA8_SRGB,
+        4,
+        10497,
+        10497,
+        whitePixels
+    )
+    state.fallbackMaterialDescriptorSet =
+        modelGpuCreateMaterialDescriptorSet(
+            device,
+            state.textureDescPool,
+            state.textureSetLayout,
+            state.fallbackBaseColorTexture,
+            state.fallbackMetallicRoughnessTexture,
+            state.fallbackNormalTexture,
+            state.fallbackOcclusionTexture,
+            state.fallbackEmissiveTexture
+        )
+    if state.fallbackMaterialDescriptorSet == 0 {
+        modelGpuDestroyFallbackTextures(state)
+        seen_vk_destroy_descriptor_pool(device, state.textureDescPool)
+        seen_vk_destroy_descriptor_set_layout(device, state.textureSetLayout)
+        state.textureDescPool = 0
+        state.textureSetLayout = 0
+        return 0
+    }
+    return 1
+}
+
+pub fun modelGpuTextureOrFallback(
+    textures: Array<ModelGpuTexture>,
+    textureIndex: Int,
+    fallback: ModelGpuTexture
+) r: ModelGpuTexture {
+    if textureIndex >= 0 && textureIndex < textures.length() {
+        let texture = textures.get(textureIndex)
+        if texture.uploaded == 1 {
+            return texture
+        }
+    }
+    return fallback
+}
+
+pub fun modelGpuUpload(
+    device: Int,
+    physicalDevice: Int,
+    commandPool: Int,
+    graphicsQueue: Int,
+    state: ModelRendererState,
+    own sourceAsset: ModelAsset
+) r: ModelGpuResource {
+    // The resource owns the asset from here on; read it as resource.asset.
+    var resource = ModelGpuResource.empty(sourceAsset)
+    if resource.asset.isRenderable() == 0 { return resource }
+
+    let vertexBytes = resource.asset.gpuVertices.length() * 4
+    let indexBytes = resource.asset.indices.length() * MODEL_GPU_INDEX_BYTES
+    let memoryProperties = VK_BUF_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+        VK_BUF_MEMORY_PROPERTY_HOST_COHERENT_BIT
+    resource.vertexBuffer = GpuBuffer.create(
+        device,
+        physicalDevice,
+        vertexBytes,
+        BufferUsage.vertex(),
+        memoryProperties
+    )
+    if resource.vertexBuffer.isValid() == 0 {
+        return resource
+    }
+    resource.indexBuffer = GpuBuffer.create(
+        device,
+        physicalDevice,
+        indexBytes,
+        BufferUsage.index(),
+        memoryProperties
+    )
+    if resource.indexBuffer.isValid() == 0 {
+        resource.vertexBuffer.destroy()
+        return resource
+    }
+
+    let vertexPtr = resource.vertexBuffer.mapView()
+    if vertexPtr.isNull() {
+        resource.destroy()
+        return resource
+    }
+    vertexPtr.storeFloatsF32(0, resource.asset.gpuVertices)
+    resource.vertexBuffer.unmap()
+
+    let indexPtr = resource.indexBuffer.mapView()
+    if indexPtr.isNull() {
+        resource.destroy()
+        return resource
+    }
+    indexPtr.storeIntsI32(0, resource.asset.indices)
+    resource.indexBuffer.unmap()
+
+    for textureIndex in 0..resource.asset.textures.length() {
+        ref sourceTexture = resource.asset.textures[textureIndex]
+        if sourceTexture.format != HMODEL_TEXTURE_FORMAT_RGBA8_SRGB &&
+           sourceTexture.format != HMODEL_TEXTURE_FORMAT_JPEG_SRGB &&
+           sourceTexture.format != HMODEL_TEXTURE_FORMAT_RGBA8_UNORM &&
+           sourceTexture.format != HMODEL_TEXTURE_FORMAT_JPEG_UNORM &&
+           sourceTexture.format != HMODEL_TEXTURE_FORMAT_PNG_SRGB {
+            resource.destroy()
+            return resource
+        }
+        let shareable = modelTextureShareable(sourceTexture.format)
+        var contentKey = 0
+        var sharedIndex = -1
+        if shareable == 1 {
+            contentKey = modelTextureContentKey(sourceTexture.pixels)
+            sharedIndex = modelFindSharedTexture(state, contentKey, sourceTexture)
+        }
+        if sharedIndex >= 0 {
+            resource.textures.push(state.sharedTextures.get(sharedIndex).sharedEntry())
+            state.sharedTextureHits = state.sharedTextureHits + 1
+        } else {
+            var uploadedTexture = modelGpuUploadTexture(
+                device,
+                physicalDevice,
+                commandPool,
+                graphicsQueue,
+                sourceTexture.width,
+                sourceTexture.height,
+                sourceTexture.format,
+                sourceTexture.byteLength,
+                sourceTexture.wrapS,
+                sourceTexture.wrapT,
+                sourceTexture.pixels
+            )
+            if uploadedTexture.uploaded == 0 {
+                resource.destroy()
+                return resource
+            }
+            if shareable == 1 {
+                uploadedTexture.shared = 1
+                resource.textures.push(uploadedTexture.sharedEntry())
+                modelRememberSharedTexture(state, contentKey, sourceTexture, uploadedTexture)
+            } else {
+                resource.textures.push(uploadedTexture)
+            }
+        }
+        // Pixel data is no longer needed after the synchronous GPU upload;
+        // replacing the array drops the old one.
+        sourceTexture.pixels = Array<Int>()
+    }
+    for materialIndex in 0..resource.asset.materials.length() {
+        let material = resource.asset.materials.get(materialIndex)
+        let descriptorSet = modelGpuCreateMaterialDescriptorSet(
+            device,
+            state.textureDescPool,
+            state.textureSetLayout,
+            modelGpuTextureOrFallback(
+                resource.textures,
+                material.baseColorTextureIndex,
+                state.fallbackBaseColorTexture
+            ),
+            modelGpuTextureOrFallback(
+                resource.textures,
+                material.metallicRoughnessTextureIndex,
+                state.fallbackMetallicRoughnessTexture
+            ),
+            modelGpuTextureOrFallback(
+                resource.textures,
+                material.normalTextureIndex,
+                state.fallbackNormalTexture
+            ),
+            modelGpuTextureOrFallback(
+                resource.textures,
+                material.occlusionTextureIndex,
+                state.fallbackOcclusionTexture
+            ),
+            modelGpuTextureOrFallback(
+                resource.textures,
+                material.emissiveTextureIndex,
+                state.fallbackEmissiveTexture
+            )
+        )
+        if descriptorSet == 0 {
+            resource.destroy()
+            return resource
+        }
+        resource.materialDescriptorSets.push(descriptorSet)
+    }
+    resource.uploaded = 1
+    return resource
+}
+
+pub fun modelGpuDescriptorSetForMaterial(
+    state: ModelRendererState,
+    resource: ModelGpuResource,
+    materialIndex: Int
+) r: Int {
+    if materialIndex >= 0 &&
+       materialIndex < resource.materialDescriptorSets.length() {
+        let descriptorSet = resource.materialDescriptorSets.get(materialIndex)
+        if descriptorSet != 0 { return descriptorSet }
+    }
+    return state.fallbackMaterialDescriptorSet
+}
+
+pub fun modelGpuPrepareAnimatedInstance(
+    device: Int,
+    physicalDevice: Int,
+    state: ModelRendererState,
+    instanceIndex: Int
+) r: Int {
+    if instanceIndex < 0 || instanceIndex >= state.instances.length() { return 0 }
+    if instanceIndex >= state.instanceResources.length() { return 0 }
+    if state.instanceResources.get(instanceIndex).uploaded == 1 { return 1 }
+    let assetIndex = state.instances.get(instanceIndex).assetIndex
+    if assetIndex < 0 || assetIndex >= state.resources.length() { return 0 }
+    let asset = state.resources.get(assetIndex).asset
+    if asset.skins.length() <= 0 || asset.animations.length() <= 0 { return 1 }
+    if modelInstancePreparePose(state.instances[instanceIndex], asset) == 0 { return 0 }
+    ref instanceResource = state.instanceResources[instanceIndex]
+    let vertexBytes = asset.gpuVertices.length() * 4
+    let memoryProperties = VK_BUF_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+        VK_BUF_MEMORY_PROPERTY_HOST_COHERENT_BIT
+    for frameIndex in 0..MODEL_ANIMATION_FRAME_BUFFERS {
+        var buffer = GpuBuffer.create(
+            device,
+            physicalDevice,
+            vertexBytes,
+            BufferUsage.vertex(),
+            memoryProperties
+        )
+        if buffer.isValid() == 0 {
+            instanceResource.destroy()
+            return 0
+        }
+        let mapped = buffer.mapView()
+        if mapped.isNull() {
+            buffer.destroy()
+            instanceResource.destroy()
+            return 0
+        }
+        mapped.storeFloatsF32(0, asset.gpuVertices)
+        instanceResource.vertexBuffers.push(buffer)
+        instanceResource.mappedPtrs.push(mapped)
+    }
+    instanceResource.uploaded = 1
+    return 1
+}
+
+pub fun modelGpuUploadAnimatedFrame(
+    state: ModelRendererState,
+    instanceIndex: Int,
+    frameIndex: Int
+) r: Int {
+    if instanceIndex < 0 || instanceIndex >= state.instances.length() { return 0 }
+    if instanceIndex >= state.instanceResources.length() { return 0 }
+    ref instance = state.instances[instanceIndex]
+    let instanceResource = state.instanceResources.get(instanceIndex)
+    if instanceResource.uploaded == 0 { return 0 }
+    if frameIndex < 0 || frameIndex >= instanceResource.mappedPtrs.length() { return 0 }
+    if instance.poseDirty == 0 { return 1 }
+    // Refresh every in-flight copy together when a new CPU pose is ready.
+    // Frames between pose evaluations can then reuse their coherent buffer
+    // without copying the full skinned vertex stream again.
+    for bufferIndex in 0..instanceResource.mappedPtrs.length() {
+        let mapped = instanceResource.mappedPtrs.get(bufferIndex)
+        if mapped.isNull() { return 0 }
+        mapped.storeFloatsF32(0, instance.skinnedGpuVertices)
+    }
+    instance.poseDirty = 0
+    return 1
+}
+
+pub fun modelGpuVertexBufferForInstance(
+    state: ModelRendererState,
+    instanceIndex: Int,
+    frameIndex: Int
+) r: Int {
+    if instanceIndex < 0 || instanceIndex >= state.instances.length() { return 0 }
+    let instance = state.instances.get(instanceIndex)
+    if instance.assetIndex < 0 || instance.assetIndex >= state.resources.length() { return 0 }
+    if instanceIndex < state.instanceResources.length() {
+        let instanceResource = state.instanceResources.get(instanceIndex)
+        if (instance.animationIndex >= 0 || instance.dynamicVertices == 1) &&
+           instanceResource.uploaded == 1 &&
+           frameIndex >= 0 &&
+           frameIndex < instanceResource.vertexBuffers.length() {
+            return instanceResource.vertexBuffers.get(frameIndex).handle
+        }
+    }
+    return state.resources.get(instance.assetIndex).vertexBuffer.handle
+}
+
+// Per-instance vertex buffers for an asset whose vertices are written every
+// frame by the engine (cloth), skinned or not. Marks the instance dynamic.
+pub fun modelGpuPrepareDynamicInstance(
+    device: Int,
+    physicalDevice: Int,
+    state: ModelRendererState,
+    instanceIndex: Int
+) r: Int {
+    if instanceIndex < 0 || instanceIndex >= state.instances.length() { return 0 }
+    if instanceIndex >= state.instanceResources.length() { return 0 }
+    ref instance = state.instances[instanceIndex]
+    ref instanceResource = state.instanceResources[instanceIndex]
+    if instanceResource.uploaded == 1 {
+        instance.dynamicVertices = 1
+        return 1
+    }
+    if instance.assetIndex < 0 || instance.assetIndex >= state.resources.length() { return 0 }
+    let asset = state.resources.get(instance.assetIndex).asset
+    let vertexBytes = asset.gpuVertices.length() * 4
+    if vertexBytes <= 0 { return 0 }
+    let memoryProperties = VK_BUF_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+        VK_BUF_MEMORY_PROPERTY_HOST_COHERENT_BIT
+    for frameIndex in 0..MODEL_ANIMATION_FRAME_BUFFERS {
+        var buffer = GpuBuffer.create(device, physicalDevice, vertexBytes, BufferUsage.vertex() | BufferUsage.storage(), memoryProperties)
+        if buffer.isValid() == 0 {
+            instanceResource.destroy()
+            return 0
+        }
+        let mapped = buffer.mapView()
+        if mapped.isNull() {
+            buffer.destroy()
+            instanceResource.destroy()
+            return 0
+        }
+        mapped.storeFloatsF32(0, asset.gpuVertices)
+        instanceResource.vertexBuffers.push(buffer)
+        instanceResource.mappedPtrs.push(mapped)
+    }
+    instanceResource.uploaded = 1
+    instance.dynamicVertices = 1
+    return 1
+}
+
+// Writes this frame-in-flight slot's copy of a dynamic instance's vertices.
+pub fun modelGpuWriteDynamicVertices(
+    state: ModelRendererState,
+    instanceIndex: Int,
+    frameIndex: Int,
+    vertices: Array<Float>
+) r: Int {
+    if instanceIndex < 0 || instanceIndex >= state.instanceResources.length() { return 0 }
+    let instanceResource = state.instanceResources.get(instanceIndex)
+    if instanceResource.uploaded == 0 { return 0 }
+    if frameIndex < 0 || frameIndex >= instanceResource.mappedPtrs.length() { return 0 }
+    let mapped = instanceResource.mappedPtrs.get(frameIndex)
+    if mapped.isNull() { return 0 }
+    mapped.storeFloatsF32(0, vertices)
+    return 1
+}
+
+pub fun modelSrgbToLinear(c: Float) r: Float {
+    if c <= 0.04045 { return c / 12.92 }
+    // ((c + 0.055) / 1.055)^2.4 without pow: x^2 * x^0.375 (within 2% of exact).
+    let x = (c + 0.055) / 1.055
+    return x * x * sqrt(sqrt(x * sqrt(x)))
+}
+
+// Average linear colour of decoded RGBA8 texels (64 x 64 samples at most).
+pub fun modelTextureMeasureAverage(texture: ModelGpuTexture, pixels: MemView, width: Int, height: Int, format: Int) {
+    var stepX = width / 64
+    var stepY = height / 64
+    if stepX < 1 { stepX = 1 }
+    if stepY < 1 { stepY = 1 }
+    let srgb = format != HMODEL_TEXTURE_FORMAT_RGBA8_UNORM && format != HMODEL_TEXTURE_FORMAT_JPEG_UNORM
+    var r = 0.0
+    var g = 0.0
+    var b = 0.0
+    var n = 0.0
+    var y = 0
+    while y < height {
+        var x = 0
+        while x < width {
+            var texel = pixels.loadI32((y * width + x) * 4)
+            if texel < 0 { texel = texel + 4294967296 }
+            var cr = ((texel % 256) as Float) / 255.0
+            var cg = (((texel / 256) % 256) as Float) / 255.0
+            var cb = (((texel / 65536) % 256) as Float) / 255.0
+            if srgb {
+                cr = modelSrgbToLinear(cr)
+                cg = modelSrgbToLinear(cg)
+                cb = modelSrgbToLinear(cb)
+            }
+            r = r + cr
+            g = g + cg
+            b = b + cb
+            n = n + 1.0
+            x = x + stepX
+        }
+        y = y + stepY
+    }
+    if n > 0.0 {
+        texture.averageR = r / n
+        texture.averageG = g / n
+        texture.averageB = b / n
+    }
+}

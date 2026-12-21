@@ -1,0 +1,235 @@
+import runtime.{OffscreenTargetRecord, SceneMultisamplePass, g_seen_vk_scene_multisample_passes, seenVkSceneMultisampleIndex, seen_vk_render_pass_samples, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT, VK_API_VERSION_1_2, VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_LOAD_OP_DONT_CARE, VK_ATTACHMENT_STORE_OP_DONT_CARE, VK_ATTACHMENT_STORE_OP_STORE, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_TILING_OPTIMAL, VK_IMAGE_TYPE_2D, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, VK_PHYSICAL_DEVICE_PROPERTIES_SIZE, VK_PIPELINE_BIND_POINT_GRAPHICS, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT, VK_SUBPASS_EXTERNAL, VK_SUCCESS, allocFramebufferCreateInfo, allocZeroedBlock, createImageWithViewAndSamplerSamples, seen_vk_create_offscreen_framebuffer, seen_vk_create_offscreen_render_pass, vkCreateFramebuffer, vkDestroyImage, vkDestroyImageView, vkDestroyRenderPass, vkDestroySampler, vkFreeMemory, vkGetPhysicalDeviceProperties}
+import seen_mem.memory.{seen_mem_free, seen_mem_load_i32, seen_mem_store_i32}
+
+// Scene-only multisampling. Resolved color/depth retain the existing sampled
+// interfaces used by water, atmosphere and postprocessing. Vulkan 1.2 supplies
+// RenderPass2 and SAMPLE_ZERO depth resolve without optional device features.
+// Structure sizes/offsets below follow the Vulkan LP64 ABI, verified against
+// the installed Vulkan headers alongside the other runtime ABI declarations.
+
+extern fun vkCreateRenderPass2(device: Int, createInfo: Int, allocator: Int, output: Int) r: Int32
+extern fun vkGetPhysicalDeviceImageFormatProperties(physicalDevice: Int, format: Int, imageType: Int, tiling: Int, usage: Int, flags: Int, output: Int) r: Int32
+
+pub fun seenVkFormatSampleCounts(physicalDevice: Int, format: Int, usage: Int) r: Int {
+    unsafe {
+        let properties = allocZeroedBlock(32) // VkImageFormatProperties
+        if properties == 0 { return 1 }
+        let status = (vkGetPhysicalDeviceImageFormatProperties(physicalDevice, format,
+            VK_IMAGE_TYPE_2D, VK_IMAGE_TILING_OPTIMAL, usage, 0, properties) as Int)
+        var samples = 1
+        if status == VK_SUCCESS { samples = seen_mem_load_i32(properties, 20) }
+        seen_mem_free(properties)
+        return samples
+    }
+}
+
+pub fun seenVkSceneSupportedSamples(physicalDevice: Int, colorFormat: Int, depthFormat: Int) r: Int {
+    unsafe {
+        if physicalDevice == 0 { return 1 }
+        let properties = allocZeroedBlock(VK_PHYSICAL_DEVICE_PROPERTIES_SIZE)
+        if properties == 0 { return 1 }
+        vkGetPhysicalDeviceProperties(physicalDevice, properties)
+        let version = seen_mem_load_i32(properties, 0)
+        seen_mem_free(properties)
+        if version < VK_API_VERSION_1_2 { return 1 }
+        let color = seenVkFormatSampleCounts(physicalDevice, colorFormat, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT)
+        let depth = seenVkFormatSampleCounts(physicalDevice, depthFormat, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT)
+        if (color & depth & 4) != 0 { return 4 }
+        if (color & depth & 2) != 0 { return 2 }
+        return 1
+    }
+}
+
+pub unsafe fun seenVkMsaaAttachment(ptr: Int, format: Int, samples: Int, loadOp: Int, storeOp: Int, finalLayout: Int) {
+    seen_mem_store_i32(ptr, 0, 1000109000) // ATTACHMENT_DESCRIPTION_2
+    seen_mem_store_i32(ptr, 20, format)
+    seen_mem_store_i32(ptr, 24, samples)
+    seen_mem_store_i32(ptr, 28, loadOp)
+    seen_mem_store_i32(ptr, 32, storeOp)
+    seen_mem_store_i32(ptr, 36, VK_ATTACHMENT_LOAD_OP_DONT_CARE)
+    seen_mem_store_i32(ptr, 40, VK_ATTACHMENT_STORE_OP_DONT_CARE)
+    seen_mem_store_i32(ptr, 44, VK_IMAGE_LAYOUT_UNDEFINED)
+    seen_mem_store_i32(ptr, 48, finalLayout)
+}
+
+pub unsafe fun seenVkMsaaReference(ptr: Int, attachment: Int, layout: Int, aspect: Int) {
+    seen_mem_store_i32(ptr, 0, 1000109001) // ATTACHMENT_REFERENCE_2
+    seen_mem_store_i32(ptr, 16, attachment)
+    seen_mem_store_i32(ptr, 20, layout)
+    seen_mem_store_i32(ptr, 24, aspect)
+}
+
+pub fun seenVkAllocSceneRenderPassInfo(colorFormat: Int, depthFormat: Int, samples: Int) r: Int {
+    unsafe {
+        // createInfo, four attachments, four references, one subpass, resolve
+        // extension, and two dependencies, all naturally aligned to eight bytes.
+        let block = allocZeroedBlock(80 + 4 * 56 + 4 * 32 + 88 + 32 + 2 * 48)
+        if block == 0 { return 0 }
+        let attachments = block + 80
+        let refs = attachments + 4 * 56
+        let subpass = refs + 4 * 32
+        let resolve = subpass + 88
+        let dependencies = resolve + 32
+        seenVkMsaaAttachment(attachments, colorFormat, samples, VK_ATTACHMENT_LOAD_OP_CLEAR,
+            VK_ATTACHMENT_STORE_OP_DONT_CARE, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL)
+        // Discarding this depth left blocks of wrong values in the resolved depth at
+        // 1280x720 on an RTX 4090, and those blocks cut holes in the clouds.
+        seenVkMsaaAttachment(attachments + 56, depthFormat, samples, VK_ATTACHMENT_LOAD_OP_CLEAR,
+            VK_ATTACHMENT_STORE_OP_STORE, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL)
+        seenVkMsaaAttachment(attachments + 112, colorFormat, 1, VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+            VK_ATTACHMENT_STORE_OP_STORE, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
+        seenVkMsaaAttachment(attachments + 168, depthFormat, 1, VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+            VK_ATTACHMENT_STORE_OP_STORE, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL)
+        seenVkMsaaReference(refs, 0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_ASPECT_COLOR_BIT)
+        seenVkMsaaReference(refs + 32, 1, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, VK_IMAGE_ASPECT_DEPTH_BIT)
+        seenVkMsaaReference(refs + 64, 2, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_ASPECT_COLOR_BIT)
+        seenVkMsaaReference(refs + 96, 3, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, VK_IMAGE_ASPECT_DEPTH_BIT)
+        seen_mem_store_i32(resolve, 0, 1000199001) // SUBPASS_DESCRIPTION_DEPTH_STENCIL_RESOLVE
+        seen_mem_store_i32(resolve, 16, 1) // VK_RESOLVE_MODE_SAMPLE_ZERO_BIT, mandatory in Vulkan 1.2
+        ptr_store(resolve + 24, refs + 96)
+        seen_mem_store_i32(subpass, 0, 1000109002) // SUBPASS_DESCRIPTION_2
+        ptr_store(subpass + 8, resolve)
+        seen_mem_store_i32(subpass, 20, VK_PIPELINE_BIND_POINT_GRAPHICS)
+        seen_mem_store_i32(subpass, 40, 1)
+        ptr_store(subpass + 48, refs)
+        ptr_store(subpass + 56, refs + 64)
+        ptr_store(subpass + 64, refs + 32)
+        let incoming = dependencies
+        let outgoing = dependencies + 48
+        let attachmentStages = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT
+        let attachmentWrites = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT
+        seen_mem_store_i32(incoming, 0, 1000109003) // SUBPASS_DEPENDENCY_2
+        seen_mem_store_i32(incoming, 16, VK_SUBPASS_EXTERNAL)
+        seen_mem_store_i32(incoming, 20, 0)
+        seen_mem_store_i32(incoming, 24, attachmentStages)
+        seen_mem_store_i32(incoming, 28, attachmentStages)
+        seen_mem_store_i32(incoming, 32, attachmentWrites)
+        seen_mem_store_i32(incoming, 36, attachmentWrites)
+        seen_mem_store_i32(outgoing, 0, 1000109003)
+        seen_mem_store_i32(outgoing, 16, 0)
+        seen_mem_store_i32(outgoing, 20, VK_SUBPASS_EXTERNAL)
+        seen_mem_store_i32(outgoing, 24, attachmentStages)
+        seen_mem_store_i32(outgoing, 28, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT)
+        seen_mem_store_i32(outgoing, 32, attachmentWrites)
+        seen_mem_store_i32(outgoing, 36, VK_ACCESS_SHADER_READ_BIT | 512) // depth attachment read
+        seen_mem_store_i32(block, 0, 1000109004) // RENDER_PASS_CREATE_INFO_2
+        seen_mem_store_i32(block, 20, 4)
+        ptr_store(block + 24, attachments)
+        seen_mem_store_i32(block, 32, 1)
+        ptr_store(block + 40, subpass)
+        seen_mem_store_i32(block, 48, 2)
+        ptr_store(block + 56, dependencies)
+        return block
+    }
+}
+
+pub fun seen_vk_create_scene_render_pass(device: Int, physicalDevice: Int, colorFormat: Int, depthFormat: Int) r: Int {
+    if device == 0 { return 0 }
+    let samples = seenVkSceneSupportedSamples(physicalDevice, colorFormat, depthFormat)
+    if samples == 1 { return seen_vk_create_offscreen_render_pass(device, colorFormat, depthFormat) }
+    let info = seenVkAllocSceneRenderPassInfo(colorFormat, depthFormat, samples)
+    if info == 0 { return 0 }
+    var output = Array<Int>()
+    output.push(0)
+    var status = 0
+    unsafe {
+        status = (vkCreateRenderPass2(device, info, 0, output.dataPtr()) as Int)
+        seen_mem_free(info)
+    }
+    if status != VK_SUCCESS { return 0 }
+    let handle = output.get(0)
+    let record = SceneMultisamplePass { handle: handle, samples: samples,
+        color: OffscreenTargetRecord.empty(), depth: OffscreenTargetRecord.empty() }
+    for i in 0..g_seen_vk_scene_multisample_passes.length() {
+        if g_seen_vk_scene_multisample_passes.get(i).handle == 0 {
+            g_seen_vk_scene_multisample_passes.set(i, record)
+            return handle
+        }
+    }
+    g_seen_vk_scene_multisample_passes.push(record)
+    return handle
+}
+
+pub fun seenVkDestroyMultisampleImage(device: Int, image: OffscreenTargetRecord) {
+    unsafe {
+        if image.sampler != 0 { vkDestroySampler(device, image.sampler, 0) }
+        if image.view != 0 { vkDestroyImageView(device, image.view, 0) }
+        if image.image != 0 { vkDestroyImage(device, image.image, 0) }
+        if image.memory != 0 { vkFreeMemory(device, image.memory, 0) }
+    }
+    image.sampler = 0
+    image.view = 0
+    image.image = 0
+    image.memory = 0
+    image.active = 0
+}
+
+// Call only after destroying the framebuffer and retiring its command buffers.
+pub fun seen_vk_destroy_scene_multisample_targets(device: Int, renderPass: Int) {
+    let index = seenVkSceneMultisampleIndex(renderPass)
+    if index < 0 { return }
+    ref record = g_seen_vk_scene_multisample_passes[index]
+    seenVkDestroyMultisampleImage(device, record.color)
+    seenVkDestroyMultisampleImage(device, record.depth)
+}
+
+pub fun seen_vk_destroy_scene_render_pass(device: Int, renderPass: Int) {
+    if renderPass == 0 { return }
+    seen_vk_destroy_scene_multisample_targets(device, renderPass)
+    let index = seenVkSceneMultisampleIndex(renderPass)
+    if index >= 0 {
+        ref record = g_seen_vk_scene_multisample_passes[index]
+        record.handle = 0
+    }
+    unsafe { vkDestroyRenderPass(device, renderPass, 0) }
+}
+
+pub fun seen_vk_create_scene_framebuffer(device: Int, physicalDevice: Int, renderPass: Int,
+    colorView: Int, depthView: Int, width: Int, height: Int, colorFormat: Int, depthFormat: Int) r: Int {
+    if device == 0 || renderPass == 0 || colorView == 0 || depthView == 0 || width <= 0 || height <= 0 { return 0 }
+    let index = seenVkSceneMultisampleIndex(renderPass)
+    if index < 0 { return seen_vk_create_offscreen_framebuffer(device, renderPass, colorView, depthView, width, height) }
+    let samples = g_seen_vk_scene_multisample_passes.get(index).samples
+    // An existing target must first be retired by the explicit resize path.
+    if g_seen_vk_scene_multisample_passes.get(index).color.active != 0 ||
+       g_seen_vk_scene_multisample_passes.get(index).depth.active != 0 { return 0 }
+    // Create into locals, then store: the record must not stay borrowed
+    // across calls into this module's globals.
+    let color = createImageWithViewAndSamplerSamples(device, physicalDevice, width, height,
+        colorFormat, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, VK_IMAGE_ASPECT_COLOR_BIT, 0, samples)
+    let depth = createImageWithViewAndSamplerSamples(device, physicalDevice, width, height,
+        depthFormat, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, VK_IMAGE_ASPECT_DEPTH_BIT, 0, samples)
+    let colorActive = color.active
+    let depthActive = depth.active
+    let msColorView = color.view
+    let msDepthView = depth.view
+    ref record = g_seen_vk_scene_multisample_passes[index]
+    record.color = color
+    record.depth = depth
+    if colorActive == 0 || depthActive == 0 {
+        seen_vk_destroy_scene_multisample_targets(device, renderPass)
+        return 0
+    }
+    var attachments = Array<Int>()
+    attachments.push(msColorView)
+    attachments.push(msDepthView)
+    attachments.push(colorView)
+    attachments.push(depthView)
+    let info = allocFramebufferCreateInfo(renderPass, attachments.dataPtr(), 4, width, height)
+    if info == 0 {
+        seen_vk_destroy_scene_multisample_targets(device, renderPass)
+        return 0
+    }
+    var output = Array<Int>()
+    output.push(0)
+    var status = 0
+    unsafe {
+        status = (vkCreateFramebuffer(device, info, 0, output.dataPtr()) as Int)
+        seen_mem_free(info)
+    }
+    if status != VK_SUCCESS {
+        seen_vk_destroy_scene_multisample_targets(device, renderPass)
+        return 0
+    }
+    return output.get(0)
+}

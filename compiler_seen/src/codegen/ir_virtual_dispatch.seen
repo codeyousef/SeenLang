@@ -1,0 +1,105 @@
+// ir_virtual_dispatch.seen - calls of overridden methods.
+//
+// Every object of a class hierarchy starts with the descriptor of its own
+// class. Behind the fixed descriptor fields stand the addresses of the
+// methods some class of the hierarchy overrides, in the sorted order of their
+// names (semanticHierarchyMethods), so one name has one slot in all classes of
+// a hierarchy. A call through a class that has an overriding subclass loads
+// the address from there; every other call stays direct.
+
+import str.string.{StringBuilder}
+import typechecker.semantic_registry.{SemanticDeclarationRegistry, semanticHierarchyMethods, semanticHierarchyOverridesBelow}
+import codegen.ir_module_function_identity.{g_moduleFunctionBindingRegistry, moduleClassInheritanceOwnerImpl, moduleClassUsesInheritanceDescriptorImpl, modulePhysicalInstanceMethodSymbolImpl, modulePhysicalClassRowImpl}
+import codegen.ir_codegen_state.{codegenRegBox}
+import codegen.ir_optimization.{getNextRegFn}
+import codegen.ir_decl_late_declares.{moduleBuilderAlreadyDeclaresFunctionCoreImpl, quoteDeclScanIdentIfNeededCore}
+
+// Methods named by the descriptors of the module being generated.
+var g_virtualMethodSymbols: Array<String> = Array<String>()
+
+// `super.m()` names the superclass's own method.
+var g_virtualCallIsDirect: Bool = false
+
+fun setVirtualCallIsDirect(direct: Bool) r: Void { g_virtualCallIsDirect = direct }
+
+fun virtualDescriptorFieldCount() r: Int { return 8 }
+
+fun virtualMethodSymbol(className: String, method: String, structNames: Array<String>) r: String {
+    let owner = moduleClassInheritanceOwnerImpl(className)
+    let declaration = g_moduleFunctionBindingRegistry.instanceMethodIndex(owner, method)
+    if declaration < 0 { return "" }
+    let physical = modulePhysicalInstanceMethodSymbolImpl(className, method, structNames)
+    if physical != "" { return physical }
+    let canonical = g_moduleFunctionBindingRegistry.canonicalNames[declaration]
+    let declaring = canonical.substring(0, canonical.length() - method.length() - 1)
+    if declaring == owner { return className + "_" + method }
+    let row = modulePhysicalClassRowImpl(declaring, structNames)
+    if row < 0 { return "" }
+    return structNames[row] + "_" + method
+}
+
+// The method addresses of `className`'s descriptor: the LLVM type and value
+// to add behind the fixed fields, or "" for a hierarchy without overrides.
+fun virtualDescriptorMethodsType(className: String) r: String {
+    let methods = semanticHierarchyMethods(g_moduleFunctionBindingRegistry,
+        moduleClassInheritanceOwnerImpl(className))
+    if methods.length() == 0 { return "" }
+    return ", [" + methods.length().toString() + " x ptr]"
+}
+
+fun virtualDescriptorMethods(className: String, structNames: Array<String>) r: String {
+    let methods = semanticHierarchyMethods(g_moduleFunctionBindingRegistry,
+        moduleClassInheritanceOwnerImpl(className))
+    if methods.length() == 0 { return "" }
+    var text = ", [" + methods.length().toString() + " x ptr] ["
+    var i = 0
+    while i < methods.length() {
+        if i > 0 { text = text + ", " }
+        let symbol = virtualMethodSymbol(className, methods[i], structNames)
+        if symbol == "" { text = text + "ptr null" }
+        else {
+            text = text + "ptr @" + quoteDeclScanIdentIfNeededCore(symbol)
+            g_virtualMethodSymbols.push(symbol)
+        }
+        i = i + 1
+    }
+    return text + "]"
+}
+
+// The callee of `receiver.method(...)`, loaded from the object's descriptor,
+// or "" when the static type decides the method.
+fun emitVirtualMethodCallee(output: StringBuilder, className: String, method: String,
+    receiverLlvmType: String, receiverReg: String) r: String {
+    if g_virtualCallIsDirect or not moduleClassUsesInheritanceDescriptorImpl(className) { return "" }
+    let owner = moduleClassInheritanceOwnerImpl(className)
+    if not semanticHierarchyOverridesBelow(g_moduleFunctionBindingRegistry, owner, method) { return "" }
+    let methods = semanticHierarchyMethods(g_moduleFunctionBindingRegistry, owner)
+    let slot = methods.indexOf(method)
+    if slot < 0 { return "" }
+    var object = receiverReg
+    if receiverLlvmType != "ptr" {
+        object = getNextRegFn(codegenRegBox())
+        output.append("  " + object + " = inttoptr i64 " + receiverReg + " to ptr\n")
+    }
+    let descriptor = getNextRegFn(codegenRegBox())
+    output.append("  " + descriptor + " = load ptr, ptr " + object + "\n")
+    let address = getNextRegFn(codegenRegBox())
+    output.append("  " + address + " = getelementptr inbounds i8, ptr " + descriptor + ", i64 " +
+        ((virtualDescriptorFieldCount() + slot) * 8).toString() + "\n")
+    let callee = getNextRegFn(codegenRegBox())
+    output.append("  " + callee + " = load ptr, ptr " + address + "\n")
+    return callee
+}
+
+// Declares the methods the descriptors name that nothing else in the finished
+// module declares or defines. Only their addresses are used.
+fun emitVirtualMethodDeclares(output: StringBuilder) r: Void {
+    let names = replace(g_virtualMethodSymbols, Array<String>())
+    var i = 0
+    while i < names.length() {
+        if names.indexOf(names[i]) == i and not moduleBuilderAlreadyDeclaresFunctionCoreImpl(output, names[i]) {
+            output.append("declare void @" + quoteDeclScanIdentIfNeededCore(names[i]) + "()\n")
+        }
+        i = i + 1
+    }
+}

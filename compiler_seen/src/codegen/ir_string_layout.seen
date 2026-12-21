@@ -81,16 +81,18 @@ fun emitStringPanicImpl(output: StringBuilder, messageReg: String) r: Void {
 // Equality with a literal. LLVM cannot tell that the address of a literal
 // has a clear top bit, so the general comparison would keep both its tests
 // and lose the constant length.
-fun emitStringLiteralEqualityImpl(output: StringBuilder, resultReg: String,
-    valueReg: String, literalReg: String, literal: String, equal: Bool) r: Void {
+// The result takes its number last: registers are numbered in text order.
+fun emitStringLiteralEqualityImpl(output: StringBuilder, valueReg: String,
+    literalReg: String, literal: String, equal: Bool) r: String {
 
     var predicate = "ne"
     if equal { predicate = "eq" }
     if literal.length() == 0 {
         let lengthReg = emitStringLengthImpl(output, valueReg)
-        output.append("  " + resultReg + " = icmp " + predicate + " i64 " +
+        let emptyReg = getNextRegFn(codegenRegBox())
+        output.append("  " + emptyReg + " = icmp " + predicate + " i64 " +
             lengthReg + ", 0\n")
-        return
+        return emptyReg
     }
     g_stringEqualityHelperUsed = 1
     var helper = "seen_str_eq_ss"
@@ -101,7 +103,9 @@ fun emitStringLiteralEqualityImpl(output: StringBuilder, resultReg: String,
     let sameReg = getNextRegFn(codegenRegBox())
     output.append("  " + sameReg + " = call i1 @" + helper + "(%SeenString " +
         valueReg + ", %SeenString " + literalReg + ")\n")
+    let resultReg = getNextRegFn(codegenRegBox())
     output.append("  " + resultReg + " = icmp eq i1 " + sameReg + ", " + truth + "\n")
+    return resultReg
 }
 
 fun stringCCallBareTypeImpl(parameterType: String) r: String {

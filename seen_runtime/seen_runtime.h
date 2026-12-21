@@ -618,6 +618,7 @@ int64_t seen_json_start_object(int64_t unused);
 SeenString seen_json_object_get(SeenString json, SeenString key);
 int64_t seen_json_decode_int(SeenString raw);
 double seen_json_decode_float(SeenString raw);
+SeenString seen_json_encode_float(double value);
 SeenString seen_json_decode_string(SeenString raw);
 int64_t seen_json_decode_bool(SeenString raw);
 
@@ -629,6 +630,8 @@ void println_cstr(const char* s);
 void println_str(SeenString s);
 void println(SeenString s);  // For LLVM backend
 void print(SeenString s);    // Print without newline
+void eprintln(SeenString s); // The same two on standard error
+void eprint(SeenString s);
 
 #define println_generic(x) _Generic((x), \
     char*: println_cstr, \

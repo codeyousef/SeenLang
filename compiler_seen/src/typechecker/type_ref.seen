@@ -93,7 +93,8 @@ class TypeRef {
         }
         if this.kind == "pointer" or this.kind == "const_pointer" or
             this.kind == "dynamic" {
-            if this.nullable { out.append("(") }
+            let grouped = this.nullable and this.kind != "dynamic"
+            if grouped { out.append("(") }
             if this.kind == "pointer" { out.append("*") }
             if this.kind == "const_pointer" { out.append("*const ") }
             if this.kind == "dynamic" { out.append("dyn ") }
@@ -102,7 +103,8 @@ class TypeRef {
             } else {
                 out.append(this.arguments[0].canonical())
             }
-            if this.nullable { out.append(")?") }
+            if grouped { out.append(")") }
+            if this.nullable { out.append("?") }
             return out.toString()
         }
         if this.kind == "fixed_array" {
@@ -220,11 +222,37 @@ fun typeRefNameContinues(text: String, cursor: Int, start: Int,
     return typeRefStartsAt(text, start, "generic:")
 }
 
+// A generic instance has a compiler name (`__seen_module_<hex>_`) that
+// encodes the type it stands for; a message shows that type.
+fun typeRefReadable(text: String) r: String {
+    let prefix = "__seen_module_"
+    let at = text.indexOf(prefix, 0)
+    if at < 0 { return text }
+    let digits = "0123456789abcdef"
+    let alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789:/._<>,? -[]*&()"
+    var decoded = ""
+    var cursor = at + prefix.length()
+    while cursor + 1 < text.length() and text.byteAt(cursor) != '_' {
+        let high = digits.indexOf(text.substring(cursor, cursor + 1), 0)
+        let low = digits.indexOf(text.substring(cursor + 1, cursor + 2), 0)
+        if high < 0 or low < 0 { return text }
+        var found = 0
+        while found < alphabet.length() and alphabet.byteAt(found) != high * 16 + low { found = found + 1 }
+        if found == alphabet.length() { return text }
+        decoded = decoded + alphabet.substring(found, found + 1)
+        cursor = cursor + 2
+    }
+    if not decoded.startsWith("hosted/aggregate/") or cursor >= text.length() { return text }
+    return text.substring(0, at) + typeRefReadable(decoded.substring(17, decoded.length())) +
+        typeRefReadable(text.substring(cursor + 1, text.length()))
+}
+
 // A type identity as a diagnostic shows it: every `module::` qualifier is
 // dropped, so `seenlang.app-1.units::Meters?` reads `Meters?` and
 // `Array<m::Seconds>` reads `Array<Seconds>`. A module name may contain
 // hyphens (it comes from a filename), so only `->` ends a name at `-`.
-fun typeRefDisplayText(text: String) r: String {
+fun typeRefDisplayText(written: String) r: String {
+    let text = typeRefReadable(written)
     let out = StringBuilder.new()
     var i = 0
     while i < text.length() {
@@ -477,6 +505,9 @@ fun parseTypeRefAt(text: String, cursor: Array<Int>, line: Int, column: Int,
         let target = parseTypeRefAt(text, cursor, line, column, file)
         if not target.valid { return target }
         let dynamic = TypeRef.new()
+        // The trait itself is never null: `dyn T?` is a trait object or null.
+        dynamic.nullable = target.nullable
+        target.nullable = false
         dynamic.kind = "dynamic"
         dynamic.base = "dyn"
         dynamic.arguments.push(target)
@@ -675,6 +706,23 @@ fun parseTypeRefAt(text: String, cursor: Array<Int>, line: Int, column: Int,
         return errorUnion
     }
     return result
+}
+
+// The nullable form of a type that a value has. `(Int) -> Int` becomes
+// `((Int) -> Int)?`: with a bare `?` behind it the result would be nullable.
+fun typeRefWithNull(spelling: String) r: String {
+    if spelling.startsWith("(") or spelling.startsWith("fn(") { return typeRefNullableSpelling(spelling) }
+    if spelling.endsWith("?") { return spelling }
+    return spelling + "?"
+}
+
+// Whether a spelled type is nullable itself: `(Int) -> Int?` is a function.
+fun typeRefSpellsNull(spelling: String) r: Bool {
+    if not spelling.endsWith("?") { return false }
+    if not spelling.startsWith("(") and not spelling.startsWith("fn(") { return true }
+    let reference = parseTypeRef(spelling, 0, 0, "")
+    defer { reference.free() }
+    return not reference.valid or reference.nullable
 }
 
 // Spelling of a declared type whose root layer is nullable (a TypeNode with

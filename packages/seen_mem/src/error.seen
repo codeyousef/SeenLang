@@ -1,0 +1,48 @@
+// Shared error state reused by project and package code.
+// The canonical storage now lives in the Seen runtime object.
+
+extern "C" fun seen_error_set_cstr(subsystem: Int, code: Int, message: Int)
+@safe
+pub extern fun seen_error_code() r: Int
+@safe
+pub extern fun seen_error_subsystem() r: Int
+@safe
+pub extern fun seen_error_clear()
+extern fun seen_error_message_ptr() r: Int
+@safe
+pub extern fun seen_error_message_len() r: Int
+
+// ptr must address at least len readable bytes (or a NUL before them).
+pub unsafe fun seen_error_copy_c_string(ptr: Int, len: Int) r: String {
+    if ptr == 0 {
+        return ""
+    }
+    if len <= 0 {
+        return ""
+    }
+
+    var text = ""
+    var offset = 0
+    while offset < len {
+        var byteValue = ptr_deref_i8(ptr + offset) as Int
+        if byteValue == 0 {
+            return text
+        }
+        if byteValue < 0 {
+            byteValue = byteValue + 256
+        }
+        text = text + String.fromCharCode(byteValue)
+        offset = offset + 1
+    }
+    return text
+}
+
+pub fun seen_error_set(subsystem: Int, code: Int, message: String) {
+    // The runtime copies the C string before returning.
+    unsafe { seen_error_set_cstr(subsystem, code, message.toCString() as Int) }
+}
+
+pub fun seen_error_message() r: String {
+    // The runtime's message buffer holds seen_error_message_len() bytes.
+    unsafe { return seen_error_copy_c_string(seen_error_message_ptr(), seen_error_message_len()) }
+}

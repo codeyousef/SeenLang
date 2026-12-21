@@ -1,0 +1,213 @@
+// Reusable smooth voxel extraction and LOD transition helpers.
+
+pub let SEEN_RENDER_SMOOTH_EXTRACT_BLOCKY = 0
+pub let SEEN_RENDER_SMOOTH_EXTRACT_SURFACE_NETS = 1
+
+pub fun seen_render_smooth_corner_bit(mask: Int, corner: Int) r: Int {
+    var divisor = 1
+    var i = 0
+    while i < corner {
+        divisor = divisor * 2
+        i = i + 1
+    }
+    let shifted = mask / divisor
+    return shifted - (shifted / 2) * 2
+}
+
+pub fun seen_render_smooth_mask_is_mixed(mask: Int) r: Int {
+    if mask <= 0 {
+        return 0
+    }
+    if mask >= 255 {
+        return 0
+    }
+    return 1
+}
+
+pub fun seen_render_smooth_corner_x(corner: Int) r: Float {
+    if corner == 1 { return 1.0 }
+    if corner == 3 { return 1.0 }
+    if corner == 5 { return 1.0 }
+    if corner == 7 { return 1.0 }
+    return 0.0
+}
+
+pub fun seen_render_smooth_corner_y(corner: Int) r: Float {
+    if corner == 2 { return 1.0 }
+    if corner == 3 { return 1.0 }
+    if corner == 6 { return 1.0 }
+    if corner == 7 { return 1.0 }
+    return 0.0
+}
+
+pub fun seen_render_smooth_corner_z(corner: Int) r: Float {
+    if corner >= 4 {
+        return 1.0
+    }
+    return 0.0
+}
+
+pub fun seen_render_smooth_edge_corner_a(edge: Int) r: Int {
+    if edge == 0 { return 0 }
+    if edge == 1 { return 2 }
+    if edge == 2 { return 4 }
+    if edge == 3 { return 6 }
+    if edge == 4 { return 0 }
+    if edge == 5 { return 1 }
+    if edge == 6 { return 4 }
+    if edge == 7 { return 5 }
+    if edge == 8 { return 0 }
+    if edge == 9 { return 1 }
+    if edge == 10 { return 2 }
+    if edge == 11 { return 3 }
+    return 0
+}
+
+pub fun seen_render_smooth_edge_corner_b(edge: Int) r: Int {
+    if edge == 0 { return 1 }
+    if edge == 1 { return 3 }
+    if edge == 2 { return 5 }
+    if edge == 3 { return 7 }
+    if edge == 4 { return 2 }
+    if edge == 5 { return 3 }
+    if edge == 6 { return 6 }
+    if edge == 7 { return 7 }
+    if edge == 8 { return 4 }
+    if edge == 9 { return 5 }
+    if edge == 10 { return 6 }
+    if edge == 11 { return 7 }
+    return 0
+}
+
+pub fun seen_render_smooth_edge_axis(edge: Int) r: Int {
+    if edge < 4 { return 0 }
+    if edge < 8 { return 1 }
+    return 2
+}
+
+pub fun seen_render_smooth_edge_crosses(mask: Int, edge: Int) r: Int {
+    let a = seen_render_smooth_corner_bit(mask, seen_render_smooth_edge_corner_a(edge))
+    let b = seen_render_smooth_corner_bit(mask, seen_render_smooth_edge_corner_b(edge))
+    if a == b {
+        return 0
+    }
+    return 1
+}
+
+pub fun seen_render_smooth_edge_midpoint_x(edge: Int) r: Float {
+    let a = seen_render_smooth_edge_corner_a(edge)
+    let b = seen_render_smooth_edge_corner_b(edge)
+    return (seen_render_smooth_corner_x(a) + seen_render_smooth_corner_x(b)) * 0.5
+}
+
+pub fun seen_render_smooth_edge_midpoint_y(edge: Int) r: Float {
+    let a = seen_render_smooth_edge_corner_a(edge)
+    let b = seen_render_smooth_edge_corner_b(edge)
+    return (seen_render_smooth_corner_y(a) + seen_render_smooth_corner_y(b)) * 0.5
+}
+
+pub fun seen_render_smooth_edge_midpoint_z(edge: Int) r: Float {
+    let a = seen_render_smooth_edge_corner_a(edge)
+    let b = seen_render_smooth_edge_corner_b(edge)
+    return (seen_render_smooth_corner_z(a) + seen_render_smooth_corner_z(b)) * 0.5
+}
+
+pub fun seen_render_smooth_surface_net_vertex_x(mask: Int) r: Float {
+    var sum = 0.0
+    var count = 0
+    var edge = 0
+    while edge < 12 {
+        if seen_render_smooth_edge_crosses(mask, edge) == 1 {
+            sum = sum + seen_render_smooth_edge_midpoint_x(edge)
+            count = count + 1
+        }
+        edge = edge + 1
+    }
+    if count <= 0 {
+        return 0.5
+    }
+    return sum / (count as Float)
+}
+
+pub fun seen_render_smooth_surface_net_vertex_y(mask: Int) r: Float {
+    var sum = 0.0
+    var count = 0
+    var edge = 0
+    while edge < 12 {
+        if seen_render_smooth_edge_crosses(mask, edge) == 1 {
+            sum = sum + seen_render_smooth_edge_midpoint_y(edge)
+            count = count + 1
+        }
+        edge = edge + 1
+    }
+    if count <= 0 {
+        return 0.5
+    }
+    return sum / (count as Float)
+}
+
+pub fun seen_render_smooth_surface_net_vertex_z(mask: Int) r: Float {
+    var sum = 0.0
+    var count = 0
+    var edge = 0
+    while edge < 12 {
+        if seen_render_smooth_edge_crosses(mask, edge) == 1 {
+            sum = sum + seen_render_smooth_edge_midpoint_z(edge)
+            count = count + 1
+        }
+        edge = edge + 1
+    }
+    if count <= 0 {
+        return 0.5
+    }
+    return sum / (count as Float)
+}
+
+pub fun seen_render_smooth_surface_normal_x(mask: Int) r: Float {
+    let neg = seen_render_smooth_corner_bit(mask, 0) + seen_render_smooth_corner_bit(mask, 2) + seen_render_smooth_corner_bit(mask, 4) + seen_render_smooth_corner_bit(mask, 6)
+    let pos = seen_render_smooth_corner_bit(mask, 1) + seen_render_smooth_corner_bit(mask, 3) + seen_render_smooth_corner_bit(mask, 5) + seen_render_smooth_corner_bit(mask, 7)
+    return (neg - pos) as Float
+}
+
+pub fun seen_render_smooth_surface_normal_y(mask: Int) r: Float {
+    let neg = seen_render_smooth_corner_bit(mask, 0) + seen_render_smooth_corner_bit(mask, 1) + seen_render_smooth_corner_bit(mask, 4) + seen_render_smooth_corner_bit(mask, 5)
+    let pos = seen_render_smooth_corner_bit(mask, 2) + seen_render_smooth_corner_bit(mask, 3) + seen_render_smooth_corner_bit(mask, 6) + seen_render_smooth_corner_bit(mask, 7)
+    return (neg - pos) as Float
+}
+
+pub fun seen_render_smooth_surface_normal_z(mask: Int) r: Float {
+    let neg = seen_render_smooth_corner_bit(mask, 0) + seen_render_smooth_corner_bit(mask, 1) + seen_render_smooth_corner_bit(mask, 2) + seen_render_smooth_corner_bit(mask, 3)
+    let pos = seen_render_smooth_corner_bit(mask, 4) + seen_render_smooth_corner_bit(mask, 5) + seen_render_smooth_corner_bit(mask, 6) + seen_render_smooth_corner_bit(mask, 7)
+    return (neg - pos) as Float
+}
+
+pub fun seen_render_smooth_lod_transition_needed(lodA: Int, lodB: Int) r: Int {
+    if lodA < 0 { return 0 }
+    if lodB < 0 { return 0 }
+    if lodA == lodB { return 0 }
+    return 1
+}
+
+pub fun seen_render_smooth_lod_morph_weight(distance: Float, startDistance: Float, endDistance: Float) r: Float {
+    if endDistance <= startDistance {
+        return 1.0
+    }
+    if distance <= startDistance {
+        return 0.0
+    }
+    if distance >= endDistance {
+        return 1.0
+    }
+    return (distance - startDistance) / (endDistance - startDistance)
+}
+
+pub fun seen_render_smooth_transition_band_cells(lodA: Int, lodB: Int) r: Int {
+    var delta = lodA - lodB
+    if delta < 0 {
+        delta = 0 - delta
+    }
+    if delta <= 0 {
+        return 0
+    }
+    return delta * 2
+}

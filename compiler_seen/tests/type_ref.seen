@@ -61,6 +61,12 @@ fun errorUnionNormalizationBoundaries() r: Bool {
 }
 
 fun structuralNullableRoundTrips() r: Bool {
+    // The trait of a trait object is never null; the object may be.
+    let object = parseTypeRef("dyn Trait?")
+    if not object.valid or not object.nullable or object.arguments[0].nullable or
+        object.canonical() != "dyn Trait?" { return false }
+    let groupedObject = parseTypeRef("(dyn Trait)?")
+    if not groupedObject.valid or groupedObject.canonical() != "dyn Trait?" { return false }
     let childNullableCallback = parseTypeRef("(Int) -> Int?")
     if not childNullableCallback.valid or childNullableCallback.nullable or
         not childNullableCallback.arguments[1].nullable { return false }
@@ -70,8 +76,8 @@ fun structuralNullableRoundTrips() r: Bool {
     if not callback.valid or callback.kind != "function" or not callback.nullable or
         not callback.arguments[1].nullable or
         callback.canonical() != childNullableCallback.canonical() { return false }
-    let forms = ["*Payload?", "*const Payload?", "dyn Trait?"]
-    let expected = ["(*Payload?)?", "(*const Payload?)?", "(dyn Trait?)?"]
+    let forms = ["*Payload?", "*const Payload?"]
+    let expected = ["(*Payload?)?", "(*const Payload?)?"]
     var i = 0
     while i < forms.length() {
         let structural = parseTypeRef(forms[i])

@@ -5,6 +5,12 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 COMPILER="${COMPILER:-$ROOT/compiler_seen/target/seen}"
+CAPPED_ENTRY="$ROOT/scripts/run_capped_regression.sh"
+SCOPE=seen-inline-struct-arrays
+if [ "${SEEN_CAPPED_REGRESSION_ACTIVE:-0}" != "1" ]; then
+    exec bash "$CAPPED_ENTRY" "$SCOPE" --compiler "$COMPILER" -- bash "$0" "$@"
+fi
+bash "$CAPPED_ENTRY" --verify-active "$SCOPE" --compiler "$COMPILER"
 ATTESTED="$ROOT/scripts/run_attested_seen.sh"
 mkdir -p "$ROOT/.seen/agent-tools"
 WORK="$(mktemp -d "$ROOT/.seen/agent-tools/inline-struct-arrays.XXXXXX")"

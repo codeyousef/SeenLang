@@ -1,3 +1,6 @@
+import typechecker.semantic_registry.{semanticReceiverIsDirect}
+import codegen.ir_codegen_state.{codegenStructNames}
+import codegen.ir_codegen_state.{codegenStructMethodNames}
 import codegen.native_symbol_names.{nativeSymbolNameIsTakenImpl}
 import typechecker.ownership_rules.{conventionForParameter, conventionForResult, conventionTableWord, functionResultHasBorrowedNullablePayload}
 import typechecker.safety_mode.{moduleOnUnmigratedList}
@@ -187,6 +190,15 @@ fun moduleOwnedGeneratedFunctionSymbolImpl(name: String) r: String {
     return g_moduleFunctionNamespace + name
 }
 
+// Does `fn` take its typed receiver as the first argument of an ordinary
+// call (semanticFunctionTakesDirectReceiver)?
+fun functionReceiverIsDirectImpl(fn: FunctionNode) r: Bool {
+    if fn.params.length() == 0 or fn.params[0].name != "this" or
+        g_moduleFunctionOwner.startsWith("seen_std.src.str.string") { return false }
+    let spelled: String = fn.params[0].paramType.typeName
+    return semanticReceiverIsDirect(g_moduleFunctionBindingRegistry, spelled, g_moduleFunctionOwner, 0)
+}
+
 fun declaredModuleFreeFunctionSymbolImpl(fn: FunctionNode) r: String {
     if moduleFunctionKeepsNativeAbiImpl(fn) { return fn.name }
     let canonical = semanticCanonicalDeclaration(g_moduleFunctionOwner,
@@ -298,8 +310,12 @@ fun registerModuleFreeFunctionDeclarationImpl(fn: FunctionNode) r: Void {
 }
 
 fun moduleFreeFunctionShadowsNativeLibraryImpl(name: String) r: Bool {
+    // str.string implements the runtime's own text functions (`contains`,
+    // `trim`), which no system library has. Every other standard module
+    // keeps off the C library's names too: a shared library that exports
+    // math.seen's `log` would replace libm's in the whole process.
     return g_moduleFunctionOwner != "" and
-        not g_moduleFunctionOwner.startsWith("seen_std.") and
+        g_moduleFunctionOwner != "seen_std.src.str.string" and
         nativeSymbolNameIsTakenImpl(name)
 }
 
@@ -363,6 +379,16 @@ fun moduleWrittenParameterConventionImpl(callee: String, slot: Int) r: String {
         i = i + 1
     }
     return ""
+}
+
+// Whether a value of this type is copied. A type of the module is written
+// there by its bare name (an enum, a data struct); the registry knows it by
+// its full one, and answered "not copied" for the bare spelling.
+fun moduleTypeIsCopyImpl(spelling: String) r: Bool {
+    var identity = semanticClosedTypeIdentity(moduleFunctionBindingRegistryImpl(),
+        g_moduleFunctionOwner, spelling)
+    if identity == "" { identity = spelling }
+    return ownershipTypeIsCopy(g_moduleFunctionBindingRegistry, g_moduleFunctionOwner, identity) == 1
 }
 
 // A written Copy ref denotes the actual caller slot. Inferred ref of an
@@ -851,12 +877,63 @@ fun moduleClassUsesInheritanceDescriptorImpl(className: String) r: Bool {
     return true
 }
 
+// The struct rows of the module's classes and of their superclasses, in step
+// and separated by `|`: a closed generic parent by its instance row.
+var g_moduleParentRowChildren: String = ""
+var g_moduleParentRowNames: String = ""
+
+fun setModuleParentRows(children: String, parents: String) r: Void {
+    g_moduleParentRowChildren = children
+    g_moduleParentRowNames = parents
+}
+
+fun moduleParentRow(child: String) r: String {
+    let children = g_moduleParentRowChildren.split("|")
+    let index = children.indexOf(child)
+    if index < 0 { return "" }
+    let parents = g_moduleParentRowNames.split("|")
+    let parent: String = parents[index]
+    // An instance row keeps only its `__seen_module_...` name, never the
+    // module prefix of the spelling it was recorded with.
+    let qualified = parent.lastIndexOf("::")
+    if qualified >= 0 and parent.substring(qualified + 2, parent.length()).startsWith("__seen_module_") {
+        return parent.substring(qualified + 2, parent.length())
+    }
+    if qualified < 0 { return parent }
+    let names = codegenStructNames()
+    let row = modulePhysicalClassRowImpl(parent, names)
+    if row < 0 { return parent }
+    return names[row]
+}
+
+// The row of the nearest superclass of `child` that declares `method`; ""
+// when `child` declares it itself.
+fun moduleInheritedMethodRow(child: String, method: String, structNames: Array<String>) r: String {
+    let declaring = codegenStructMethodNames()
+    var row = child
+    var depth = 0
+    while row != "" and depth < 64 {
+        var index = structNames.length() - 1
+        while index >= 0 and structNames[index] != row { index = index - 1 }
+        if index >= 0 and index < declaring.length() and ("," + declaring[index] + ",").contains("," + method + ",") {
+            return if row == child { "" } else { row }
+        }
+        row = moduleParentRow(row)
+        depth = depth + 1
+    }
+    return ""
+}
+
 // Semantic receiver identity selects the actual method declaration; its
 // registered physical owner selects the already emitted native symbol. A
 // canonical type spelling is never itself proof of a native symbol spelling.
 fun modulePhysicalInstanceMethodSymbolImpl(receiverType: String, method: String,
     structNames: Array<String>) r: String {
     if g_moduleFunctionBindingsActive == 0 { return "" }
+    if receiverType.startsWith("__seen_module_") {
+        let inherited = moduleInheritedMethodRow(receiverType, method, structNames)
+        if inherited != "" { return inherited + "_" + method }
+    }
     var receiverOwner = ""
     let closed = moduleClosedTypeIdentityImpl(receiverType, g_moduleFunctionOwner)
     if closed != "" {
@@ -894,12 +971,16 @@ fun modulePhysicalInstanceMethodSymbolImpl(receiverType: String, method: String,
     if not canonical.endsWith(suffix) { return "" }
     let owner = canonical.substring(0, canonical.length() - suffix.length())
     // A method inherited from a generic parent (`Named extends Wrapper<String>`)
-    // is reached through the receiver's own thunk, which forwards to the
-    // closed parent instance; the open template's erased body has other types.
+    // is the method of the closed parent instance; the open template's erased
+    // body has other types.
     if owner != receiverOwner and
         g_moduleFunctionBindingRegistry.genericParameterCountForOwner(owner) > 0 {
         let receiverRow = modulePhysicalClassRowImpl(receiverOwner, structNames)
-        if receiverRow >= 0 { return structNames[receiverRow] + "_" + method }
+        if receiverRow >= 0 {
+            let inherited = moduleInheritedMethodRow(structNames[receiverRow], method, structNames)
+            if inherited != "" { return inherited + "_" + method }
+            return structNames[receiverRow] + "_" + method
+        }
     }
     let row = modulePhysicalClassRowImpl(owner, structNames)
     if row < 0 { return "" }

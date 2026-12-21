@@ -758,7 +758,7 @@ class SeenLexer {
     ///
     Scans a double-quoted string literal, handling escape sequences (\n, \t, etc.)
     and string interpolation ("{expr}"). Interpolation detection uses lookahead:
-    a lone '{' followed by an identifier-start char AND a matching '}' before the
+    a lone '{' followed by the start of a value AND a matching '}' before the
     closing '"' triggers interpolation mode. "{{" is an escaped literal '{'.
     CAVEAT: "{identifier" without closing "}" is treated as literal text, but
     "{" followed by space (e.g. "{ i64, ptr }") also stays literal.
@@ -804,31 +804,12 @@ class SeenLexer {
                     valueBuilder.append("{")
                 } else {
                     // Check if what follows looks like the start of an expression
-                    let nextChar = getCurrentChar()
-                    let isIdentStart = isAlpha(nextChar) or nextChar == '_'
-                    if isIdentStart {
+                    if interpolationValueStartsAt(0) {
                         ///
                         Look ahead for closing } before next "
                         If no } found before ", treat { as literal (not interpolation)
                         ///
-                        var scanOff = 0
-                        var scanFoundClose = 0
-                        var scanDone = 0
-                        while scanDone == 0 {
-                            let sc = peekChar(scanOff)
-                            if sc == '}' {
-                                scanFoundClose = 1
-                                scanDone = 1
-                            }
-                            if sc == '"' {
-                                scanDone = 1
-                            }
-                            if scanOff > 500 {
-                                scanDone = 1
-                            }
-                            scanOff = scanOff + 1
-                        }
-                        if scanFoundClose == 1 {
+                        if interpolationCloses(0) {
                             hasInterpolation = true
                             break
                         }
@@ -1051,6 +1032,7 @@ class SeenLexer {
         }
         var currentPart = ""
         var inExpression = false
+        var hasValue = false
         var braceLevel = 0
         
         while this.position < this.source.length() {
@@ -1087,10 +1069,12 @@ class SeenLexer {
             }
             if ch == '{' and !inExpression {
                 // Start of interpolation expression
-                if currentPart.length() > 0 {
+                // Two values always have a text between them, if an empty one.
+                if currentPart.length() > 0 or hasValue {
                     emitToken(SeenTokenType.InterpolatedStringMiddle, currentPart, currentPart.length())
                     currentPart = ""
                 }
+                hasValue = true
                 inExpression = true
                 braceLevel = 1
                 advance()
@@ -1132,20 +1116,141 @@ class SeenLexer {
         }
     }
     
-    // At a '{' inside a string: an identifier start follows and a '}' comes
+    // `{name`, `{(a + b)` and `{-a` start a value. Other text behind a brace
+    // (`{ `, `{1`, `{!`) is text.
+    fun interpolationValueStartsAt(offset: Int) r: Bool {
+        let next = peekChar(offset)
+        if next == '(' { return true }
+        if next == '-' {
+            let negated = peekChar(offset + 1)
+            return isAlpha(negated) or negated == '_' or negated == '('
+        }
+        return isAlpha(next) or next == '_'
+    }
+
+    // At a '{' inside a string: a value starts behind it and a '}' comes
     // before the closing quote (the first scan's interpolation rule).
     fun interpolationOpensAtBrace() r: Bool {
-        let next = peekChar(1)
-        if not (isAlpha(next) or next == '_') { return false }
-        var offset = 1
-        while offset <= 501 {
+        if not interpolationValueStartsAt(1) { return false }
+        return interpolationCloses(1)
+    }
+
+    // Whether the value starting at `first` reaches its '}' before the
+    // string ends; strings inside the value are stepped over.
+    fun interpolationCloses(first: Int) r: Bool {
+        var offset = first
+        while offset <= first + 500 and this.position + offset < this.source.length() {
             let scanned = peekChar(offset)
             if scanned == '}' { return true }
-            if scanned == '"' { return false }
-            if this.position + offset >= this.source.length() { return false }
-            offset = offset + 1
+            let width = interpolationQuoteWidth(this.position + first, this.position + offset)
+            if width > 0 {
+                let inner = interpolationInnerStringEnd(this.position + offset, width)
+                if inner < 0 { return false }
+                offset = inner - this.position
+            } else {
+                if scanned == '"' { return false }
+                offset = offset + 1
+            }
         }
         return false
+    }
+
+    // Width of the quote that opens a string inside an interpolated value:
+    // 2 for `\"`, 1 for a bare `"`, 0 when the quote at `quote` is not one.
+    // It must stand where the value needs an operand (`{f(\"a\")}`). A bare
+    // quote also ends the outer string, as in "{f(" + x + ")}", unless what
+    // follows it could never follow a finished string.
+    fun interpolationQuoteWidth(start: Int, quote: Int) r: Int {
+        var width = 0
+        let first = this.source.byteAt(quote)
+        if first == '"' { width = 1 }
+        else if first.toInt() == 92 and quote + 1 < this.source.length() and
+            this.source.byteAt(quote + 1) == '"' { width = 2 }
+        if width == 0 { return 0 }
+        var before = quote - 1
+        while before >= start and this.source.byteAt(before) == ' ' { before = before - 1 }
+        if before < start { return 0 }
+        let last = this.source.byteAt(before)
+        var operand = last == '(' or last == ',' or last == '[' or last == '+' or last == '=' or
+            last == '<' or last == '>'
+        if last == ':' {
+            operand = this.source.byteAt(before - 1) == '?' or interpolationDepthAt(start, before) > 0
+        }
+        if last == '?' { operand = this.source.byteAt(before - 1) == '?' }
+        if last == ',' { operand = interpolationDepthAt(start, before) > 0 }
+        if not operand { return 0 }
+        if width == 2 { return 2 }
+        if quote + 1 >= this.source.length() { return 0 }
+        // Behind an inner string the value is certainly still open.
+        var earlier = start
+        while earlier < quote {
+            if this.source.byteAt(earlier) == '"' { return 1 }
+            earlier = earlier + 1
+        }
+        let after = this.source.byteAt(quote + 1)
+        if isAlphaNumeric(after) or after == '_' or after == '"' or after == '{' or after == '(' or
+            after == '#' or after == '$' or after == '@' or after.toInt() == 39 or
+            after.toInt() == 92 { return 1 }
+        return 0
+    }
+
+    // Open parentheses and brackets of the value between two positions.
+    fun interpolationDepthAt(start: Int, end: Int) r: Int {
+        var depth = 0
+        var i = start
+        while i < end {
+            let ch = this.source.byteAt(i)
+            if ch == '(' or ch == '[' { depth = depth + 1 }
+            if ch == ')' or ch == ']' { depth = depth - 1 }
+            i = i + 1
+        }
+        return depth
+    }
+
+    // The position behind the closing quote of an inner string, -1 if none.
+    fun interpolationInnerStringEnd(quote: Int, width: Int) r: Int {
+        var i = quote + width
+        while i < this.source.length() and i < quote + 500 {
+            let ch = this.source.byteAt(i)
+            if ch.toInt() == 10 { return -1 }
+            if ch == '"' { return if width == 1 { i + 1 } else { -1 } }
+            if ch.toInt() == 92 {
+                if width == 2 and i + 1 < this.source.length() and this.source.byteAt(i + 1) == '"' {
+                    return i + 2
+                }
+                i = i + 1
+            }
+            i = i + 1
+        }
+        return -1
+    }
+
+    // `\"text\"` inside an interpolated value.
+    fun handleEscapedInnerString() r: Void {
+        let startPos = this.position
+        advance()
+        advance()
+        let text = StringBuilder.new()
+        while this.position < this.source.length() {
+            let ch = getCurrentChar()
+            if ch.toInt() == 92 {
+                if peekChar(1) == '"' {
+                    advance()
+                    advance()
+                    break
+                }
+                text.append(readEscapeSequence(false, "Unterminated string literal"))
+                continue
+            }
+            if (ch == '{' and peekChar(1) == '{') or (ch == '}' and peekChar(1) == '}') { advance() }
+            else if ch == '{' and interpolationValueStartsAt(1) {
+                emitToken(SeenTokenType.Error,
+                    "A string inside an interpolated value cannot interpolate again; bind it to a local first", 1)
+            }
+            text.append(this.source.substring(this.position, this.position + 1))
+            advance()
+        }
+        emitToken(SeenTokenType.StringLiteral, text.toString(), this.position - startPos)
     }
 
     fun parseInterpolationExpression() r: Void {
@@ -1155,10 +1260,40 @@ class SeenLexer {
         IMPORTANT: Do NOT emit tokens for {} as they are handled by caller
         ///
 
+        var depth = 0
+        let valueStart = this.position
         while this.position < this.source.length() {
             let ch = getCurrentChar()
-            if ch == '}' or ch == '"' {
+            if ch == '"' or ch.toInt() == 92 {
+                let width = interpolationQuoteWidth(valueStart, this.position)
+                if width == 2 {
+                    handleEscapedInnerString()
+                    continue
+                }
+                if width == 1 {
+                    handleStringLiteral()
+                    continue
+                }
+            }
+            if ch == '"' or (ch == '}' and depth == 0) {
                 break
+            }
+            // `{Point{x: 1}}`: braces inside the value are the value's own.
+            if ch == '{' {
+                depth = depth + 1
+                emitToken(SeenTokenType.LeftBrace, "{", 1)
+                advance()
+                continue
+            }
+            if ch == '}' {
+                depth = depth - 1
+                emitToken(SeenTokenType.RightBrace, "}", 1)
+                advance()
+                continue
+            }
+            if ch.toInt() == 39 {
+                handleCharLiteral()
+                continue
             }
             // Recursively tokenize the expression
             if isAlpha(ch) or ch == '_' {
@@ -1225,24 +1360,24 @@ class SeenLexer {
         var isFloat = false
 
         // Handle different number formats
-        if getCurrentChar() == '0' and (peekChar(1) == 'x' or peekChar(1) == 'X') {
+        if getCurrentChar() == '0' and (peekChar(1) == 'x' or peekChar(1) == 'X') and isHexDigit(peekChar(2)) {
             // Hexadecimal
             advance() // Skip '0'
             advance() // Skip 'x'
             valueBuilder.append("0x")
 
-            while isHexDigit(getCurrentChar()) {
-                valueBuilder.append(getCurrentChar().toString())
+            while isHexDigit(getCurrentChar()) or getCurrentChar() == '_' {
+                if getCurrentChar() != '_' { valueBuilder.append(getCurrentChar().toString()) }
                 advance()
             }
-        } else if getCurrentChar() == '0' and (peekChar(1) == 'b' or peekChar(1) == 'B') {
+        } else if getCurrentChar() == '0' and (peekChar(1) == 'b' or peekChar(1) == 'B') and isBinaryDigit(peekChar(2)) {
             // Binary
             advance() // Skip '0'
             advance() // Skip 'b'
             valueBuilder.append("0b")
 
-            while isBinaryDigit(getCurrentChar()) {
-                valueBuilder.append(getCurrentChar().toString())
+            while isBinaryDigit(getCurrentChar()) or getCurrentChar() == '_' {
+                if getCurrentChar() != '_' { valueBuilder.append(getCurrentChar().toString()) }
                 advance()
             }
         } else {
@@ -1269,7 +1404,9 @@ class SeenLexer {
             }
 
             // Check for scientific notation
-            if getCurrentChar() == 'e' or getCurrentChar() == 'E' {
+            let signedExponent = peekChar(1) == '+' or peekChar(1) == '-'
+            if (getCurrentChar() == 'e' or getCurrentChar() == 'E') and
+                (isDigit(peekChar(1)) or (signedExponent and isDigit(peekChar(2)))) {
                 isFloat = true
                 valueBuilder.append(getCurrentChar().toString())
                 advance()

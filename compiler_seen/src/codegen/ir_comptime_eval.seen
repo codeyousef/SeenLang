@@ -1,13 +1,63 @@
-import simd.ir_types.{simdBuiltinWidthBits, simdMaskLanes}
-///
-Compile-time expression evaluation helpers
-Extracted from ir_type_mapping.seen
-///
+// ir_comptime_eval.seen - the value of an expression known while compiling.
+//
+// One evaluator for the checker and code generation. A ConstantScope says what
+// each name in scope is: a constant with its value, a value fixed before the
+// program runs but not here ("late": a comptime parameter, an immutable
+// global), or an ordinary run-time value.
 
 import parser.real_parser.{ParserExpressionNode}
-import codegen.ir_type_info.{findStructIdx}
 import codegen.ir_comptime_target.{getComptimeTargetName, comptimeTargetIsX86_64, comptimeTargetIsAarch64, comptimeTargetIsRiscv64}
-import codegen.ir_codegen_state.{codegenStructNames, codegenStructFieldNames, codegenStructFieldTypes}
+import simd.ir_types.{simdBuiltinWidthBits, simdMaskLanes}
+
+// kind: "Int", "Bool", "String", "late", or "" when the value is not known.
+class ConstantValue {
+    let kind: String
+    let number: Int
+    let text: String
+}
+
+fun constantUnknown() r: ConstantValue { return ConstantValue{ kind: "", number: 0, text: "" } }
+
+fun constantLate() r: ConstantValue { return ConstantValue{ kind: "late", number: 0, text: "" } }
+
+fun constantInt(value: Int) r: ConstantValue { return ConstantValue{ kind: "Int", number: value, text: "" } }
+
+fun constantText(value: String) r: ConstantValue { return ConstantValue{ kind: "String", number: 0, text: value } }
+
+fun constantBool(value: Bool) r: ConstantValue {
+    return ConstantValue{ kind: "Bool", number: if value { 1 } else { 0 }, text: "" }
+}
+
+class ConstantScope {
+    var names: Array<String>
+    var values: Array<ConstantValue>
+
+    static fun new() r: ConstantScope {
+        return ConstantScope{ names: Array<String>(), values: Array<ConstantValue>() }
+    }
+
+    fun define(name: String, value: ConstantValue) r: Void {
+        this.names.push(name)
+        this.values.push(value)
+    }
+
+    // The innermost binding of the name, or -1.
+    fun find(name: String) r: Int {
+        var i = this.names.length() - 1
+        while i >= 0 {
+            if this.names[i] == name { return i }
+            i = i - 1
+        }
+        return -1
+    }
+
+    fun leave(mark: Int) r: Void {
+        while this.names.length() > mark {
+            let name = this.names.pop()
+            let value = this.values.pop()
+        }
+    }
+}
 
 fun parseSimpleIntImpl(s: String) r: Int {
     if s == "" { return -9999999 }
@@ -31,174 +81,11 @@ fun parseSimpleIntImpl(s: String) r: Int {
     return result
 }
 
-// Look up a comptime variable value from pipe-delimited parallel arrays
-fun lookupComptimeVarImpl(name: String, comptimeNames: String, comptimeValues: String, comptimeCount: Int) r: Int {
-    if comptimeCount == 0 or name == "" { return -9999999 }
-    var searchPos = 0
-    var idx = 0
-    while idx < comptimeCount {
-        var ctName = ""
-        var nextPipe = comptimeNames.indexOf("|", searchPos)
-        if nextPipe < 0 {
-            ctName = comptimeNames.substring(searchPos, comptimeNames.length())
-        } else {
-            ctName = comptimeNames.substring(searchPos, nextPipe)
-            searchPos = nextPipe + 1
-        }
-        if ctName == name {
-            // Found — extract value at same index
-            var valSearchPos = 0
-            var valIdx = 0
-            while valIdx < idx {
-                var vp = comptimeValues.indexOf("|", valSearchPos)
-                if vp >= 0 { valSearchPos = vp + 1 }
-                valIdx = valIdx + 1
-            }
-            var valStr = ""
-            var valEnd = comptimeValues.indexOf("|", valSearchPos)
-            if valEnd < 0 {
-                valStr = comptimeValues.substring(valSearchPos, comptimeValues.length())
-            } else {
-                valStr = comptimeValues.substring(valSearchPos, valEnd)
-            }
-            return parseSimpleIntImpl(valStr)
-        }
-        idx = idx + 1
-    }
-    return -9999999
-}
-
-// Look up a comptime string variable
-fun lookupComptimeStrVarImpl(name: String, comptimeStrNames: String, comptimeStrValues: String, comptimeStrCount: Int) r: String {
-    if comptimeStrCount == 0 or name == "" { return "__EVAL_FAIL__" }
-    var searchPos = 0
-    var valPos = 0
-    var idx = 0
-    while idx < comptimeStrCount {
-        var curName = ""
-        var nextPipe = comptimeStrNames.indexOf("|", searchPos)
-        if nextPipe < 0 {
-            curName = comptimeStrNames.substring(searchPos, comptimeStrNames.length())
-        } else {
-            curName = comptimeStrNames.substring(searchPos, nextPipe)
-            searchPos = nextPipe + 1
-        }
-        var curVal = ""
-        var nextValPipe = comptimeStrValues.indexOf("|", valPos)
-        if nextValPipe < 0 {
-            curVal = comptimeStrValues.substring(valPos, comptimeStrValues.length())
-        } else {
-            curVal = comptimeStrValues.substring(valPos, nextValPipe)
-            valPos = nextValPipe + 1
-        }
-        if curName == name {
-            return curVal
-        }
-        idx = idx + 1
-    }
-    return "__EVAL_FAIL__"
-}
-
-fun ensureComptimeStringBoxValue(box: Array<String>) r: Void {
-    if box.length() == 0 {
-        box.push("")
-    }
-}
-
-fun ensureComptimeIntBoxValue(box: Array<Int>) r: Void {
-    if box.length() == 0 {
-        box.push(0)
-    }
-}
-
-fun updateComptimeVarStateImpl(name: String, value: Int, comptimeNames: String,
-    comptimeValuesBox: Array<String>, comptimeCount: Int) r: Void {
-
-    ensureComptimeStringBoxValue(comptimeValuesBox)
-    if comptimeCount == 0 {
-        return
-    }
-    var newValues = ""
-    var searchPos = 0
-    var valPos = 0
-    var idx = 0
-    while idx < comptimeCount {
-        var curName = ""
-        var nextPipe = comptimeNames.indexOf("|", searchPos)
-        if nextPipe < 0 {
-            curName = comptimeNames.substring(searchPos, comptimeNames.length())
-        } else {
-            curName = comptimeNames.substring(searchPos, nextPipe)
-            searchPos = nextPipe + 1
-        }
-        var curVal = ""
-        var nextValPipe = comptimeValuesBox[0].indexOf("|", valPos)
-        if nextValPipe < 0 {
-            curVal = comptimeValuesBox[0].substring(valPos,
-                comptimeValuesBox[0].length())
-        } else {
-            curVal = comptimeValuesBox[0].substring(valPos, nextValPipe)
-            valPos = nextValPipe + 1
-        }
-        if idx > 0 {
-            newValues = newValues + "|"
-        }
-        if curName == name {
-            newValues = newValues + value.toString()
-        } else {
-            newValues = newValues + curVal
-        }
-        idx = idx + 1
-    }
-    comptimeValuesBox[0] = newValues
-}
-
-fun registerComptimeVarStateImpl(name: String, value: Int,
-    comptimeNamesBox: Array<String>, comptimeValuesBox: Array<String>,
-    comptimeCountBox: Array<Int>) r: Void {
-
-    ensureComptimeStringBoxValue(comptimeNamesBox)
-    ensureComptimeStringBoxValue(comptimeValuesBox)
-    ensureComptimeIntBoxValue(comptimeCountBox)
-
-    let existingVal = lookupComptimeVarImpl(name, comptimeNamesBox[0],
-        comptimeValuesBox[0], comptimeCountBox[0])
-    if existingVal != -9999999 {
-        updateComptimeVarStateImpl(name, value, comptimeNamesBox[0],
-            comptimeValuesBox, comptimeCountBox[0])
-        return
-    }
-    if comptimeCountBox[0] > 0 {
-        comptimeNamesBox[0] = comptimeNamesBox[0] + "|"
-        comptimeValuesBox[0] = comptimeValuesBox[0] + "|"
-    }
-    comptimeNamesBox[0] = comptimeNamesBox[0] + name
-    comptimeValuesBox[0] = comptimeValuesBox[0] + value.toString()
-    comptimeCountBox[0] = comptimeCountBox[0] + 1
-}
-
-fun registerComptimeStrVarStateImpl(name: String, value: String,
-    comptimeStrNamesBox: Array<String>, comptimeStrValuesBox: Array<String>,
-    comptimeStrCountBox: Array<Int>) r: Void {
-
-    ensureComptimeStringBoxValue(comptimeStrNamesBox)
-    ensureComptimeStringBoxValue(comptimeStrValuesBox)
-    ensureComptimeIntBoxValue(comptimeStrCountBox)
-
-    if comptimeStrCountBox[0] > 0 {
-        comptimeStrNamesBox[0] = comptimeStrNamesBox[0] + "|"
-        comptimeStrValuesBox[0] = comptimeStrValuesBox[0] + "|"
-    }
-    comptimeStrNamesBox[0] = comptimeStrNamesBox[0] + name
-    comptimeStrValuesBox[0] = comptimeStrValuesBox[0] + value
-    comptimeStrCountBox[0] = comptimeStrCountBox[0] + 1
-}
-
 // Comptime sizeof for common types
 fun comptimeSizeofImpl(typeName: String) r: Int {
     if typeName == "Int" { return 8 }
     if typeName == "Float" { return 8 }
-    if typeName == "String" { return 8 }
+    if typeName == "String" { return 16 }
     if typeName == "Bool" { return 1 }
     if typeName == "Char" { return 8 }
     if typeName == "Int8" { return 1 }
@@ -218,265 +105,192 @@ fun comptimeSizeofImpl(typeName: String) r: Int {
     return -9999999
 }
 
-// Comptime type field count — look up struct by name, count comma-separated fields
-fun comptimeTypeFieldCountImpl(typeName: String, structNames: Array<String>, structFieldNames: Array<String>) r: Int {
-    let sIdx = findStructIdx(structNames, typeName)
-    if sIdx < 0 { return -9999999 }
-    let fieldsCsv = structFieldNames[sIdx]
-    if fieldsCsv == "" { return 0 }
-    var count = 1
-    var fci = 0
-    while fci < fieldsCsv.length() {
-        if fieldsCsv.byteAt(fci) == 44 {
-            count = count + 1
-        }
-        fci = fci + 1
+fun constantTargetProperty(name: String) r: ConstantValue {
+    if name == "pointerSize" { return constantInt(8) }
+    let activeTarget = getComptimeTargetName()
+    let isX86_64 = comptimeTargetIsX86_64(activeTarget)
+    let isAarch64 = comptimeTargetIsAarch64(activeTarget)
+    let isRiscv64 = comptimeTargetIsRiscv64(activeTarget)
+    if name == "isLinux" {
+        if activeTarget == "linux-x86_64" or activeTarget == "linux-arm64" or activeTarget == "linux-riscv64" { return constantBool(true) }
+        return constantBool(false)
     }
-    return count
+    if name == "isMacos" {
+        if activeTarget == "macos-arm64" or activeTarget == "macos-x86_64" { return constantBool(true) }
+        return constantBool(false)
+    }
+    if name == "isIos" {
+        if activeTarget == "ios-arm64" or activeTarget == "ios-sim-arm64" { return constantBool(true) }
+        return constantBool(false)
+    }
+    if name == "isWindows" {
+        if activeTarget == "windows-x86_64" { return constantBool(true) }
+        return constantBool(false)
+    }
+    if name == "isSimulator" {
+        if activeTarget == "ios-sim-arm64" { return constantBool(true) }
+        return constantBool(false)
+    }
+    if name == "isX86_64" {
+        if isX86_64 { return constantBool(true) }
+        return constantBool(false)
+    }
+    if name == "isAarch64" {
+        if isAarch64 { return constantBool(true) }
+        return constantBool(false)
+    }
+    if name == "isRiscv64" {
+        if isRiscv64 { return constantBool(true) }
+        return constantBool(false)
+    }
+    if name == "hasSSE2" {
+        if isX86_64 { return constantBool(true) }
+        return constantBool(false)
+    }
+    if name == "hasAVX2" { return constantBool(false) }
+    if name == "hasAVX512" { return constantBool(false) }
+    if name == "hasFMA" { return constantBool(false) }
+    if name == "hasNeon" {
+        if isAarch64 { return constantBool(true) }
+        return constantBool(false)
+    }
+    if name == "hasRVV" { return constantBool(false) }
+    return constantUnknown()
 }
 
-// Comptime type field name — get Nth field name from struct
-fun comptimeTypeFieldNameImpl(typeName: String, fieldIdx: Int, structNames: Array<String>, structFieldNames: Array<String>) r: String {
-    let sIdx = findStructIdx(structNames, typeName)
-    if sIdx < 0 { return "__EVAL_FAIL__" }
-    let fieldsCsv = structFieldNames[sIdx]
-    var pos = 0
-    var curIdx = 0
-    while pos < fieldsCsv.length() {
-        var nextComma = fieldsCsv.indexOf(",", pos)
-        if nextComma < 0 { nextComma = fieldsCsv.length() }
-        if curIdx == fieldIdx {
-            return fieldsCsv.substring(pos, nextComma)
-        }
-        pos = nextComma + 1
-        curIdx = curIdx + 1
-    }
-    return "__EVAL_FAIL__"
+fun constantName(expr: ParserExpressionNode) r: String {
+    if expr.literalValue != "" { return expr.literalValue }
+    return expr.variableName
 }
 
-// Comptime type field type — get Nth field type from struct
-fun comptimeTypeFieldTypeImpl(typeName: String, fieldIdx: Int, structNames: Array<String>, structFieldTypes: Array<String>) r: String {
-    let sIdx = findStructIdx(structNames, typeName)
-    if sIdx < 0 { return "__EVAL_FAIL__" }
-    let typesCsv = structFieldTypes[sIdx]
-    var pos = 0
-    var curIdx = 0
-    while pos < typesCsv.length() {
-        var nextComma = typesCsv.indexOf(",", pos)
-        if nextComma < 0 { nextComma = typesCsv.length() }
-        if curIdx == fieldIdx {
-            return typesCsv.substring(pos, nextComma)
-        }
-        pos = nextComma + 1
-        curIdx = curIdx + 1
-    }
-    return "__EVAL_FAIL__"
+fun constantIsVariable(expr: ParserExpressionNode) r: Bool {
+    return expr.kind == "Variable" or expr.kind == "VarExpr"
 }
 
-// Evaluate a constant expression as a string at compile time
-fun evaluateConstExprStrImpl(expr: ParserExpressionNode, comptimeNames: String, comptimeValues: String, comptimeCount: Int, comptimeStrNames: String, comptimeStrValues: String, comptimeStrCount: Int) r: String {
-    if expr.kind == "Literal" {
-        if expr.literalType == "String" {
-            return expr.literalValue
-        }
+fun constantBinary(operator: String, left: ConstantValue, right: ConstantValue) r: ConstantValue {
+    if left.kind == "" or right.kind == "" or left.kind == "late" or left.kind != right.kind {
+        return constantUnknown()
     }
-    if expr.kind == "Variable" or expr.kind == "VarExpr" {
-        let ctStrName = expr.literalValue
-        if ctStrName == "" {
-            return lookupComptimeStrVarImpl(expr.variableName, comptimeStrNames, comptimeStrValues, comptimeStrCount)
-        }
-        return lookupComptimeStrVarImpl(ctStrName, comptimeStrNames, comptimeStrValues, comptimeStrCount)
+    if left.kind == "String" {
+        if operator == "+" { return constantText(left.text + right.text) }
+        if operator == "==" { return constantBool(left.text == right.text) }
+        if operator == "!=" { return constantBool(left.text != right.text) }
+        return constantUnknown()
     }
-    if expr.kind == "Binary" {
-        if expr.operator == "+" {
-            let leftStr = evaluateConstExprStrImpl(expr.operands[0], comptimeNames, comptimeValues, comptimeCount, comptimeStrNames, comptimeStrValues, comptimeStrCount)
-            let rightStr = evaluateConstExprStrImpl(expr.operands[1], comptimeNames, comptimeValues, comptimeCount, comptimeStrNames, comptimeStrValues, comptimeStrCount)
-            if leftStr != "__EVAL_FAIL__" and rightStr != "__EVAL_FAIL__" {
-                return leftStr + rightStr
-            }
-        }
+    let a = left.number
+    let b = right.number
+    if operator == "==" { return constantBool(a == b) }
+    if operator == "!=" { return constantBool(a != b) }
+    if left.kind != "Int" { return constantUnknown() }
+    if operator == "+" { return constantInt(a + b) }
+    if operator == "-" { return constantInt(a - b) }
+    if operator == "*" { return constantInt(a * b) }
+    if operator == "/" and b != 0 and not (b == -1 and a == 0 - a) { return constantInt(a / b) }
+    if operator == "%" and b != 0 {
+        if b == -1 { return constantInt(0) }
+        return constantInt(a % b)
     }
-    if expr.kind == "Call" {
-        if expr.callee == "toString" and expr.arguments.length() > 0 {
-            let intVal = evaluateConstExprImpl(expr.arguments[0], comptimeNames, comptimeValues, comptimeCount, comptimeStrNames, comptimeStrValues, comptimeStrCount)
-            if intVal != -9999999 {
-                return intVal.toString()
-            }
-        }
-        if expr.callee == "typeFieldName" and expr.arguments.length() >= 2 {
-            let tyName = evaluateConstExprStrImpl(expr.arguments[0], comptimeNames, comptimeValues, comptimeCount, comptimeStrNames, comptimeStrValues, comptimeStrCount)
-            let tyIdx = evaluateConstExprImpl(expr.arguments[1], comptimeNames, comptimeValues, comptimeCount, comptimeStrNames, comptimeStrValues, comptimeStrCount)
-            if tyName != "__EVAL_FAIL__" and tyIdx != -9999999 {
-                return comptimeTypeFieldNameImpl(tyName, tyIdx, codegenStructNames(), codegenStructFieldNames())
-            }
-        }
-        if expr.callee == "typeFieldType" and expr.arguments.length() >= 2 {
-            let tyName = evaluateConstExprStrImpl(expr.arguments[0], comptimeNames, comptimeValues, comptimeCount, comptimeStrNames, comptimeStrValues, comptimeStrCount)
-            let tyIdx = evaluateConstExprImpl(expr.arguments[1], comptimeNames, comptimeValues, comptimeCount, comptimeStrNames, comptimeStrValues, comptimeStrCount)
-            if tyName != "__EVAL_FAIL__" and tyIdx != -9999999 {
-                return comptimeTypeFieldTypeImpl(tyName, tyIdx, codegenStructNames(), codegenStructFieldTypes())
-            }
-        }
-    }
-    return "__EVAL_FAIL__"
+    if operator == "<" { return constantBool(a < b) }
+    if operator == ">" { return constantBool(a > b) }
+    if operator == "<=" { return constantBool(a <= b) }
+    if operator == ">=" { return constantBool(a >= b) }
+    if operator == "&" { return constantInt(a & b) }
+    if operator == "|" { return constantInt(a | b) }
+    if operator == "^" { return constantInt(a ^ b) }
+    if operator == "<<" and b >= 0 and b < 64 { return constantInt(a << b) }
+    if operator == ">>" and b >= 0 and b < 64 { return constantInt(a >> b) }
+    return constantUnknown()
 }
 
-// Evaluate a constant expression at compile time
-fun evaluateConstExprImpl(expr: ParserExpressionNode, comptimeNames: String, comptimeValues: String, comptimeCount: Int, comptimeStrNames: String, comptimeStrValues: String, comptimeStrCount: Int) r: Int {
-    if expr.kind == "Literal" {
+fun evaluateConstant(expr: ParserExpressionNode, scope: ConstantScope) r: ConstantValue {
+    let kind = expr.kind
+    if kind == "Literal" {
         if expr.literalType == "Int" {
-            return parseSimpleIntImpl(expr.literalValue)
+            let value = parseSimpleIntImpl(expr.literalValue)
+            if value.toString() == expr.literalValue { return constantInt(value) }
         }
-        if expr.literalType == "Bool" {
-            if expr.literalValue == "true" { return 1 }
-            return 0
+        if expr.literalType == "Bool" { return constantBool(expr.literalValue == "true") }
+        if expr.literalType == "String" { return constantText(expr.literalValue) }
+        return constantUnknown()
+    }
+    if constantIsVariable(expr) {
+        let found = scope.find(constantName(expr))
+        if found < 0 { return constantUnknown() }
+        return scope.values[found]
+    }
+    if kind == "MemberAccess" and expr.literalValue == "target" and scope.find("target") < 0 {
+        return constantTargetProperty(expr.variableName)
+    }
+    if kind == "Binary" and expr.operands.length() == 2 {
+        let left = evaluateConstant(expr.operands[0], scope)
+        if expr.operator == "and" or expr.operator == "or" {
+            if left.kind != "Bool" { return constantUnknown() }
+            if (expr.operator == "and") != (left.number == 1) { return left }
+            let second = evaluateConstant(expr.operands[1], scope)
+            if second.kind == "Bool" { return second }
+            return constantUnknown()
+        }
+        let right = evaluateConstant(expr.operands[1], scope)
+        return constantBinary(expr.operator, left, right)
+    }
+    if kind == "Unary" and expr.operands.length() == 1 {
+        let value = evaluateConstant(expr.operands[0], scope)
+        if expr.operator == "-" and value.kind == "Int" { return constantInt(0 - value.number) }
+        if expr.operator == "~" and value.kind == "Int" { return constantInt(-1 - value.number) }
+        if (expr.operator == "not" or expr.operator == "!") and value.kind == "Bool" {
+            return constantBool(value.number == 0)
         }
     }
-    if expr.kind == "Variable" or expr.kind == "VarExpr" {
-        let ctName = expr.literalValue
-        if ctName == "" {
-            let ctName2 = expr.variableName
-            return lookupComptimeVarImpl(ctName2, comptimeNames, comptimeValues, comptimeCount)
-        }
-        return lookupComptimeVarImpl(ctName, comptimeNames, comptimeValues, comptimeCount)
+    if kind == "Call" and expr.callee.startsWith("sizeof<") {
+        let size = comptimeSizeofImpl(expr.callee.substring(7, expr.callee.length() - 1))
+        if size > 0 { return constantInt(size) }
     }
-    // Comptime platform/feature detection
-    if expr.kind == "MemberAccess" {
-        if expr.literalValue == "target" {
-            let activeTarget = getComptimeTargetName()
-            let isX86_64 = comptimeTargetIsX86_64(activeTarget)
-            let isAarch64 = comptimeTargetIsAarch64(activeTarget)
-            let isRiscv64 = comptimeTargetIsRiscv64(activeTarget)
-            if expr.variableName == "isLinux" {
-                if activeTarget == "linux-x86_64" or activeTarget == "linux-arm64" or activeTarget == "linux-riscv64" { return 1 }
-                return 0
-            }
-            if expr.variableName == "isMacos" {
-                if activeTarget == "macos-arm64" or activeTarget == "macos-x86_64" { return 1 }
-                return 0
-            }
-            if expr.variableName == "isIos" {
-                if activeTarget == "ios-arm64" or activeTarget == "ios-sim-arm64" { return 1 }
-                return 0
-            }
-            if expr.variableName == "isWindows" {
-                if activeTarget == "windows-x86_64" { return 1 }
-                return 0
-            }
-            if expr.variableName == "isSimulator" {
-                if activeTarget == "ios-sim-arm64" { return 1 }
-                return 0
-            }
-            if expr.variableName == "isX86_64" {
-                if isX86_64 { return 1 }
-                return 0
-            }
-            if expr.variableName == "isAarch64" {
-                if isAarch64 { return 1 }
-                return 0
-            }
-            if expr.variableName == "isRiscv64" {
-                if isRiscv64 { return 1 }
-                return 0
-            }
-            if expr.variableName == "hasSSE2" {
-                if isX86_64 { return 1 }
-                return 0
-            }
-            if expr.variableName == "hasAVX2" { return 0 }
-            if expr.variableName == "hasAVX512" { return 0 }
-            if expr.variableName == "hasFMA" { return 0 }
-            if expr.variableName == "hasNeon" {
-                if isAarch64 { return 1 }
-                return 0
-            }
-            if expr.variableName == "hasRVV" { return 0 }
-            if expr.variableName == "pointerSize" { return 8 }
+    return constantUnknown()
+}
+
+// When the expression's value is fixed: "known" here, "layout" once types are
+// laid out, "late" before the program runs (see ConstantScope); otherwise
+// "runtime" and the name or form that makes it so.
+class ConstantStage {
+    var stage: String
+    var blocker: String
+
+    static fun new() r: ConstantStage { return ConstantStage{ stage: "known", blocker: "" } }
+}
+
+fun judgeConstantStage(expr: ParserExpressionNode, scope: ConstantScope, stage: ConstantStage) r: Void {
+    let kind = expr.kind
+    if kind == "Literal" or stage.stage == "runtime" { return }
+    if constantIsVariable(expr) {
+        let found = scope.find(constantName(expr))
+        if found >= 0 {
+            let value = scope.values[found].kind
+            if value == "late" { stage.stage = "late" }
+            if value != "" { return }
         }
+        stage.stage = "runtime"
+        stage.blocker = constantName(expr)
+        return
     }
-    if expr.kind == "Binary" {
-        let leftVal = evaluateConstExprImpl(expr.operands[0], comptimeNames, comptimeValues, comptimeCount, comptimeStrNames, comptimeStrValues, comptimeStrCount)
-        let rightVal = evaluateConstExprImpl(expr.operands[1], comptimeNames, comptimeValues, comptimeCount, comptimeStrNames, comptimeStrValues, comptimeStrCount)
-        if leftVal == -9999999 or rightVal == -9999999 {
-            return -9999999
-        }
-        if expr.operator == "+" { return leftVal + rightVal }
-        if expr.operator == "-" { return leftVal - rightVal }
-        if expr.operator == "*" { return leftVal * rightVal }
-        if expr.operator == "/" {
-            if rightVal != 0 { return leftVal / rightVal }
-            return -9999999
-        }
-        if expr.operator == "==" {
-            if leftVal == rightVal { return 1 }
-            return 0
-        }
-        if expr.operator == "!=" {
-            if leftVal != rightVal { return 1 }
-            return 0
-        }
-        if expr.operator == "<" {
-            if leftVal < rightVal { return 1 }
-            return 0
-        }
-        if expr.operator == ">" {
-            if leftVal > rightVal { return 1 }
-            return 0
-        }
-        if expr.operator == "<=" {
-            if leftVal <= rightVal { return 1 }
-            return 0
-        }
-        if expr.operator == ">=" {
-            if leftVal >= rightVal { return 1 }
-            return 0
-        }
+    if kind == "MemberAccess" and expr.literalValue == "target" and scope.find("target") < 0 {
+        if constantTargetProperty(expr.variableName).kind != "" { return }
+        stage.stage = "runtime"
+        stage.blocker = "target." + expr.variableName
+        return
     }
-    if expr.kind == "Unary" {
-        if expr.operator == "-" {
-            let val = evaluateConstExprImpl(expr.operands[0], comptimeNames, comptimeValues, comptimeCount, comptimeStrNames, comptimeStrValues, comptimeStrCount)
-            if val != -9999999 { return 0 - val }
+    if kind == "Binary" or kind == "Unary" {
+        var i = 0
+        while i < expr.operands.length() {
+            judgeConstantStage(expr.operands[i], scope, stage)
+            i = i + 1
         }
-        if expr.operator == "not" or expr.operator == "!" {
-            let val = evaluateConstExprImpl(expr.operands[0], comptimeNames, comptimeValues, comptimeCount, comptimeStrNames, comptimeStrValues, comptimeStrCount)
-            if val != -9999999 {
-                if val == 0 { return 1 }
-                return 0
-            }
-        }
+        return
     }
-    if expr.kind == "Call" {
-        if expr.callee == "sizeof" and expr.arguments.length() > 0 {
-            let typeName = expr.arguments[0].literalValue
-            if typeName == "" and (expr.arguments[0].kind == "Variable" or
-                expr.arguments[0].kind == "VarExpr") {
-                let tn2 = expr.arguments[0].variableName
-                return comptimeSizeofImpl(tn2)
-            }
-            return comptimeSizeofImpl(typeName)
-        }
-        if expr.callee == "typeFields" or expr.callee == "typeFieldCount" {
-            if expr.arguments.length() > 0 {
-                var tiTypeName = expr.arguments[0].literalValue
-                if tiTypeName == "" {
-                    tiTypeName = evaluateConstExprStrImpl(expr.arguments[0], comptimeNames, comptimeValues, comptimeCount, comptimeStrNames, comptimeStrValues, comptimeStrCount)
-                }
-                if tiTypeName != "" and tiTypeName != "__EVAL_FAIL__" {
-                    return comptimeTypeFieldCountImpl(tiTypeName, codegenStructNames(), codegenStructFieldNames())
-                }
-            }
-        }
-        if expr.callee == "typeFieldSize" {
-            if expr.arguments.length() > 0 {
-                var tiTypeName = expr.arguments[0].literalValue
-                if tiTypeName == "" {
-                    tiTypeName = evaluateConstExprStrImpl(expr.arguments[0], comptimeNames, comptimeValues, comptimeCount, comptimeStrNames, comptimeStrValues, comptimeStrCount)
-                }
-                if tiTypeName != "" and tiTypeName != "__EVAL_FAIL__" {
-                    return comptimeTypeFieldCountImpl(tiTypeName, codegenStructNames(), codegenStructFieldNames())
-                }
-            }
-        }
+    if kind == "Call" and (expr.callee.startsWith("sizeof<") or expr.callee.startsWith("alignof<") or
+        expr.callee.startsWith("offsetof<")) {
+        if stage.stage == "known" and evaluateConstant(expr, scope).kind == "" { stage.stage = "layout" }
+        return
     }
-    return -9999999  // cannot evaluate
+    stage.stage = "runtime"
+    stage.blocker = expr.callee
 }

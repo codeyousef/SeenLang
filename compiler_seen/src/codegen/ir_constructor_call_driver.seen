@@ -1,4 +1,5 @@
-import codegen.ir_module_function_identity.{moduleClassUsesInheritanceDescriptorImpl}
+import codegen.ir_struct_literal_driver.{generateStructLiteralState}
+import codegen.ir_string_collect.{typeIsSpelledImpl}
 // ir_constructor_call_driver.seen - recursive constructor-call drivers.
 
 import parser.real_parser.{ParserExpressionNode}
@@ -11,17 +12,17 @@ import codegen.ir_codegen_state.{getSharedCodegenState}
 import codegen.ir_codegen_type_state.{isImmutableValueTypeState, closedInlineDataNamesState, mapTypeState, mapDataElementTypeState, isClassTypeState, isInlineDataStructState, isDataTypeState, getDataTypeSizeState}
 import codegen.ir_constructor_call_plan.{planArrayConstructorCallImpl, shouldEmitSmallVecConstructorImpl, shouldEmitCollectionConstructorImpl, shouldReadFirstConstructorArgImpl}
 import codegen.ir_constructor_call_plan.{shouldEmitReprCZeroInitializerImpl, shouldEmitHeapClassConstructorImpl}
-import codegen.ir_constructor_field_plan.{planNextConstructorFieldTypeImpl, planConstructorFieldStoreImpl}
-import codegen.ir_constructor_field_emit.{emitPreparedReprCConstructorImpl, emitPreparedClassConstructorFieldStoreImpl}
+import codegen.ir_constructor_field_plan.{planNextConstructorFieldTypeImpl}
+import codegen.ir_constructor_field_emit.{emitPreparedReprCConstructorImpl}
 import codegen.ir_autofree_state.{dropOwnsInlineDataState, dropStringTakeValueState, dropMoveOutOfExprCtxState, dropBindCurrentModuleState, dropUsesMemberwiseCopyState, dropEnsureValueFieldsState}
 import codegen.ir_drop_glue.{dropGlueActive, emitDropStringTake, dropStringClaimTemp, dropValueAliasGroupTemp, dropInlineStorageHasReferences, dropValueFieldsSymbol}
-import codegen.ir_class_constructor_gen.{emitClassHeapAllocationImpl, emitClassArrayFieldInitializersImpl, emitClassArrayFieldInitializersFromImpl, resolveClassConstructorFieldOffsetImpl}
+import codegen.ir_class_constructor_gen.{emitClassHeapAllocationImpl, emitClassArrayFieldInitializersImpl, emitClassArrayFieldInitializersFromImpl}
 import codegen.ir_function_state.{currentFunctionAlignToImpl}
 import codegen.ir_assignment_coerce.{coerceOptionStoreValueCoreImpl, prepareOwnedValueStoreCoreImpl, parkOwnedValueArgumentCoreImpl, commitOwnedValueArgumentCoreImpl, parkOrdinaryCallArgumentCoreImpl, commitOrdinaryCallArgumentCoreImpl, parkStringCallArgumentCoreImpl}
 import codegen.ir_lowering_context.{CodegenLoweringContext, lowerOwningExpression, lowerExpression, inferLoweredExpressionType, lowerCallExpression, prepareLoweredCallArgumentsWithDefaults, lowerEnumConstructor, resetLoweringGenerator, resetLoweringSharedModuleScratch, lowerProgramClasses, lowerProgramTopLevelFunctions, lowerPlainLargeClass, lowerClassNode, lowerFunctionNode, lowerClassMethodFromList, setLowerCurrentClassParentName, resetLoweringLocalCodegenState, collectLoweringVariableDeclarations, clearLoweringActiveBindings, lowerBlock, lowerStatement, isLoweringBlockTerminated, beginLoweringNestedScratch, restoreLoweringNestedScratch, currentLoweringFunctionOptions}
 import codegen.ir_optimization.{getNextRegFn}
 import codegen.ir_value_coercion.{coerceValueForLlvmTargetImpl, emitTypedArrayAllocationImpl, emitLlvmTypeAlignmentImpl, emitLlvmTypeSizeImpl, releaseTypedLiteralStorageImpl}
-import codegen.type_registry_core.{findStructReg, getTypeSizeReg}
+import codegen.type_registry_core.{findStructReg}
 import codegen.ir_field_lookup_state.{classFieldDefaultMethodState, getSeenFieldTypeState}
 import codegen.ir_field_lookup_state.{beginConstructionFieldRefsState, endConstructionFieldRefsState, recordConstructionFieldRefState}
 import codegen.ir_struct_literal_driver.{makeFieldDefaultCallState, optionFieldBoxTypeState}
@@ -367,157 +368,48 @@ fun appendPositionalFieldDefaultsState(expr: ParserExpressionNode,
     }
 }
 
-fun emitClassConstructorArgumentStoresState(
-    ctx: CodegenLoweringContext, expr: ParserExpressionNode, ptrReg: String, structIdx: Int)
-    r: Void {
+// `Class(a, b)` is `Class{first: a, second: b}`: one lowering stores the
+// fields, takes or copies what they keep, boxes `T?` and `dyn` values, and
+// cleans up when a later argument leaves the function.
+fun lowerPositionalClassLiteralState(ctx: CodegenLoweringContext,
+    expr: ParserExpressionNode, funcName: String, structIdx: Int) r: String {
 
-    if structIdx < 0 or expr.arguments.length() == 0 {
-        return
-    }
-
-    var ctorFieldTypesStr = getGlobalStructFieldTypesImpl()[structIdx]
-    let ctorFieldNamesStr = classConstructorUserNamesState(
-        getGlobalStructFieldNamesImpl()[structIdx])
-    var compilerPrefixFields = 0
-    if moduleClassUsesInheritanceDescriptorImpl(getGlobalStructNamesImpl()[structIdx]) {
-        compilerPrefixFields = 1
-        let end = ctorFieldTypesStr.indexOf("|", 0)
-        if end < 0 { ctorFieldTypesStr = "" }
-        else { ctorFieldTypesStr = ctorFieldTypesStr.substring(end + 1, ctorFieldTypesStr.length()) }
-    }
-    var ctorNamePos = 0
-    beginConstructionFieldRefsState()
-    var ctorByteOffset = 0
-    var ctorTypePos = 0
-    var ctorArgIdx = 0
-    while ctorArgIdx < expr.arguments.length() and
-        ctorTypePos < ctorFieldTypesStr.length() {
-
-        let ctorTypePlan = planNextConstructorFieldTypeImpl(
-            ctorFieldTypesStr, ctorTypePos)
-        let ctorArgExpr = expr.arguments[ctorArgIdx]
-        var ctorNameEnd = ctorFieldNamesStr.indexOf(",", ctorNamePos)
-        if ctorNameEnd < 0 {
-            ctorNameEnd = ctorFieldNamesStr.length()
-        }
-        var ctorFieldName: String = ""
-        if ctorNamePos <= ctorFieldNamesStr.length() {
-            ctorFieldName = ctorFieldNamesStr.substring(ctorNamePos, ctorNameEnd)
-        }
-        ctorNamePos = ctorNameEnd + 1
-        if ctorArgExpr.kind == "__seen_skip_field" {
-            let skipFieldByteSize = getTypeSizeReg(
-                ctorTypePlan.fieldSeenType, getGlobalStructNamesImpl(),
-                getGlobalStructSizesImpl())
-            ctorByteOffset = ctorByteOffset + skipFieldByteSize
-            ctorArgIdx = ctorArgIdx + 1
-            ctorTypePos = ctorTypePlan.nextTypePos
-            continue
-        }
-        var ctorArgReg = lowerExpression(ctx, ctorArgExpr)
-        // FEL-3121: a T stored into a `T?` field is boxed. Box before the
-        // field pointer register is reserved so SSA numbers stay ascending.
-        var ctorBoxedSeenType: String = ""
-        if narrowPayloadTypeImpl(ctorTypePlan.fieldSeenType) != "" {
-            let ctorValueSeenType = inferLoweredExpressionType(ctx, ctorArgExpr)
-            if ctorArgReg == "0" or ctorArgReg == "null" or
-                (narrowPayloadTypeImpl(ctorValueSeenType) == "" and
-                not ctorValueSeenType.startsWith("Option")) {
-                let ctorBoxedReg = coerceOptionStoreValueCoreImpl(getSharedCodegenState().output,
-                    ctorTypePlan.fieldSeenType,
-                    ctorValueSeenType, ctorArgReg, ctorArgExpr.kind)
-                if ctorBoxedReg != ctorArgReg {
-                    ctorArgReg = ctorBoxedReg
-                    ctorBoxedSeenType = ctorTypePlan.fieldSeenType
-                }
-            }
-        }
-        var ctorRecordedType = ctorBoxedSeenType
-        if ctorRecordedType == "" {
-            ctorRecordedType = inferLoweredExpressionType(ctx, ctorArgExpr)
-        }
-        recordConstructionFieldRefState(ctorFieldName, ctorArgReg,
-            ctorRecordedType)
-        let ctorFieldOffset = resolveClassConstructorFieldOffsetImpl(
-            structIdx, ctorArgIdx + compilerPrefixFields, ctorByteOffset,
-            getGlobalStructNamesImpl(), getGlobalStructLayoutsImpl(),
-            getGlobalStructSizesImpl())
-        var ctorFieldByteSize = getTypeSizeReg(
-            ctorTypePlan.fieldSeenType, getGlobalStructNamesImpl(),
-            getGlobalStructSizesImpl())
-        if isInlineDataStructState(ctorTypePlan.fieldSeenType) {
-            ctorFieldByteSize = getDataTypeSizeState(ctorTypePlan.fieldSeenType)
-        }
-        let ctorStorePlan = planConstructorFieldStoreImpl(
-            ctorTypePlan.fieldSeenType, ctorTypePlan.nextTypePos,
-            ctorByteOffset, ctorFieldOffset, ctorFieldByteSize)
-        var ctorIsDataField =
-            isDataTypeState(ctorStorePlan.fieldSeenType) or
-            isInlineDataStructState(ctorStorePlan.fieldSeenType)
-        if isReprCConstructorTypeWithFeatureStateImpl(
-            ctorStorePlan.fieldSeenType) {
-
-            ctorIsDataField = true
-        }
-        var ctorStoreLlvmType = mapTypeState(ctorStorePlan.fieldSeenType)
-        if ctorIsDataField {
-            ctorStoreLlvmType = "%" + ctorStorePlan.fieldSeenType
-        }
-        var ctorStoreReg = ctorArgReg
-        if ctorIsDataField and ctorArgExpr.kind == "StructLiteral" {
-            // As in struct-literal construction: the field keeps the
-            // literal's value (all of it, and its references), and the
-            // temporary literal storage is released.
-            let dataType = ctorStorePlan.fieldSeenType
-            let prepared = prepareOwnedValueStoreCoreImpl(getSharedCodegenState().output, dataType,
-                ctorArgReg, true)
-            if prepared != ctorArgReg {
-                ctorStoreReg = prepared
-            } else {
-                let loaded = getNextRegFn(getFeatureRegBoxImpl())
-                getSharedCodegenState().output.append("  " + loaded + " = load " + ctorStoreLlvmType +
-                    ", ptr " + ctorArgReg + "\n")
-                dropValueAliasGroupTemp(ctorArgReg, loaded, dataType)
-                releaseTypedLiteralStorageImpl(getSharedCodegenState().output,
-                    ctorArgReg, getDataTypeSizeState(dataType),
-                    ctorStoreLlvmType)
-                ctorStoreReg = loaded
-            }
+    let names = classConstructorUserNamesState(getGlobalStructFieldNamesImpl()[structIdx]).split(",")
+    let literal = ParserExpressionNode.new()
+    literal.kind = "StructLiteral"
+    literal.literalType = funcName
+    let skipped = Array<Int>()
+    let total = expr.arguments.length()
+    var position = 0
+    while position < total {
+        let argument = expr.arguments.remove(0)
+        if argument.kind == "__seen_skip_field" or position >= names.length() {
+            skipped.push(position)
         } else {
-            var ctorArgSeenType =
-                inferLoweredExpressionType(ctx, ctorArgExpr)
-            if ctorBoxedSeenType != "" { ctorArgSeenType = ctorBoxedSeenType }
-            ctorStoreReg = coerceConstructorArgForLlvmTargetState(getSharedCodegenState().output,
-                ctorStoreLlvmType, ctorArgSeenType, ctorArgReg)
-            if ctorStoreLlvmType == "%SeenString" and
-                ctorArgSeenType == "String" {
-                // The new object keeps the String (E6), as in struct-literal
-                // construction: a computed string (a field default such as
-                // "r{w}x{h}", a concatenation) is not released with the
-                // statement's temporaries while the field still holds it.
-                ctorStoreReg = dropStringTakeValueState(getSharedCodegenState().output, ctorArgExpr,
-                    ctorStoreReg)
-            }
-            if ctorIsDataField and
-                dropUsesMemberwiseCopyState(ctorStorePlan.fieldSeenType) {
-                // The object's glue releases the field: claim a fresh
-                // result's members or retain a copied value's, as the
-                // struct-literal and assignment sinks do.
-                ctorStoreReg = prepareOwnedValueStoreCoreImpl(getSharedCodegenState().output,
-                    ctorStorePlan.fieldSeenType, ctorStoreReg, false)
-            }
+            let field = ParserExpressionNode.new()
+            field.kind = "StructField"
+            field.variableName = names[position]
+            field.operands.push(argument)
+            literal.arguments.push(field)
         }
-        // Reserved after every value register above: SSA numbers follow
-        // definition order.
-        let ctorFieldPtrReg = getNextRegFn(getFeatureRegBoxImpl())
-        emitPreparedClassConstructorFieldStoreImpl(getSharedCodegenState().output, ctorFieldPtrReg,
-            ptrReg, ctorStorePlan.fieldOffset, ctorStoreLlvmType,
-            ctorStoreReg, false, ctorIsDataField, 0)
-        ctorByteOffset = ctorStorePlan.nextByteOffset
-        ctorArgIdx = ctorArgIdx + 1
-        ctorTypePos = ctorStorePlan.nextTypePos
+        position = position + 1
     }
-    endConstructionFieldRefsState()
+    let result = generateStructLiteralState(ctx, literal)
+    // The call keeps its arguments: a deferred body is lowered once per exit.
+    position = 0
+    while position < total {
+        if skipped.length() > 0 and skipped[0] == position {
+            let _ = skipped.remove(0)
+            let skip = ParserExpressionNode.new()
+            skip.kind = "__seen_skip_field"
+            expr.arguments.push(skip)
+        } else {
+            let field = literal.arguments.remove(0)
+            expr.arguments.push(field.operands.remove(0))
+        }
+        position = position + 1
+    }
+    return result
 }
 
 fun tryGenerateHeapClassConstructorCallState(
@@ -529,6 +421,9 @@ fun tryGenerateHeapClassConstructorCallState(
     }
 
     appendPositionalFieldDefaultsState(expr, funcName, structIdx)
+    if structIdx >= 0 and expr.arguments.length() > 0 {
+        return lowerPositionalClassLiteralState(ctx, expr, funcName, structIdx)
+    }
     let ptrReg = emitClassHeapAllocationImpl(getSharedCodegenState().output,
         structIdx)
     emitClassArrayFieldInitializersFromImpl(getSharedCodegenState().output,
@@ -536,8 +431,6 @@ fun tryGenerateHeapClassConstructorCallState(
         getGlobalStructSizesImpl(), getGlobalStructLayoutsImpl(),
         getGlobalStructFieldNamesImpl(), getGlobalStructFieldTypesImpl(),
         expr.arguments.length(), closedInlineDataNamesState())
-    emitClassConstructorArgumentStoresState(ctx, expr, ptrReg,
-        structIdx)
     let intReg = getNextRegFn(getFeatureRegBoxImpl())
     getSharedCodegenState().output.append("  " + intReg + " = ptrtoint ptr " + ptrReg + " to i64\n")
     return intReg
@@ -647,7 +540,7 @@ fun tryGenerateInlineDataConstructorCallState(ctx: CodegenLoweringContext,
         var ownedType = valueType
         if narrowPayloadTypeImpl(fieldType) != "" and
             (value == "0" or value == "null" or
-            (narrowPayloadTypeImpl(valueType) == "" and not valueType.startsWith("Option"))) {
+            (narrowPayloadTypeImpl(valueType) == "" and not (typeIsSpelledImpl(valueType, "Option") or typeIsSpelledImpl(valueType, "Optional")))) {
             let boxType = optionFieldBoxTypeState(fieldType, valueType)
             value = coerceOptionStoreValueCoreImpl(getSharedCodegenState().output,
                 boxType, valueType, value, valueKind)

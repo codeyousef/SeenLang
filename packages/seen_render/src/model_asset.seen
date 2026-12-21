@@ -1,0 +1,869 @@
+import seen_mem.memory.{MemView, memViewNull}
+
+import math.math.{sin, cos, sqrt}
+// Reusable model asset and instance data shared by engine-backed games.
+
+pub let HMODEL_VERTEX_FLOATS_LEGACY = 20
+pub let HMODEL_VERTEX_FLOATS = 24
+pub let HMODEL_GPU_VERTEX_FLOATS = 16
+pub let HMODEL_VERTEX_TANGENT_OFFSET = 20
+pub let HMODEL_GPU_VERTEX_TANGENT_OFFSET = 12
+
+pub let HMODEL_FLAG_GENERATED_NORMALS = 1
+pub let HMODEL_FLAG_SKINNED = 2
+pub let HMODEL_FLAG_ANIMATED = 4
+pub let HMODEL_FLAG_VERTEX_COLORS = 8
+pub let HMODEL_FLAG_TEXTURE_REFERENCES_DROPPED = 16
+pub let HMODEL_FLAG_EMBEDDED_BASE_COLOR_TEXTURES = 32
+pub let HMODEL_FLAG_GENERATED_TANGENTS = 64
+
+pub let HMODEL_TEXTURE_FORMAT_RGBA8_SRGB = 1
+pub let HMODEL_TEXTURE_FORMAT_JPEG_SRGB = 2
+pub let HMODEL_TEXTURE_FORMAT_RGBA8_UNORM = 3
+pub let HMODEL_TEXTURE_FORMAT_JPEG_UNORM = 4
+pub let HMODEL_TEXTURE_FORMAT_PNG_SRGB = 5
+pub let HMODEL_TEXTURE_WRAP_CLAMP_TO_EDGE = 33071
+pub let HMODEL_TEXTURE_WRAP_MIRRORED_REPEAT = 33648
+pub let HMODEL_TEXTURE_WRAP_REPEAT = 10497
+
+pub let HMODEL_MATERIAL_FLAG_ALPHA_MASK = 1
+pub let HMODEL_MATERIAL_FLAG_ALPHA_BLEND = 2
+pub let HMODEL_MATERIAL_FLAG_DOUBLE_SIDED = 4
+// Engine-generated hair ribbons, shaded as fibres (not an HMODEL file flag).
+pub let HMODEL_MATERIAL_FLAG_HAIR = 8
+pub let HMODEL_MATERIAL_KNOWN_FLAGS = 15
+
+// The vertex stage consumes the first 64 bytes as the model matrix. Material
+// values occupy a disjoint fragment-stage range so the source base-color
+// factor remains baked exactly once into the HMODEL vertex color.
+pub let MODEL_TRANSFORM_PUSH_BYTES = 64
+pub let MODEL_MATERIAL_PUSH_OFFSET = 64
+pub let MODEL_MATERIAL_PUSH_BYTES = 48
+pub let MODEL_PUSH_CONSTANT_SIZE = 112
+pub let MODEL_MATERIAL_MIN_ROUGHNESS = 0.18
+
+pub let HMODEL_ERROR_NONE = 0
+pub let HMODEL_ERROR_MISSING = 1
+pub let HMODEL_ERROR_HEADER = 2
+pub let HMODEL_ERROR_VERSION = 3
+pub let HMODEL_ERROR_CHECKSUM = 4
+pub let HMODEL_ERROR_BOUNDS = 5
+pub let HMODEL_ERROR_DATA = 6
+
+pub class ModelMaterial {
+    var baseColor: Array<Float>
+    var emissiveFactor: Array<Float>
+    var metallic: Float
+    var roughness: Float
+    var normalScale: Float
+    var occlusionStrength: Float
+    var alphaCutoff: Float
+    var flags: Int
+    var baseColorTextureIndex: Int
+    var metallicRoughnessTextureIndex: Int
+    var normalTextureIndex: Int
+    var occlusionTextureIndex: Int
+    var emissiveTextureIndex: Int
+
+    static fun new() r: ModelMaterial {
+        var color = Array<Float>()
+        color.push(1.0)
+        color.push(1.0)
+        color.push(1.0)
+        color.push(1.0)
+        var emissive = Array<Float>()
+        emissive.push(0.0)
+        emissive.push(0.0)
+        emissive.push(0.0)
+        return ModelMaterial {
+            baseColor: color,
+            emissiveFactor: emissive,
+            metallic: 0.0,
+            roughness: 1.0,
+            normalScale: 1.0,
+            occlusionStrength: 1.0,
+            alphaCutoff: 0.5,
+            flags: 0,
+            baseColorTextureIndex: -1,
+            metallicRoughnessTextureIndex: -1,
+            normalTextureIndex: -1,
+            occlusionTextureIndex: -1,
+            emissiveTextureIndex: -1
+        }
+    }
+}
+
+pub fun modelMaterialMetallicForShader(material: ModelMaterial) r: Float {
+    if material.metallic < 0.0 { return 0.0 }
+    if material.metallic > 1.0 { return 1.0 }
+    return material.metallic
+}
+
+pub fun modelMaterialRoughnessForShader(material: ModelMaterial) r: Float {
+    if material.roughness < MODEL_MATERIAL_MIN_ROUGHNESS {
+        return MODEL_MATERIAL_MIN_ROUGHNESS
+    }
+    if material.roughness > 1.0 { return 1.0 }
+    return material.roughness
+}
+
+pub fun modelMaterialAlphaCutoffForShader(material: ModelMaterial) r: Float {
+    if material.alphaCutoff < 0.0 { return 0.0 }
+    if material.alphaCutoff > 1.0 { return 1.0 }
+    return material.alphaCutoff
+}
+
+pub fun modelMaterialNormalScaleForShader(material: ModelMaterial) r: Float {
+    if material.normalScale < 0.0 { return 0.0 }
+    return material.normalScale
+}
+
+pub fun modelMaterialOcclusionStrengthForShader(material: ModelMaterial) r: Float {
+    if material.occlusionStrength < 0.0 { return 0.0 }
+    if material.occlusionStrength > 1.0 { return 1.0 }
+    return material.occlusionStrength
+}
+
+pub fun modelMaterialEmissiveForShader(material: ModelMaterial, index: Int) r: Float {
+    if index < 0 || index >= material.emissiveFactor.length() { return 0.0 }
+    if material.emissiveFactor.get(index) < 0.0 { return 0.0 }
+    return material.emissiveFactor.get(index)
+}
+
+pub fun modelMaterialFlagsForShader(material: ModelMaterial) r: Int {
+    return material.flags & HMODEL_MATERIAL_KNOWN_FLAGS
+}
+
+pub class ModelTexture {
+    var width: Int
+    var height: Int
+    var byteLength: Int
+    var format: Int
+    var wrapS: Int
+    var wrapT: Int
+    var flags: Int
+    var pixels: Array<Int>
+
+    static fun new() r: ModelTexture {
+        return ModelTexture {
+            width: 0,
+            height: 0,
+            byteLength: 0,
+            format: HMODEL_TEXTURE_FORMAT_RGBA8_SRGB,
+            wrapS: HMODEL_TEXTURE_WRAP_REPEAT,
+            wrapT: HMODEL_TEXTURE_WRAP_REPEAT,
+            flags: 0,
+            pixels: Array<Int>()
+        }
+    }
+
+    fun pixelCount() r: Int {
+        return this.pixels.length()
+    }
+}
+
+pub class ModelNode {
+    var parentIndex: Int
+    var nameHash: Int
+    var skinIndex: Int
+    var localMatrix: Array<Float>
+    var worldMatrix: Array<Float>
+    var baseTranslationX: Float
+    var baseTranslationY: Float
+    var baseTranslationZ: Float
+    var baseRotationX: Float
+    var baseRotationY: Float
+    var baseRotationZ: Float
+    var baseRotationW: Float
+    var baseScaleX: Float
+    var baseScaleY: Float
+    var baseScaleZ: Float
+
+    static fun new() r: ModelNode {
+        let identity = modelMat4Identity()
+        return ModelNode {
+            parentIndex: -1,
+            nameHash: 0,
+            skinIndex: -1,
+            localMatrix: identity,
+            worldMatrix: modelMat4Identity(),
+            baseTranslationX: 0.0,
+            baseTranslationY: 0.0,
+            baseTranslationZ: 0.0,
+            baseRotationX: 0.0,
+            baseRotationY: 0.0,
+            baseRotationZ: 0.0,
+            baseRotationW: 1.0,
+            baseScaleX: 1.0,
+            baseScaleY: 1.0,
+            baseScaleZ: 1.0
+        }
+    }
+}
+
+pub class ModelPrimitive {
+    var firstVertex: Int
+    var vertexCount: Int
+    var firstIndex: Int
+    var indexCount: Int
+    var materialIndex: Int
+    var nodeIndex: Int
+
+    static fun new() r: ModelPrimitive {
+        return ModelPrimitive {
+            firstVertex: 0,
+            vertexCount: 0,
+            firstIndex: 0,
+            indexCount: 0,
+            materialIndex: 0,
+            nodeIndex: 0
+        }
+    }
+}
+
+pub class ModelSkinJoint {
+    var nodeIndex: Int
+    var inverseBindMatrix: Array<Float>
+
+    static fun new() r: ModelSkinJoint {
+        return ModelSkinJoint {
+            nodeIndex: 0,
+            inverseBindMatrix: modelMat4Identity()
+        }
+    }
+}
+
+pub class ModelSkin {
+    var nameHash: Int
+    var skeletonNodeIndex: Int
+    var joints: Array<ModelSkinJoint>
+
+    static fun new() r: ModelSkin {
+        return ModelSkin {
+            nameHash: 0,
+            skeletonNodeIndex: -1,
+            joints: Array<ModelSkinJoint>()
+        }
+    }
+}
+
+pub class ModelAnimationChannel {
+    var nodeIndex: Int
+    var path: Int
+    var interpolation: Int
+    var keyCount: Int
+    var valueWidth: Int
+    var outputCount: Int
+    var times: Array<Float>
+    var values: Array<Float>
+
+    static fun new() r: ModelAnimationChannel {
+        return ModelAnimationChannel {
+            nodeIndex: 0,
+            path: 0,
+            interpolation: 0,
+            keyCount: 0,
+            valueWidth: 0,
+            outputCount: 0,
+            times: Array<Float>(),
+            values: Array<Float>()
+        }
+    }
+}
+
+pub class ModelAnimationClip {
+    var nameHash: Int
+    var duration: Float
+    var channels: Array<ModelAnimationChannel>
+
+    static fun new() r: ModelAnimationClip {
+        return ModelAnimationClip {
+            nameHash: 0,
+            duration: 0.0,
+            channels: Array<ModelAnimationChannel>()
+        }
+    }
+}
+
+pub class ModelAsset {
+    var name: String
+    var path: String
+    var flags: Int
+    var sourceValid: Int
+    var fallback: Int
+    var errorCode: Int
+    var vertices: Array<Float>
+    var gpuVertices: Array<Float>
+    var indices: Array<Int>
+    var materials: Array<ModelMaterial>
+    var textures: Array<ModelTexture>
+    var nodes: Array<ModelNode>
+    var primitives: Array<ModelPrimitive>
+    var skins: Array<ModelSkin>
+    var animations: Array<ModelAnimationClip>
+
+    static fun empty(name: String, path: String) r: ModelAsset {
+        return ModelAsset {
+            name: name,
+            path: path,
+            flags: 0,
+            sourceValid: 0,
+            fallback: 0,
+            errorCode: HMODEL_ERROR_NONE,
+            vertices: Array<Float>(),
+            gpuVertices: Array<Float>(),
+            indices: Array<Int>(),
+            materials: Array<ModelMaterial>(),
+            textures: Array<ModelTexture>(),
+            nodes: Array<ModelNode>(),
+            primitives: Array<ModelPrimitive>(),
+            skins: Array<ModelSkin>(),
+            animations: Array<ModelAnimationClip>()
+        }
+    }
+
+    fun vertexCount() r: Int {
+        return this.vertices.length() / HMODEL_VERTEX_FLOATS
+    }
+
+    fun indexCount() r: Int {
+        return this.indices.length()
+    }
+
+    fun isRenderable() r: Int {
+        if this.gpuVertices.length() <= 0 { return 0 }
+        if this.indices.length() <= 0 { return 0 }
+        if this.primitives.length() <= 0 { return 0 }
+        return 1
+    }
+}
+
+pub class ModelPoseNode {
+    var translationX: Float
+    var translationY: Float
+    var translationZ: Float
+    var rotationX: Float
+    var rotationY: Float
+    var rotationZ: Float
+    var rotationW: Float
+    var scaleX: Float
+    var scaleY: Float
+    var scaleZ: Float
+    var worldMatrix: Array<Float>
+
+    static fun fromNode(node: ModelNode) r: ModelPoseNode {
+        return ModelPoseNode {
+            translationX: node.baseTranslationX,
+            translationY: node.baseTranslationY,
+            translationZ: node.baseTranslationZ,
+            rotationX: node.baseRotationX,
+            rotationY: node.baseRotationY,
+            rotationZ: node.baseRotationZ,
+            rotationW: node.baseRotationW,
+            scaleX: node.baseScaleX,
+            scaleY: node.baseScaleY,
+            scaleZ: node.baseScaleZ,
+            worldMatrix: modelMat4Identity()
+        }
+    }
+
+    fun reset(node: ModelNode) {
+        this.translationX = node.baseTranslationX
+        this.translationY = node.baseTranslationY
+        this.translationZ = node.baseTranslationZ
+        this.rotationX = node.baseRotationX
+        this.rotationY = node.baseRotationY
+        this.rotationZ = node.baseRotationZ
+        this.rotationW = node.baseRotationW
+        this.scaleX = node.baseScaleX
+        this.scaleY = node.baseScaleY
+        this.scaleZ = node.baseScaleZ
+    }
+}
+
+pub class ModelSkinPoseJoint {
+    var matrix: Array<Float>
+
+    static fun new() r: ModelSkinPoseJoint {
+        return ModelSkinPoseJoint { matrix: modelMat4Identity() }
+    }
+}
+
+pub class ModelSkinPose {
+    var joints: Array<ModelSkinPoseJoint>
+
+    static fun new() r: ModelSkinPose {
+        return ModelSkinPose { joints: Array<ModelSkinPoseJoint>() }
+    }
+}
+
+pub class ModelInstance {
+    var assetIndex: Int
+    var transform: Array<Float>
+    var visible: Int
+    var shadowVisible: Int
+    // Main-pass stochastic reveal. One is fully opaque; zero emits no
+    // fragments. Kept separate from pass visibility so static streamed models
+    // can become resident before they are visually introduced.
+    var visibilityFade: Float
+    // Per-instance foliage wind sway amplitude (0.0 = rigid, >0.0 = height-weighted sway).
+    var windSway: Float
+    var animationIndex: Int
+    var animationTime: Float
+    var animationPendingSeconds: Float
+    var animationSpeed: Float
+    var loopAnimation: Int
+    var poseNodes: Array<ModelPoseNode>
+    var skinPoses: Array<ModelSkinPose>
+    var skinnedGpuVertices: Array<Float>
+    var poseDirty: Int
+    // Static draw-matrix cache: f32 instance.transform * nodeWorld per
+    // primitive (64 bytes each) in native memory, keyed on the asset, its
+    // primitive count and the 16 transform values. Freed on GPU teardown.
+    var drawMatrixPtr: MemView
+    var drawMatrixPrimitiveCount: Int
+    var drawMatrixAssetIndex: Int
+    var drawMatrixTransform: Array<Float>
+    // Set when something other than skinning writes this instance's vertices
+    // every frame (cloth): the draw then uses its per-instance buffers.
+    var dynamicVertices: Int
+
+    static fun new(assetIndex: Int, transform: Array<Float>) r: ModelInstance {
+        return ModelInstance {
+            assetIndex: assetIndex,
+            transform: transform,
+            visible: 1,
+            shadowVisible: 1,
+            visibilityFade: 1.0,
+            windSway: 0.0,
+            animationIndex: -1,
+            animationTime: 0.0,
+            animationPendingSeconds: 0.0,
+            animationSpeed: 1.0,
+            loopAnimation: 1,
+            poseNodes: Array<ModelPoseNode>(),
+            skinPoses: Array<ModelSkinPose>(),
+            skinnedGpuVertices: Array<Float>(),
+            poseDirty: 0,
+            drawMatrixPtr: memViewNull(),
+            drawMatrixPrimitiveCount: 0,
+            drawMatrixAssetIndex: -1,
+            drawMatrixTransform: Array<Float>(),
+            dynamicVertices: 0
+        }
+    }
+
+    static fun placed(assetIndex: Int, x: Float, y: Float, z: Float, scale: Float) r: ModelInstance {
+        return ModelInstance.new(assetIndex, modelMat4TranslationScale(x, y, z, scale))
+    }
+}
+
+pub fun modelMat4Identity() r: Array<Float> {
+    var matrix = Array<Float>()
+    for index in 0..16 {
+        matrix.push(0.0)
+    }
+    matrix.set(0, 1.0)
+    matrix.set(5, 1.0)
+    matrix.set(10, 1.0)
+    matrix.set(15, 1.0)
+    return matrix
+}
+
+pub fun modelMat4Multiply(a: Array<Float>, b: Array<Float>) r: Array<Float> {
+    var result = Array<Float>()
+    for index in 0..16 {
+        result.push(0.0)
+    }
+    for column in 0..4 {
+        for row in 0..4 {
+            var value = 0.0
+            for inner in 0..4 {
+                value = value + a.get(inner * 4 + row) * b.get(column * 4 + inner)
+            }
+            result.set(column * 4 + row, value)
+        }
+    }
+    return result
+}
+
+pub fun modelMat4MultiplyIntoPtr(
+    target: MemView,
+    a: Array<Float>,
+    b: Array<Float>
+) {
+    // Draw submission needs the product only in Vulkan push-constant memory.
+    // Writing it directly avoids allocating a temporary 16-float Seen array
+    // for every primitive in both the main and shadow passes.
+    for column in 0..4 {
+        for row in 0..4 {
+            var value = 0.0
+            for inner in 0..4 {
+                value = value +
+                    a.get(inner * 4 + row) *
+                    b.get(column * 4 + inner)
+            }
+            target.storeF32((column * 4 + row) * 4, value)
+        }
+    }
+}
+
+pub fun modelMat4TranslationScale(x: Float, y: Float, z: Float, scale: Float) r: Array<Float> {
+    var matrix = modelMat4Identity()
+    matrix.set(0, scale)
+    matrix.set(5, scale)
+    matrix.set(10, scale)
+    matrix.set(12, x)
+    matrix.set(13, y)
+    matrix.set(14, z)
+    return matrix
+}
+
+pub fun modelMat4TranslationYawScale(
+    x: Float,
+    y: Float,
+    z: Float,
+    yaw: Float,
+    scale: Float
+) r: Array<Float> {
+    let cosine = cos(yaw)
+    let sine = sin(yaw)
+    var matrix = modelMat4Identity()
+    matrix.set(0, cosine * scale)
+    matrix.set(2, -sine * scale)
+    matrix.set(5, scale)
+    matrix.set(8, sine * scale)
+    matrix.set(10, cosine * scale)
+    matrix.set(12, x)
+    matrix.set(13, y)
+    matrix.set(14, z)
+    return matrix
+}
+
+pub fun modelNodeCaptureBaseTransform(node: ModelNode) {
+    let matrix = node.localMatrix
+    node.baseTranslationX = matrix.get(12)
+    node.baseTranslationY = matrix.get(13)
+    node.baseTranslationZ = matrix.get(14)
+
+    var scaleX = (
+        matrix.get(0) * matrix.get(0) +
+        matrix.get(1) * matrix.get(1) +
+        matrix.get(2) * matrix.get(2)
+    ).sqrt()
+    var scaleY = (
+        matrix.get(4) * matrix.get(4) +
+        matrix.get(5) * matrix.get(5) +
+        matrix.get(6) * matrix.get(6)
+    ).sqrt()
+    var scaleZ = (
+        matrix.get(8) * matrix.get(8) +
+        matrix.get(9) * matrix.get(9) +
+        matrix.get(10) * matrix.get(10)
+    ).sqrt()
+    if scaleX < 0.000001 { scaleX = 1.0 }
+    if scaleY < 0.000001 { scaleY = 1.0 }
+    if scaleZ < 0.000001 { scaleZ = 1.0 }
+    node.baseScaleX = scaleX
+    node.baseScaleY = scaleY
+    node.baseScaleZ = scaleZ
+
+    let m00 = matrix.get(0) / scaleX
+    let m01 = matrix.get(4) / scaleY
+    let m02 = matrix.get(8) / scaleZ
+    let m10 = matrix.get(1) / scaleX
+    let m11 = matrix.get(5) / scaleY
+    let m12 = matrix.get(9) / scaleZ
+    let m20 = matrix.get(2) / scaleX
+    let m21 = matrix.get(6) / scaleY
+    let m22 = matrix.get(10) / scaleZ
+    let trace = m00 + m11 + m22
+    var rotationX = 0.0
+    var rotationY = 0.0
+    var rotationZ = 0.0
+    var rotationW = 1.0
+    if trace > 0.0 {
+        let s = (trace + 1.0).sqrt() * 2.0
+        rotationW = 0.25 * s
+        rotationX = (m21 - m12) / s
+        rotationY = (m02 - m20) / s
+        rotationZ = (m10 - m01) / s
+    } else {
+        if m00 > m11 && m00 > m22 {
+            let s = (1.0 + m00 - m11 - m22).sqrt() * 2.0
+            rotationW = (m21 - m12) / s
+            rotationX = 0.25 * s
+            rotationY = (m01 + m10) / s
+            rotationZ = (m02 + m20) / s
+        } else {
+            if m11 > m22 {
+                let s = (1.0 + m11 - m00 - m22).sqrt() * 2.0
+                rotationW = (m02 - m20) / s
+                rotationX = (m01 + m10) / s
+                rotationY = 0.25 * s
+                rotationZ = (m12 + m21) / s
+            } else {
+                let s = (1.0 + m22 - m00 - m11).sqrt() * 2.0
+                rotationW = (m10 - m01) / s
+                rotationX = (m02 + m20) / s
+                rotationY = (m12 + m21) / s
+                rotationZ = 0.25 * s
+            }
+        }
+    }
+    let rotationLength = (
+        rotationX * rotationX +
+        rotationY * rotationY +
+        rotationZ * rotationZ +
+        rotationW * rotationW
+    ).sqrt()
+    if rotationLength > 0.000001 {
+        node.baseRotationX = rotationX / rotationLength
+        node.baseRotationY = rotationY / rotationLength
+        node.baseRotationZ = rotationZ / rotationLength
+        node.baseRotationW = rotationW / rotationLength
+    }
+}
+
+pub fun modelResolveNodeWorldMatrices(asset: ModelAsset) r: Int {
+    let nodeCount = asset.nodes.length()
+    var resolved = Array<Int>()
+    for index in 0..nodeCount {
+        resolved.push(0)
+    }
+    var remaining = nodeCount
+    var pass = 0
+    while remaining > 0 {
+        if pass > nodeCount { return 0 }
+        var progressed = 0
+        for index in 0..nodeCount {
+            if resolved.get(index) == 0 {
+                let parentIndex = asset.nodes.get(index).parentIndex
+                if parentIndex < 0 {
+                    // A root's world matrix equals its local matrix (an
+                    // owned copy; the node keeps its local matrix).
+                    var world = Array<Float>()
+                    let local = asset.nodes.get(index).localMatrix
+                    for k in 0..local.length() { world.push(local.get(k)) }
+                    asset.nodes[index].worldMatrix = world
+                    resolved.set(index, 1)
+                    remaining = remaining - 1
+                    progressed = 1
+                } else {
+                    if parentIndex >= nodeCount { return 0 }
+                    if resolved.get(parentIndex) == 1 {
+                        asset.nodes[index].worldMatrix = modelMat4Multiply(
+                            asset.nodes.get(parentIndex).worldMatrix,
+                            asset.nodes.get(index).localMatrix
+                        )
+                        resolved.set(index, 1)
+                        remaining = remaining - 1
+                        progressed = 1
+                    }
+                }
+            }
+        }
+        if progressed == 0 { return 0 }
+        pass = pass + 1
+    }
+    return 1
+}
+
+pub fun modelPrimitiveRangesValid(asset: ModelAsset) r: Int {
+    let vertexCount = asset.vertexCount()
+    let indexCount = asset.indexCount()
+    for index in 0..asset.primitives.length() {
+        let primitive = asset.primitives.get(index)
+        if primitive.firstVertex < 0 { return 0 }
+        if primitive.vertexCount <= 0 { return 0 }
+        if primitive.firstVertex + primitive.vertexCount > vertexCount { return 0 }
+        if primitive.firstIndex < 0 { return 0 }
+        if primitive.indexCount <= 0 { return 0 }
+        if primitive.firstIndex + primitive.indexCount > indexCount { return 0 }
+        if primitive.materialIndex < 0 || primitive.materialIndex >= asset.materials.length() { return 0 }
+        if primitive.nodeIndex < 0 || primitive.nodeIndex >= asset.nodes.length() { return 0 }
+    }
+    for index in 0..indexCount {
+        let vertexIndex = asset.indices.get(index)
+        if vertexIndex < 0 || vertexIndex >= vertexCount { return 0 }
+    }
+    return 1
+}
+
+pub fun modelAnimationAdvance(instance: ModelInstance, asset: ModelAsset, deltaSeconds: Float) {
+    if instance.animationIndex < 0 { return }
+    if instance.animationIndex >= asset.animations.length() { return }
+    let clip = asset.animations.get(instance.animationIndex)
+    if clip.duration <= 0.0 {
+        instance.animationTime = 0.0
+        let _ = modelAnimationEvaluate(instance, asset)
+        return
+    }
+    instance.animationTime = instance.animationTime + deltaSeconds * instance.animationSpeed
+    if instance.loopAnimation == 1 {
+        while instance.animationTime >= clip.duration {
+            instance.animationTime = instance.animationTime - clip.duration
+        }
+        while instance.animationTime < 0.0 {
+            instance.animationTime = instance.animationTime + clip.duration
+        }
+    } else {
+        if instance.animationTime < 0.0 { instance.animationTime = 0.0 }
+        if instance.animationTime > clip.duration { instance.animationTime = clip.duration }
+    }
+    let _ = modelAnimationEvaluate(instance, asset)
+}
+
+pub fun modelAssetRebuildGpuVertices(asset: ModelAsset) r: Int {
+    asset.gpuVertices = Array<Float>()
+    if asset.vertices.length() % HMODEL_VERTEX_FLOATS != 0 {
+        return 0
+    }
+    let vertexCount = asset.vertexCount()
+    for vertexIndex in 0..vertexCount {
+        let sourceOffset = vertexIndex * HMODEL_VERTEX_FLOATS
+        for component in 0..12 {
+            asset.gpuVertices.push(
+                asset.vertices.get(sourceOffset + component)
+            )
+        }
+        for component in 0..4 {
+            asset.gpuVertices.push(
+                asset.vertices.get(
+                    sourceOffset + HMODEL_VERTEX_TANGENT_OFFSET + component
+                )
+            )
+        }
+    }
+    return 1
+}
+
+pub fun modelAssetAppendVertex(
+    asset: ModelAsset,
+    px: Float, py: Float, pz: Float,
+    nx: Float, ny: Float, nz: Float,
+    u: Float, v: Float,
+    red: Float, green: Float, blue: Float, alpha: Float
+) {
+    asset.vertices.push(px)
+    asset.vertices.push(py)
+    asset.vertices.push(pz)
+    asset.vertices.push(nx)
+    asset.vertices.push(ny)
+    asset.vertices.push(nz)
+    asset.vertices.push(u)
+    asset.vertices.push(v)
+    asset.vertices.push(red)
+    asset.vertices.push(green)
+    asset.vertices.push(blue)
+    asset.vertices.push(alpha)
+    asset.vertices.push(0.0)
+    asset.vertices.push(0.0)
+    asset.vertices.push(0.0)
+    asset.vertices.push(0.0)
+    asset.vertices.push(1.0)
+    asset.vertices.push(0.0)
+    asset.vertices.push(0.0)
+    asset.vertices.push(0.0)
+    // A zero tangent requests the fragment derivative fallback. Canonical
+    // HMODEL v5 assets carry authored or deterministic generated tangents.
+    asset.vertices.push(0.0)
+    asset.vertices.push(0.0)
+    asset.vertices.push(0.0)
+    asset.vertices.push(0.0)
+    asset.gpuVertices.push(px)
+    asset.gpuVertices.push(py)
+    asset.gpuVertices.push(pz)
+    asset.gpuVertices.push(nx)
+    asset.gpuVertices.push(ny)
+    asset.gpuVertices.push(nz)
+    asset.gpuVertices.push(u)
+    asset.gpuVertices.push(v)
+    asset.gpuVertices.push(red)
+    asset.gpuVertices.push(green)
+    asset.gpuVertices.push(blue)
+    asset.gpuVertices.push(alpha)
+    asset.gpuVertices.push(0.0)
+    asset.gpuVertices.push(0.0)
+    asset.gpuVertices.push(0.0)
+    asset.gpuVertices.push(0.0)
+}
+
+pub fun modelAssetAppendFallbackFace(
+    asset: ModelAsset,
+    positions: Array<Float>,
+    nx: Float, ny: Float, nz: Float
+) {
+    let base = asset.vertexCount()
+    for corner in 0..4 {
+        let offset = corner * 3
+        let u = (corner % 2) as Float
+        let v = (corner / 2) as Float
+        modelAssetAppendVertex(
+            asset,
+            positions.get(offset),
+            positions.get(offset + 1),
+            positions.get(offset + 2),
+            nx, ny, nz, u, v,
+            0.78, 0.18, 0.68, 1.0
+        )
+    }
+    asset.indices.push(base)
+    asset.indices.push(base + 1)
+    asset.indices.push(base + 2)
+    asset.indices.push(base + 2)
+    asset.indices.push(base + 1)
+    asset.indices.push(base + 3)
+}
+
+pub fun modelAssetFallback(name: String, path: String, errorCode: Int) r: ModelAsset {
+    var asset = ModelAsset.empty(name, path)
+    asset.fallback = 1
+    asset.errorCode = errorCode
+    asset.materials.push(ModelMaterial.new())
+    asset.nodes.push(ModelNode.new())
+
+    var face = Array<Float>()
+    // Front
+    face.push(-0.5); face.push(-0.5); face.push(0.5)
+    face.push(0.5); face.push(-0.5); face.push(0.5)
+    face.push(-0.5); face.push(0.5); face.push(0.5)
+    face.push(0.5); face.push(0.5); face.push(0.5)
+    modelAssetAppendFallbackFace(asset, face, 0.0, 0.0, 1.0)
+    face = Array<Float>()
+    face.push(0.5); face.push(-0.5); face.push(-0.5)
+    face.push(-0.5); face.push(-0.5); face.push(-0.5)
+    face.push(0.5); face.push(0.5); face.push(-0.5)
+    face.push(-0.5); face.push(0.5); face.push(-0.5)
+    modelAssetAppendFallbackFace(asset, face, 0.0, 0.0, -1.0)
+    face = Array<Float>()
+    face.push(-0.5); face.push(-0.5); face.push(-0.5)
+    face.push(-0.5); face.push(-0.5); face.push(0.5)
+    face.push(-0.5); face.push(0.5); face.push(-0.5)
+    face.push(-0.5); face.push(0.5); face.push(0.5)
+    modelAssetAppendFallbackFace(asset, face, -1.0, 0.0, 0.0)
+    face = Array<Float>()
+    face.push(0.5); face.push(-0.5); face.push(0.5)
+    face.push(0.5); face.push(-0.5); face.push(-0.5)
+    face.push(0.5); face.push(0.5); face.push(0.5)
+    face.push(0.5); face.push(0.5); face.push(-0.5)
+    modelAssetAppendFallbackFace(asset, face, 1.0, 0.0, 0.0)
+    face = Array<Float>()
+    face.push(-0.5); face.push(0.5); face.push(0.5)
+    face.push(0.5); face.push(0.5); face.push(0.5)
+    face.push(-0.5); face.push(0.5); face.push(-0.5)
+    face.push(0.5); face.push(0.5); face.push(-0.5)
+    modelAssetAppendFallbackFace(asset, face, 0.0, 1.0, 0.0)
+    face = Array<Float>()
+    face.push(-0.5); face.push(-0.5); face.push(-0.5)
+    face.push(0.5); face.push(-0.5); face.push(-0.5)
+    face.push(-0.5); face.push(-0.5); face.push(0.5)
+    face.push(0.5); face.push(-0.5); face.push(0.5)
+    modelAssetAppendFallbackFace(asset, face, 0.0, -1.0, 0.0)
+
+    var primitive = ModelPrimitive.new()
+    primitive.vertexCount = asset.vertexCount()
+    primitive.indexCount = asset.indexCount()
+    asset.primitives.push(primitive)
+    return asset
+}

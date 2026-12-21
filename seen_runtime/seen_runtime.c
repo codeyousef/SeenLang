@@ -972,12 +972,30 @@ void seen_pool_free(void *ptr, int64_t size) {
  * (WP-7) such a slot holds the class handle itself, 0 for null (the
  * null-pointer niche): there is no Option header to release. The handle is
  * transferred and the slot is left null. */
+extern int32_t seen_string_rc_mode;
+
 int64_t seen_option_take_owned_handle(int64_t *slot) {
     static const char invalid[] =
         "seen_option_take_owned_handle requires an owned Some class handle\n";
     if (!slot || !*slot) {
         fputs(invalid, stderr);
         abort();
+    }
+    if (seen_string_rc_mode == 1) {
+        // 0.23.0 bootstrap seed uses boxed Option<C> (seen_string_rc_enable).
+        uint8_t *header = (uint8_t *)(uintptr_t)*slot;
+        int64_t payload;
+        memcpy(&payload, header + 8, sizeof(payload));
+        if (header[0] != 1 || !payload) {
+            fputs(invalid, stderr);
+            abort();
+        }
+        int64_t empty = 0;
+        memcpy(header + 8, &empty, sizeof(empty));
+        header[0] = 0;
+        *slot = 0;
+        seen_pool_free(header, 24);
+        return payload;
     }
     int64_t payload = *slot;
     *slot = 0;
@@ -5553,7 +5571,10 @@ void seen_arr_release_str(SeenArray* arr) {
 // strings != 0, String: each element copy is a retain in rc mode). The new
 // array uses the same header and buffer allocators as Array<T>() and push,
 // so automatic drop releases it like any other array.
-void* seen_arr_clone_value(SeenArray* src, int32_t strings) {
+// `kind`: 1 String elements, 2 immutable objects (each copy takes a count),
+// 0 plain bits.
+void* seen_arr_clone_value(SeenArray* src, int32_t kind) {
+    const int strings = kind == 1;
     int64_t element_size = src && src->element_size > 0 ? src->element_size : 8;
     if (strings) element_size = (int64_t)sizeof(SeenString);
     SeenArray* dst = seen_arr_new_with_size_ptr(element_size);
@@ -5574,6 +5595,10 @@ void* seen_arr_clone_value(SeenArray* src, int32_t strings) {
     if (strings && seen_string_rc_active()) {
         SeenString* items = (SeenString*)dst->data;
         for (int64_t i = 0; i < dst->len; i++) seen_str_retain(items[i]);
+    }
+    if (kind == 2) {
+        void** items = (void**)dst->data;
+        for (int64_t i = 0; i < dst->len; i++) seen_value_retain(items[i]);
     }
     return dst;
 }
@@ -7339,18 +7364,33 @@ void println_cstr(const char* s) {
     printf("%s\n", s);
 }
 
+// Every byte of the text, a NUL included.
+static void seen_write_text(FILE* stream, SeenString s, int newline) {
+    size_t length = (size_t)seen_str_len(s);
+    if (length) fwrite(seen_str_ptr(&s), 1, length, stream);
+    if (newline) fputc('\n', stream);
+}
+
 void println_str(SeenString s) {
-    printf("%.*s\n", (int)seen_str_len(s), seen_str_ptr(&s));
+    seen_write_text(stdout, s, 1);
 }
 
 void println(SeenString s) {
-    printf("%.*s\n", (int)seen_str_len(s), seen_str_ptr(&s));
+    seen_write_text(stdout, s, 1);
     fflush(stdout);
 }
 
 void print(SeenString s) {
-    printf("%.*s", (int)seen_str_len(s), seen_str_ptr(&s));
+    seen_write_text(stdout, s, 0);
     fflush(stdout);
+}
+
+void eprintln(SeenString s) {
+    seen_write_text(stderr, s, 1);
+}
+
+void eprint(SeenString s) {
+    seen_write_text(stderr, s, 0);
 }
 
 // ============================================================================
@@ -17384,6 +17424,18 @@ SeenString seen_json_decode_string(SeenString raw) {
         "seen_json_decode_string");
 }
 
+// The shortest decimal text that reads back as the same double; null for NaN
+// and the infinities, which JSON cannot hold.
+SeenString seen_json_encode_float(double value) {
+    char buf[40];
+    if (!isfinite(value)) return seen_runtime_copy_string_slice("null", 4, "seen_json_encode_float");
+    for (int digits = 15; digits <= 17; digits++) {
+        snprintf(buf, sizeof buf, "%.*g", digits, value);
+        if (strtod(buf, NULL) == value) break;
+    }
+    return seen_runtime_copy_string_slice(buf, (int64_t)strlen(buf), "seen_json_encode_float");
+}
+
 int64_t seen_json_decode_bool(SeenString raw) {
     if (!seen_str_ptr(&raw) || seen_str_len(raw) <= 0) {
         return 0;
@@ -18092,7 +18144,6 @@ SEEN_BOOTSTRAP_WEAK void seen_vk_reset_fence(int64_t a, int64_t b) { (void)a; (v
 SEEN_BOOTSTRAP_WEAK void seen_vk_wait_for_fence(int64_t a, int64_t b) { (void)a; (void)b; }
 
 // --- SDL stubs ---
-SEEN_WEAK void SDL_Quit(void) {}
 SEEN_WEAK void seen_sdl_destroy_window(int64_t a) { (void)a; }
 SEEN_BOOTSTRAP_WEAK int64_t seen_sdl_event_key_scancode(int64_t a) { (void)a; return 0; }
 SEEN_BOOTSTRAP_WEAK int64_t seen_sdl_event_mouse_button(int64_t a) { (void)a; return 0; }

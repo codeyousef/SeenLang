@@ -1,0 +1,63 @@
+import core.{FACADE_PLAY_PAUSED, FACADE_PLAY_RUNNING, FacadeColor, FacadeRect}
+import layout.{FacadeDockLayout}
+
+// Facade immediate overlay vertex generation.
+
+pub fun facadePxToNdcX(px: Int, windowWidth: Int) r: Float {
+    if windowWidth <= 0 { return 0.0 }
+    return ((px as Float) / (windowWidth as Float)) * 2.0 - 1.0
+}
+
+pub fun facadePxToNdcY(py: Int, windowHeight: Int) r: Float {
+    if windowHeight <= 0 { return 0.0 }
+    return ((py as Float) / (windowHeight as Float)) * 2.0 - 1.0
+}
+
+pub fun facadeAppendRectVertices(verts: Array<Float>, rect: FacadeRect, color: FacadeColor, windowWidth: Int, windowHeight: Int) {
+    facadeAppendRectVerticesCoords(verts, rect.x, rect.y, rect.width, rect.height, color, windowWidth, windowHeight)
+}
+
+pub fun facadeAppendRectVerticesCoords(verts: Array<Float>, x: Int, y: Int, width: Int, height: Int, color: FacadeColor, windowWidth: Int, windowHeight: Int) {
+    let x0 = facadePxToNdcX(x, windowWidth)
+    let y0 = facadePxToNdcY(y + height, windowHeight)
+    let x1 = facadePxToNdcX(x + width, windowWidth)
+    let y1 = facadePxToNdcY(y, windowHeight)
+    let r = color.red
+    let g = color.green
+    let b = color.blue
+
+    verts.push(x0); verts.push(y0); verts.push(r); verts.push(g); verts.push(b)
+    verts.push(x1); verts.push(y0); verts.push(r); verts.push(g); verts.push(b)
+    verts.push(x1); verts.push(y1); verts.push(r); verts.push(g); verts.push(b)
+    verts.push(x0); verts.push(y0); verts.push(r); verts.push(g); verts.push(b)
+    verts.push(x1); verts.push(y1); verts.push(r); verts.push(g); verts.push(b)
+    verts.push(x0); verts.push(y1); verts.push(r); verts.push(g); verts.push(b)
+}
+
+pub fun facadePlayButtonColor(playState: Int) r: FacadeColor {
+    if playState == FACADE_PLAY_RUNNING {
+        return FacadeColor.new(0.20, 0.62, 0.42)
+    }
+    if playState == FACADE_PLAY_PAUSED {
+        return FacadeColor.new(0.74, 0.58, 0.22)
+    }
+    return FacadeColor.new(0.34, 0.42, 0.52)
+}
+
+pub fun facadeBuildEditorChromeVertices(layout: FacadeDockLayout, playState: Int, previewCaptured: Int) r: Array<Float> {
+    var verts = Array<Float>()
+
+    facadeAppendRectVertices(verts, layout.topBar, FacadeColor.new(0.055, 0.070, 0.082), layout.windowWidth, layout.windowHeight)
+    facadeAppendRectVertices(verts, layout.leftPanel, FacadeColor.new(0.105, 0.125, 0.145), layout.windowWidth, layout.windowHeight)
+    facadeAppendRectVertices(verts, layout.rightPanel, FacadeColor.new(0.120, 0.108, 0.150), layout.windowWidth, layout.windowHeight)
+    facadeAppendRectVertices(verts, layout.bottomPanel, FacadeColor.new(0.070, 0.086, 0.098), layout.windowWidth, layout.windowHeight)
+    facadeAppendRectVertices(verts, layout.statusBar, FacadeColor.new(0.145, 0.160, 0.118), layout.windowWidth, layout.windowHeight)
+
+    var buttonColor = facadePlayButtonColor(playState)
+    if previewCaptured == 1 {
+        buttonColor = FacadeColor.new(0.28, 0.50, 0.74)
+    }
+    facadeAppendRectVertices(verts, layout.toolbarButtonRect(0), buttonColor, layout.windowWidth, layout.windowHeight)
+
+    return verts
+}

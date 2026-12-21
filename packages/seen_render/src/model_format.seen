@@ -1,0 +1,869 @@
+import model_asset.{HMODEL_ERROR_BOUNDS, HMODEL_ERROR_CHECKSUM, HMODEL_ERROR_DATA, HMODEL_ERROR_HEADER, HMODEL_ERROR_MISSING, HMODEL_ERROR_NONE, HMODEL_ERROR_VERSION, HMODEL_TEXTURE_FORMAT_JPEG_SRGB, HMODEL_TEXTURE_FORMAT_JPEG_UNORM, HMODEL_TEXTURE_FORMAT_PNG_SRGB, HMODEL_TEXTURE_FORMAT_RGBA8_SRGB, HMODEL_TEXTURE_FORMAT_RGBA8_UNORM, HMODEL_TEXTURE_WRAP_CLAMP_TO_EDGE, HMODEL_TEXTURE_WRAP_MIRRORED_REPEAT, HMODEL_TEXTURE_WRAP_REPEAT, HMODEL_VERTEX_FLOATS, HMODEL_VERTEX_FLOATS_LEGACY, ModelAnimationChannel, ModelAnimationClip, ModelAsset, ModelMaterial, ModelNode, ModelPrimitive, ModelSkin, ModelSkinJoint, ModelTexture, modelAssetFallback, modelAssetRebuildGpuVertices, modelNodeCaptureBaseTransform, modelPrimitiveRangesValid, modelResolveNodeWorldMatrices}
+import seen_mem.memory.{MemView, memViewAlloc, memViewFree, memViewNull, seen_file_read_into}
+
+// HMDL v1-v5 decoder. The binary is produced by
+// tools/convert_gltf_model.py.
+
+
+pub let HMODEL_MAGIC_H = 72
+pub let HMODEL_MAGIC_M = 77
+pub let HMODEL_MAGIC_D = 68
+pub let HMODEL_MAGIC_L = 76
+pub let HMODEL_VERSION_V1 = 1
+pub let HMODEL_VERSION_V2 = 2
+pub let HMODEL_VERSION_V3 = 3
+pub let HMODEL_VERSION_V4 = 4
+pub let HMODEL_VERSION = 5
+pub let HMODEL_HEADER_V1_BYTES = 52
+pub let HMODEL_HEADER_BYTES = 56
+pub let HMODEL_MATERIAL_V1_BYTES = 32
+pub let HMODEL_MATERIAL_V2_BYTES = 36
+pub let HMODEL_MATERIAL_BYTES = 72
+pub let HMODEL_TEXTURE_BYTES = 28
+pub let HMODEL_MAX_TEXTURE_DIMENSION = 8192
+pub let HMODEL_MAX_TEXTURE_COUNT = 4096
+pub let HMODEL_MAX_TEXTURE_BYTES = 268435456
+pub let HMODEL_MAX_TEXTURE_TOTAL_BYTES = 536870912
+pub let HMODEL_NODE_BYTES = 76
+pub let HMODEL_PRIMITIVE_BYTES = 24
+pub let HMODEL_VERTEX_BYTES_LEGACY = 80
+pub let HMODEL_VERTEX_BYTES = 96
+pub let HMODEL_SKIN_BYTES = 12
+pub let HMODEL_JOINT_BYTES = 68
+pub let HMODEL_ANIMATION_BYTES = 12
+pub let HMODEL_CHANNEL_BYTES = 24
+
+extern fun __OpenFile(path: String, mode: String) r: Int
+extern fun __FileSize(fd: Int) r: Int
+extern fun __CloseFile(fd: Int) r: Int
+
+// Native byte view for HMODEL decoding: one byte per file byte. The file used
+// to arrive as Array<Int> (8 bytes per byte), so a 90 MB model needed ~720 MB
+// transiently. `at` returns 0 outside the view, like hmodelReadU32At's guard.
+// A Copy value: the cursor and the decoder share one view of the block, which
+// its creator releases with hmodelBytesFree after decoding.
+pub struct HModelBytes {
+    let view: MemView
+    let len: Int
+
+    fun at(index: Int) r: Int {
+        if this.view.isNull() || index < 0 || index >= this.len { return 0 }
+        return this.view.loadU8(index)
+    }
+}
+
+// One unaligned little-endian 32-bit load (x86-64), widened to unsigned.
+pub fun hmodelReadU32View(view: MemView, offset: Int) r: Int {
+    var value = view.loadI32(offset)
+    if value < 0 { value = value + 4294967296 }
+    return value
+}
+
+// Pack an Array<Int> byte buffer (tests, legacy callers) into a native view.
+pub fun hmodelBytesFromArray(bytes: Array<Int>) r: HModelBytes {
+    let count = bytes.length()
+    var view = memViewNull()
+    if count > 0 { view = memViewAlloc(count) }
+    if not view.isNull() {
+        for i in 0..count { view.storeU8(i, bytes.get(i)) }
+    }
+    var len = count
+    if view.isNull() { len = 0 }
+    return HModelBytes { view: view, len: len }
+}
+
+// Releases the block behind a view from hmodelBytesFromArray or loadHModel.
+// No copy of the view may be used afterwards.
+pub unsafe fun hmodelBytesFree(bytes: HModelBytes) {
+    if not bytes.view.isNull() { memViewFree(bytes.view) }
+}
+
+pub class HModelCursor {
+    var bytes: HModelBytes
+    var offset: Int
+    var valid: Int
+    // Four bytes for reinterpreting u32 bits as f32; freed by destroy().
+    var scratch: MemView
+
+    static fun new(bytes: HModelBytes, offset: Int) r: HModelCursor {
+        return HModelCursor {
+            bytes: bytes,
+            offset: offset,
+            valid: 1,
+            scratch: memViewAlloc(4)
+        }
+    }
+
+    fun remaining() r: Int {
+        return this.bytes.len - this.offset
+    }
+
+    fun canRead(count: Int) r: Int {
+        if this.valid == 0 { return 0 }
+        if count < 0 { return 0 }
+        if this.offset < 0 { return 0 }
+        if this.offset > this.bytes.len { return 0 }
+        if count > this.bytes.len - this.offset { return 0 }
+        return 1
+    }
+
+    fun readU32() r: Int {
+        if this.canRead(4) == 0 {
+            this.valid = 0
+            return 0
+        }
+        let value = hmodelReadU32View(this.bytes.view, this.offset)
+        this.offset = this.offset + 4
+        return value
+    }
+
+    fun readU8() r: Int {
+        if this.canRead(1) == 0 {
+            this.valid = 0
+            return 0
+        }
+        let value = this.bytes.at(this.offset)
+        this.offset = this.offset + 1
+        return value
+    }
+
+    fun readI32() r: Int {
+        let value = this.readU32()
+        if value >= 2147483648 {
+            return value - 4294967296
+        }
+        return value
+    }
+
+    // Bulk readers. Each validates the whole range once and reads the byte
+    // array storage directly (it is not resized while borrowed). On a short
+    // range, or without scratch memory, they fall back to the per-element
+    // readers so truncated files keep the exact same failure behavior.
+    fun readU32Run(count: Int, target: Array<Int>) {
+        if count <= 0 { return }
+        if this.canRead(count * 4) == 0 {
+            for i in 0..count { target.push(this.readU32()) }
+            return
+        }
+        let source = this.bytes.view
+        var at = this.offset
+        for i in 0..count {
+            target.push(hmodelReadU32View(source, at))
+            at = at + 4
+        }
+        this.offset = at
+    }
+
+    fun readF32Run(count: Int, target: Array<Float>) {
+        if count <= 0 { return }
+        if this.scratch.isNull() || this.canRead(count * 4) == 0 {
+            for i in 0..count { target.push(this.readF32()) }
+            return
+        }
+        let source = this.bytes.view
+        let scratch = this.scratch
+        var at = this.offset
+        for i in 0..count {
+            scratch.storeI32(0, hmodelReadU32View(source, at))
+            target.push(scratch.loadF32(0))
+            at = at + 4
+        }
+        this.offset = at
+    }
+
+    // Pack the next byteLength bytes into little-endian words; a final partial
+    // word holds the remaining 1-3 bytes in its low bytes.
+    fun readPackedBytesRun(byteLength: Int, target: Array<Int>) {
+        if byteLength <= 0 { return }
+        let wordCount = (byteLength + 3) / 4
+        if this.canRead(byteLength) == 0 {
+            var remaining = byteLength
+            for wordIndex in 0..wordCount {
+                var word = 0
+                var multiplier = 1
+                var byteIndex = 0
+                while byteIndex < 4 && remaining > 0 {
+                    word = word + this.readU8() * multiplier
+                    multiplier = multiplier * 256
+                    byteIndex = byteIndex + 1
+                    remaining = remaining - 1
+                }
+                target.push(word)
+            }
+            return
+        }
+        let source = this.bytes.view
+        var at = this.offset
+        let fullWords = byteLength / 4
+        for i in 0..fullWords {
+            target.push(hmodelReadU32View(source, at))
+            at = at + 4
+        }
+        this.offset = at
+        let tail = byteLength - fullWords * 4
+        if tail > 0 {
+            var word = 0
+            var multiplier = 1
+            for byteIndex in 0..tail {
+                word = word + this.readU8() * multiplier
+                multiplier = multiplier * 256
+            }
+            target.push(word)
+        }
+    }
+
+    fun readF32() r: Float {
+        if this.scratch.isNull() {
+            this.valid = 0
+            return 0.0
+        }
+        let bits = this.readU32()
+        if this.valid == 0 { return 0.0 }
+        this.scratch.storeI32(0, bits)
+        return this.scratch.loadF32(0)
+    }
+
+    fun destroy() {
+        // The cursor holds the only view of its scratch block.
+        unsafe { memViewFree(this.scratch) }
+        this.scratch = memViewNull()
+    }
+}
+
+pub fun hmodelReadU32AtBytes(bytes: HModelBytes, offset: Int) r: Int {
+    if offset < 0 { return 0 }
+    if offset + 4 > bytes.len { return 0 }
+    return hmodelReadU32View(bytes.view, offset)
+}
+
+pub fun hmodelPayloadChecksumBytes(bytes: HModelBytes, offset: Int) r: Int {
+    let count = bytes.len
+    var checksum = 0
+    var index = offset
+    if index < 0 { index = 0 }
+    let source = bytes.view
+    if source.isNull() { return 0 }
+    // Same 4-byte fold as hmodelPayloadChecksum (identical value).
+    while index + 4 <= count {
+        let word = hmodelReadU32View(source, index)
+        let b0 = word % 256
+        let b1 = (word / 256) % 256
+        let b2 = (word / 65536) % 256
+        let b3 = word / 16777216
+        checksum = (checksum * 294499921 + b0 * 2248091 + b1 * 17161 + b2 * 131 + b3) % 2147483647
+        index = index + 4
+    }
+    while index < count {
+        checksum = (checksum * 131 + source.loadU8(index)) % 2147483647
+        index = index + 1
+    }
+    return checksum
+}
+
+pub fun hmodelReadU32At(bytes: Array<Int>, offset: Int) r: Int {
+    if offset < 0 { return 0 }
+    if offset + 4 > bytes.length() { return 0 }
+    return bytes.get(offset) +
+        bytes.get(offset + 1) * 256 +
+        bytes.get(offset + 2) * 65536 +
+        bytes.get(offset + 3) * 16777216
+}
+
+// Polynomial checksum h = (h * 131 + byte) mod (2^31 - 1) over the payload.
+// Startup preloads hash ~360 MB of building models. Fold four bytes per
+// reduction: h*131^4 + b0*131^3 + b1*131^2 + b2*131 + b3 is congruent to four
+// single steps, and stays below 2^63 because h < 2^31 and 131^4 < 2^29. That
+// gives the same value for byte inputs (0..255) with a quarter of the 64-bit
+// modulo operations, reading the array storage directly instead of through a
+// bounds-checked accessor. The array is not resized while it is borrowed.
+pub fun hmodelPayloadChecksum(bytes: Array<Int>, offset: Int) r: Int {
+    let count = bytes.length()
+    var checksum = 0
+    var index = offset
+    if index < 0 { index = 0 }
+    let source: Int = bytes.data()
+    unsafe {
+        while index + 4 <= count {
+            let b0 = *((source + index * 8) as *Int)
+            let b1 = *((source + (index + 1) * 8) as *Int)
+            let b2 = *((source + (index + 2) * 8) as *Int)
+            let b3 = *((source + (index + 3) * 8) as *Int)
+            checksum = (checksum * 294499921 + b0 * 2248091 + b1 * 17161 + b2 * 131 + b3) % 2147483647
+            index = index + 4
+        }
+    }
+    while index < count {
+        checksum = (checksum * 131 + bytes.get(index)) % 2147483647
+        index = index + 1
+    }
+    return checksum
+}
+
+pub fun hmodelHeaderValidBytes(bytes: HModelBytes) r: Int {
+    if bytes.len < 8 { return 0 }
+    if bytes.at(0) != HMODEL_MAGIC_H { return 0 }
+    if bytes.at(1) != HMODEL_MAGIC_M { return 0 }
+    if bytes.at(2) != HMODEL_MAGIC_D { return 0 }
+    if bytes.at(3) != HMODEL_MAGIC_L { return 0 }
+    let version = hmodelReadU32AtBytes(bytes, 4)
+    if version == HMODEL_VERSION_V1 {
+        if bytes.len < HMODEL_HEADER_V1_BYTES { return 0 }
+        if hmodelReadU32AtBytes(bytes, 44) != HMODEL_HEADER_V1_BYTES { return 0 }
+        return 1
+    }
+    if version != HMODEL_VERSION_V2 &&
+       version != HMODEL_VERSION_V3 &&
+       version != HMODEL_VERSION_V4 &&
+       version != HMODEL_VERSION {
+        return 0
+    }
+    if bytes.len < HMODEL_HEADER_BYTES { return 0 }
+    if hmodelReadU32AtBytes(bytes, 48) != HMODEL_HEADER_BYTES { return 0 }
+    return 1
+}
+
+pub fun hmodelHeaderValid(bytes: Array<Int>) r: Int {
+    let view = hmodelBytesFromArray(bytes)
+    let valid = hmodelHeaderValidBytes(view)
+    // The view was made here and is not used after this.
+    unsafe { hmodelBytesFree(view) }
+    return valid
+}
+
+pub fun hmodelCountsSane(
+    vertexCount: Int,
+    indexCount: Int,
+    materialCount: Int,
+    primitiveCount: Int,
+    nodeCount: Int,
+    skinCount: Int,
+    animationCount: Int,
+    textureCount: Int
+) r: Int {
+    if vertexCount <= 0 || vertexCount > 10000000 { return 0 }
+    if indexCount <= 0 || indexCount > 30000000 { return 0 }
+    if materialCount <= 0 || materialCount > 4096 { return 0 }
+    if primitiveCount <= 0 || primitiveCount > 65536 { return 0 }
+    if nodeCount <= 0 || nodeCount > 65536 { return 0 }
+    if skinCount < 0 || skinCount > 1024 { return 0 }
+    if animationCount < 0 || animationCount > 4096 { return 0 }
+    if textureCount < 0 || textureCount > HMODEL_MAX_TEXTURE_COUNT { return 0 }
+    return 1
+}
+
+pub fun hmodelFixedPayloadBytes(
+    vertexCount: Int,
+    indexCount: Int,
+    materialCount: Int,
+    primitiveCount: Int,
+    nodeCount: Int,
+    textureCount: Int,
+    materialBytes: Int,
+    vertexBytes: Int
+) r: Int {
+    return materialCount * materialBytes +
+        textureCount * HMODEL_TEXTURE_BYTES +
+        nodeCount * HMODEL_NODE_BYTES +
+        primitiveCount * HMODEL_PRIMITIVE_BYTES +
+        vertexCount * vertexBytes +
+        indexCount * 4
+}
+
+pub fun hmodelTextureWrapValid(wrap: Int) r: Int {
+    if wrap == HMODEL_TEXTURE_WRAP_CLAMP_TO_EDGE { return 1 }
+    if wrap == HMODEL_TEXTURE_WRAP_MIRRORED_REPEAT { return 1 }
+    if wrap == HMODEL_TEXTURE_WRAP_REPEAT { return 1 }
+    return 0
+}
+
+pub fun hmodelTextureDescriptorValid(texture: ModelTexture) r: Int {
+    if texture.width <= 0 || texture.width > HMODEL_MAX_TEXTURE_DIMENSION {
+        return 0
+    }
+    if texture.height <= 0 || texture.height > HMODEL_MAX_TEXTURE_DIMENSION {
+        return 0
+    }
+    if hmodelTextureWrapValid(texture.wrapS) == 0 { return 0 }
+    if hmodelTextureWrapValid(texture.wrapT) == 0 { return 0 }
+    if texture.flags != 0 { return 0 }
+    let decodedBytes = texture.width * texture.height * 4
+    if decodedBytes <= 0 || decodedBytes > HMODEL_MAX_TEXTURE_BYTES {
+        return 0
+    }
+    if texture.format == HMODEL_TEXTURE_FORMAT_RGBA8_SRGB ||
+       texture.format == HMODEL_TEXTURE_FORMAT_RGBA8_UNORM {
+        if texture.byteLength != decodedBytes { return 0 }
+        return 1
+    }
+    if texture.format == HMODEL_TEXTURE_FORMAT_JPEG_SRGB ||
+       texture.format == HMODEL_TEXTURE_FORMAT_JPEG_UNORM {
+        if texture.byteLength < 4 ||
+           texture.byteLength > HMODEL_MAX_TEXTURE_BYTES {
+            return 0
+        }
+        return 1
+    }
+    if texture.format == HMODEL_TEXTURE_FORMAT_PNG_SRGB {
+        if texture.byteLength < 16 ||
+           texture.byteLength > HMODEL_MAX_TEXTURE_BYTES {
+            return 0
+        }
+        return 1
+    }
+    return 0
+}
+
+pub fun hmodelTexturePayloadByte(texture: ModelTexture, index: Int) r: Int {
+    if index < 0 || index >= texture.byteLength { return -1 }
+    let wordIndex = index / 4
+    if wordIndex < 0 || wordIndex >= texture.pixels.length() { return -1 }
+    let byteIndex = index % 4
+    var divisor = 1
+    if byteIndex == 1 { divisor = 256 }
+    if byteIndex == 2 { divisor = 65536 }
+    if byteIndex == 3 { divisor = 16777216 }
+    return (texture.pixels.get(wordIndex) / divisor) % 256
+}
+
+pub fun hmodelTexturePayloadValid(texture: ModelTexture) r: Int {
+    let expectedWords = (texture.byteLength + 3) / 4
+    if texture.pixels.length() != expectedWords { return 0 }
+    if texture.format == HMODEL_TEXTURE_FORMAT_JPEG_SRGB ||
+       texture.format == HMODEL_TEXTURE_FORMAT_JPEG_UNORM {
+        if hmodelTexturePayloadByte(texture, 0) != 255 { return 0 }
+        if hmodelTexturePayloadByte(texture, 1) != 216 { return 0 }
+        if hmodelTexturePayloadByte(texture, texture.byteLength - 2) != 255 {
+            return 0
+        }
+        if hmodelTexturePayloadByte(texture, texture.byteLength - 1) != 217 {
+            return 0
+        }
+    }
+    if texture.format == HMODEL_TEXTURE_FORMAT_PNG_SRGB {
+        if hmodelTexturePayloadByte(texture, 0) != 137 { return 0 }
+        if hmodelTexturePayloadByte(texture, 1) != 80 { return 0 }
+        if hmodelTexturePayloadByte(texture, 2) != 78 { return 0 }
+        if hmodelTexturePayloadByte(texture, 3) != 71 { return 0 }
+        if hmodelTexturePayloadByte(texture, 4) != 13 { return 0 }
+        if hmodelTexturePayloadByte(texture, 5) != 10 { return 0 }
+        if hmodelTexturePayloadByte(texture, 6) != 26 { return 0 }
+        if hmodelTexturePayloadByte(texture, 7) != 10 { return 0 }
+        let trailer = texture.byteLength - 8
+        if hmodelTexturePayloadByte(texture, trailer) != 73 { return 0 }
+        if hmodelTexturePayloadByte(texture, trailer + 1) != 69 { return 0 }
+        if hmodelTexturePayloadByte(texture, trailer + 2) != 78 { return 0 }
+        if hmodelTexturePayloadByte(texture, trailer + 3) != 68 { return 0 }
+        if hmodelTexturePayloadByte(texture, trailer + 4) != 174 { return 0 }
+        if hmodelTexturePayloadByte(texture, trailer + 5) != 66 { return 0 }
+        if hmodelTexturePayloadByte(texture, trailer + 6) != 96 { return 0 }
+        if hmodelTexturePayloadByte(texture, trailer + 7) != 130 { return 0 }
+    }
+    return 1
+}
+
+pub fun hmodelReadMatrix(cursor: HModelCursor) r: Array<Float> {
+    var matrix = Array<Float>()
+    for index in 0..16 {
+        matrix.push(cursor.readF32())
+    }
+    return matrix
+}
+
+pub fun hmodelAssetReferencesValid(asset: ModelAsset) r: Int {
+    for materialIndex in 0..asset.materials.length() {
+        let material = asset.materials.get(materialIndex)
+        if hmodelTextureIndexValid(
+            material.baseColorTextureIndex, asset.textures.length()) == 0 {
+            return 0
+        }
+        if hmodelTextureIndexValid(
+            material.metallicRoughnessTextureIndex,
+            asset.textures.length()) == 0 {
+            return 0
+        }
+        if hmodelTextureIndexValid(
+            material.normalTextureIndex, asset.textures.length()) == 0 {
+            return 0
+        }
+        if hmodelTextureIndexValid(
+            material.occlusionTextureIndex, asset.textures.length()) == 0 {
+            return 0
+        }
+        if hmodelTextureIndexValid(
+            material.emissiveTextureIndex, asset.textures.length()) == 0 {
+            return 0
+        }
+    }
+    for textureIndex in 0..asset.textures.length() {
+        let texture = asset.textures.get(textureIndex)
+        if hmodelTextureDescriptorValid(texture) == 0 { return 0 }
+        if hmodelTexturePayloadValid(texture) == 0 { return 0 }
+    }
+    for nodeIndex in 0..asset.nodes.length() {
+        let node = asset.nodes.get(nodeIndex)
+        if node.parentIndex < -1 || node.parentIndex >= asset.nodes.length() {
+            return 0
+        }
+        if node.skinIndex < -1 || node.skinIndex >= asset.skins.length() {
+            return 0
+        }
+    }
+    for skinIndex in 0..asset.skins.length() {
+        let skin = asset.skins.get(skinIndex)
+        if skin.skeletonNodeIndex < -1 ||
+           skin.skeletonNodeIndex >= asset.nodes.length() {
+            return 0
+        }
+        for jointIndex in 0..skin.joints.length() {
+            let nodeIndex = skin.joints.get(jointIndex).nodeIndex
+            if nodeIndex < 0 || nodeIndex >= asset.nodes.length() { return 0 }
+        }
+    }
+    for animationIndex in 0..asset.animations.length() {
+        let clip = asset.animations.get(animationIndex)
+        for channelIndex in 0..clip.channels.length() {
+            let channel = clip.channels.get(channelIndex)
+            if channel.nodeIndex < 0 ||
+               channel.nodeIndex >= asset.nodes.length() {
+                return 0
+            }
+        }
+    }
+    return 1
+}
+
+pub fun hmodelTextureIndexValid(textureIndex: Int, textureCount: Int) r: Int {
+    if textureIndex < -1 { return 0 }
+    if textureIndex >= textureCount { return 0 }
+    return 1
+}
+
+pub fun hmodelDecodeBytes(name: String, path: String, bytes: HModelBytes) r: ModelAsset {
+    if bytes.len == 0 {
+        return modelAssetFallback(name, path, HMODEL_ERROR_MISSING)
+    }
+    if hmodelHeaderValidBytes(bytes) == 0 {
+        if bytes.len >= 8 {
+            if bytes.at(0) == HMODEL_MAGIC_H &&
+               bytes.at(1) == HMODEL_MAGIC_M &&
+               bytes.at(2) == HMODEL_MAGIC_D &&
+               bytes.at(3) == HMODEL_MAGIC_L &&
+               hmodelReadU32AtBytes(bytes, 4) != HMODEL_VERSION &&
+               hmodelReadU32AtBytes(bytes, 4) != HMODEL_VERSION_V4 &&
+               hmodelReadU32AtBytes(bytes, 4) != HMODEL_VERSION_V3 &&
+               hmodelReadU32AtBytes(bytes, 4) != HMODEL_VERSION_V2 &&
+               hmodelReadU32AtBytes(bytes, 4) != HMODEL_VERSION_V1 {
+                    return modelAssetFallback(
+                        name, path, HMODEL_ERROR_VERSION)
+            }
+        }
+        return modelAssetFallback(name, path, HMODEL_ERROR_HEADER)
+    }
+
+    let version = hmodelReadU32AtBytes(bytes, 4)
+    let flags = hmodelReadU32AtBytes(bytes, 8)
+    let vertexCount = hmodelReadU32AtBytes(bytes, 12)
+    let indexCount = hmodelReadU32AtBytes(bytes, 16)
+    let materialCount = hmodelReadU32AtBytes(bytes, 20)
+    let primitiveCount = hmodelReadU32AtBytes(bytes, 24)
+    let nodeCount = hmodelReadU32AtBytes(bytes, 28)
+    let skinCount = hmodelReadU32AtBytes(bytes, 32)
+    let animationCount = hmodelReadU32AtBytes(bytes, 36)
+    var textureCount = 0
+    var vertexStride = hmodelReadU32AtBytes(bytes, 40)
+    var headerBytes = HMODEL_HEADER_V1_BYTES
+    var materialBytes = HMODEL_MATERIAL_V1_BYTES
+    var expectedChecksum = hmodelReadU32AtBytes(bytes, 48)
+    if version == HMODEL_VERSION ||
+       version == HMODEL_VERSION_V4 ||
+       version == HMODEL_VERSION_V3 ||
+       version == HMODEL_VERSION_V2 {
+        textureCount = hmodelReadU32AtBytes(bytes, 40)
+        vertexStride = hmodelReadU32AtBytes(bytes, 44)
+        headerBytes = HMODEL_HEADER_BYTES
+        if version == HMODEL_VERSION ||
+           version == HMODEL_VERSION_V4 {
+            materialBytes = HMODEL_MATERIAL_BYTES
+        } else {
+            materialBytes = HMODEL_MATERIAL_V2_BYTES
+        }
+        expectedChecksum = hmodelReadU32AtBytes(bytes, 52)
+    }
+
+    var vertexBytes = HMODEL_VERTEX_BYTES_LEGACY
+    if version == HMODEL_VERSION {
+        if vertexStride != HMODEL_VERTEX_FLOATS {
+            return modelAssetFallback(name, path, HMODEL_ERROR_VERSION)
+        }
+        vertexBytes = HMODEL_VERTEX_BYTES
+    } else {
+        if vertexStride != HMODEL_VERTEX_FLOATS_LEGACY {
+            return modelAssetFallback(name, path, HMODEL_ERROR_VERSION)
+        }
+    }
+    if hmodelCountsSane(
+        vertexCount, indexCount, materialCount, primitiveCount,
+        nodeCount, skinCount, animationCount, textureCount
+    ) == 0 {
+        return modelAssetFallback(name, path, HMODEL_ERROR_BOUNDS)
+    }
+    let fixedBytes = hmodelFixedPayloadBytes(
+        vertexCount, indexCount, materialCount, primitiveCount, nodeCount,
+        textureCount, materialBytes, vertexBytes
+    )
+    if fixedBytes < 0 || headerBytes + fixedBytes > bytes.len {
+        return modelAssetFallback(name, path, HMODEL_ERROR_BOUNDS)
+    }
+    if hmodelPayloadChecksumBytes(bytes, headerBytes) != expectedChecksum {
+        return modelAssetFallback(name, path, HMODEL_ERROR_CHECKSUM)
+    }
+
+    var asset = ModelAsset.empty(name, path)
+    asset.flags = flags
+    var cursor = HModelCursor.new(bytes, headerBytes)
+
+    for materialIndex in 0..materialCount {
+        var material = ModelMaterial.new()
+        material.baseColor = Array<Float>()
+        for component in 0..4 {
+            material.baseColor.push(cursor.readF32())
+        }
+        if version == HMODEL_VERSION ||
+           version == HMODEL_VERSION_V4 {
+            material.emissiveFactor = Array<Float>()
+            for component in 0..3 {
+                material.emissiveFactor.push(cursor.readF32())
+            }
+            material.metallic = cursor.readF32()
+            material.roughness = cursor.readF32()
+            material.normalScale = cursor.readF32()
+            material.occlusionStrength = cursor.readF32()
+            material.alphaCutoff = cursor.readF32()
+            material.flags = cursor.readU32()
+            material.baseColorTextureIndex = cursor.readI32()
+            material.metallicRoughnessTextureIndex = cursor.readI32()
+            material.normalTextureIndex = cursor.readI32()
+            material.occlusionTextureIndex = cursor.readI32()
+            material.emissiveTextureIndex = cursor.readI32()
+        } else {
+            material.metallic = cursor.readF32()
+            material.roughness = cursor.readF32()
+            material.alphaCutoff = cursor.readF32()
+            material.flags = cursor.readU32()
+            if version == HMODEL_VERSION_V3 ||
+               version == HMODEL_VERSION_V2 {
+                material.baseColorTextureIndex = cursor.readI32()
+            }
+        }
+        asset.materials.push(material)
+    }
+
+    var totalTextureBytes = 0
+    var totalDecodedTextureBytes = 0
+    for textureIndex in 0..textureCount {
+        var texture = ModelTexture.new()
+        texture.width = cursor.readU32()
+        texture.height = cursor.readU32()
+        texture.byteLength = cursor.readU32()
+        texture.format = cursor.readU32()
+        texture.wrapS = cursor.readU32()
+        texture.wrapT = cursor.readU32()
+        texture.flags = cursor.readU32()
+        if version == HMODEL_VERSION_V2 {
+            if texture.format != HMODEL_TEXTURE_FORMAT_RGBA8_SRGB {
+                cursor.destroy()
+                return modelAssetFallback(name, path, HMODEL_ERROR_VERSION)
+            }
+        } else {
+            if version == HMODEL_VERSION_V3 &&
+               texture.format != HMODEL_TEXTURE_FORMAT_RGBA8_SRGB &&
+               texture.format != HMODEL_TEXTURE_FORMAT_JPEG_SRGB {
+                cursor.destroy()
+                return modelAssetFallback(name, path, HMODEL_ERROR_VERSION)
+            }
+        }
+        if cursor.valid == 0 || hmodelTextureDescriptorValid(texture) == 0 {
+            cursor.destroy()
+            return modelAssetFallback(name, path, HMODEL_ERROR_DATA)
+        }
+        if texture.byteLength >
+           HMODEL_MAX_TEXTURE_TOTAL_BYTES - totalTextureBytes {
+            cursor.destroy()
+            return modelAssetFallback(name, path, HMODEL_ERROR_BOUNDS)
+        }
+        let decodedTextureBytes = texture.width * texture.height * 4
+        if decodedTextureBytes >
+           HMODEL_MAX_TEXTURE_TOTAL_BYTES - totalDecodedTextureBytes {
+            cursor.destroy()
+            return modelAssetFallback(name, path, HMODEL_ERROR_BOUNDS)
+        }
+        totalTextureBytes = totalTextureBytes + texture.byteLength
+        totalDecodedTextureBytes =
+            totalDecodedTextureBytes + decodedTextureBytes
+        asset.textures.push(texture)
+    }
+
+    for nodeIndex in 0..nodeCount {
+        var node = ModelNode.new()
+        node.parentIndex = cursor.readI32()
+        node.nameHash = cursor.readU32()
+        node.skinIndex = cursor.readI32()
+        node.localMatrix = hmodelReadMatrix(cursor)
+        modelNodeCaptureBaseTransform(node)
+        asset.nodes.push(node)
+    }
+
+    for primitiveIndex in 0..primitiveCount {
+        var primitive = ModelPrimitive.new()
+        primitive.firstVertex = cursor.readU32()
+        primitive.vertexCount = cursor.readU32()
+        primitive.firstIndex = cursor.readU32()
+        primitive.indexCount = cursor.readU32()
+        primitive.materialIndex = cursor.readU32()
+        primitive.nodeIndex = cursor.readU32()
+        asset.primitives.push(primitive)
+    }
+
+    if version == HMODEL_VERSION {
+        cursor.readF32Run(vertexCount * vertexStride, asset.vertices)
+    }
+    for vertexIndex in 0..vertexCount {
+        if version != HMODEL_VERSION {
+            for component in 0..vertexStride {
+                asset.vertices.push(cursor.readF32())
+            }
+            // Legacy v1-v4 assets had no tangent payload. A zero tangent keeps
+            // them compatible by selecting the fragment derivative fallback.
+            asset.vertices.push(0.0)
+            asset.vertices.push(0.0)
+            asset.vertices.push(0.0)
+            asset.vertices.push(0.0)
+        }
+    }
+
+    cursor.readU32Run(indexCount, asset.indices)
+    if modelAssetRebuildGpuVertices(asset) == 0 {
+        cursor.destroy()
+        return modelAssetFallback(name, path, HMODEL_ERROR_DATA)
+    }
+
+    for textureIndex in 0..asset.textures.length() {
+        ref texture = asset.textures[textureIndex]
+        if cursor.canRead(texture.byteLength) == 0 {
+            cursor.destroy()
+            return modelAssetFallback(name, path, HMODEL_ERROR_DATA)
+        }
+        if texture.format == HMODEL_TEXTURE_FORMAT_RGBA8_SRGB ||
+           texture.format == HMODEL_TEXTURE_FORMAT_RGBA8_UNORM {
+            let pixelCount = texture.byteLength / 4
+            cursor.readU32Run(pixelCount, texture.pixels)
+        } else {
+            cursor.readPackedBytesRun(texture.byteLength, texture.pixels)
+        }
+        let paddingBytes = (4 - (texture.byteLength % 4)) % 4
+        for paddingIndex in 0..paddingBytes {
+            if cursor.readU8() != 0 {
+                cursor.destroy()
+                return modelAssetFallback(name, path, HMODEL_ERROR_DATA)
+            }
+        }
+    }
+
+    for skinIndex in 0..skinCount {
+        if cursor.canRead(HMODEL_SKIN_BYTES) == 0 { cursor.valid = 0 }
+        var skin = ModelSkin.new()
+        skin.nameHash = cursor.readU32()
+        skin.skeletonNodeIndex = cursor.readI32()
+        let jointCount = cursor.readU32()
+        if jointCount <= 0 || jointCount > 4096 { cursor.valid = 0 }
+        for jointIndex in 0..jointCount {
+            if cursor.canRead(HMODEL_JOINT_BYTES) == 0 { cursor.valid = 0 }
+            var joint = ModelSkinJoint.new()
+            joint.nodeIndex = cursor.readU32()
+            joint.inverseBindMatrix = hmodelReadMatrix(cursor)
+            skin.joints.push(joint)
+        }
+        asset.skins.push(skin)
+    }
+
+    for animationIndex in 0..animationCount {
+        if cursor.canRead(HMODEL_ANIMATION_BYTES) == 0 { cursor.valid = 0 }
+        var clip = ModelAnimationClip.new()
+        clip.nameHash = cursor.readU32()
+        clip.duration = cursor.readF32()
+        let channelCount = cursor.readU32()
+        if channelCount < 0 || channelCount > 65536 { cursor.valid = 0 }
+        for channelIndex in 0..channelCount {
+            if cursor.canRead(HMODEL_CHANNEL_BYTES) == 0 { cursor.valid = 0 }
+            var channel = ModelAnimationChannel.new()
+            channel.nodeIndex = cursor.readU32()
+            channel.path = cursor.readU32()
+            channel.interpolation = cursor.readU32()
+            channel.keyCount = cursor.readU32()
+            channel.valueWidth = cursor.readU32()
+            channel.outputCount = cursor.readU32()
+            if channel.keyCount <= 0 || channel.keyCount > 1000000 { cursor.valid = 0 }
+            if channel.valueWidth <= 0 || channel.valueWidth > 256 { cursor.valid = 0 }
+            if channel.outputCount <= 0 || channel.outputCount > 3000000 { cursor.valid = 0 }
+            let valueCount = channel.outputCount * channel.valueWidth
+            if cursor.canRead((channel.keyCount + valueCount) * 4) == 0 { cursor.valid = 0 }
+            for keyIndex in 0..channel.keyCount {
+                channel.times.push(cursor.readF32())
+            }
+            for valueIndex in 0..valueCount {
+                channel.values.push(cursor.readF32())
+            }
+            clip.channels.push(channel)
+        }
+        asset.animations.push(clip)
+    }
+
+    let decodeValid = cursor.valid
+    let consumedAll = cursor.offset == bytes.len
+    cursor.destroy()
+    if decodeValid == 0 || not consumedAll {
+        return modelAssetFallback(name, path, HMODEL_ERROR_DATA)
+    }
+    if modelResolveNodeWorldMatrices(asset) == 0 {
+        return modelAssetFallback(name, path, HMODEL_ERROR_DATA)
+    }
+    if modelPrimitiveRangesValid(asset) == 0 {
+        return modelAssetFallback(name, path, HMODEL_ERROR_BOUNDS)
+    }
+    if hmodelAssetReferencesValid(asset) == 0 {
+        return modelAssetFallback(name, path, HMODEL_ERROR_BOUNDS)
+    }
+    asset.sourceValid = 1
+    asset.errorCode = HMODEL_ERROR_NONE
+    return asset
+}
+
+pub fun hmodelDecode(name: String, path: String, bytes: Array<Int>) r: ModelAsset {
+    let view = hmodelBytesFromArray(bytes)
+    let asset = hmodelDecodeBytes(name, path, view)
+    // Decoding copied everything it keeps out of the view.
+    unsafe { hmodelBytesFree(view) }
+    return asset
+}
+
+pub fun loadHModel(name: String, path: String) r: ModelAsset {
+    var view = HModelBytes { view: memViewNull(), len: 0 }
+    let fd = __OpenFile(path, "rb")
+    if fd != -1 && fd != 0 {
+        let size = __FileSize(fd)
+        if size > 0 {
+            let block = memViewAlloc(size)
+            if not block.isNull() {
+                // fd is the open file; the block holds size bytes.
+                var got = 0
+                unsafe { got = seen_file_read_into(fd, block.address, size) }
+                view = HModelBytes { view: block, len: got }
+            }
+        }
+        __CloseFile(fd)
+    }
+    let asset = hmodelDecodeBytes(name, path, view)
+    // Decoding copied everything it keeps out of the view.
+    unsafe { hmodelBytesFree(view) }
+    return asset
+}

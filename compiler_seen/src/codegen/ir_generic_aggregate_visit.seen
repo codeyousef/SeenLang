@@ -1,5 +1,9 @@
 /// Walk type-bearing AST slots only. Concrete classes come from a fresh parse,
 /// so substituting one shape never mutates another shape or its erased template.
+import codegen.ir_autofree_state.{dropFunctionValueTypeState}
+import typechecker.semantic_registry.{semanticTransparentAliasIdentity}
+import typechecker.type_ref.{typeRefSpellsNull}
+import typechecker.type_ref.{typeRefWithNull}
 import typechecker.local_types.{normalizeImportedReceiverCalls}
 import codegen.ir_module_function_identity.{takeModuleFunctionBindingRegistryImpl, restoreModuleFunctionBindingRegistryImpl}
 import parser.real_parser.{ProgramNode, ItemNode, ClassNode, FunctionNode, BlockNode, ParserExpressionNode, AnnotationNode, genericParameterCount, genericParameterNameAt, genericParameterModifierAt, getUiSlotCount, getUiSlotBlock, takeUiSlotBlock, restoreUiSlotBlock, parserClosureBlockId, takeParserClosureBlockAt, restoreParserClosureBlockAt, functionReturnConvention}
@@ -199,7 +203,9 @@ fun visitGenericAggregateExpressionImpl(expression: ParserExpressionNode,
         // requires a resolved native receiver in the lowering pass.
         genericAggregateNativeMapResultImpl("seen_std.src.core.unit::Unit", moduleName, true)
     }
-    if expression.kind == "StructLiteral" {
+    // The checker writes the element type of an array literal into the same slot.
+    if expression.kind == "StructLiteral" or
+        (expression.kind == "ArrayLiteral" and expression.literalType.contains("<")) {
         var spelling = expression.literalType
         if substitute {
             spelling = substituteGenericAggregateSpellingImpl(spelling,
@@ -785,7 +791,17 @@ fun genericReceiverCleanupNeedsConcreteImpl(classNode: ClassNode,
     m = 0
     while m < classNode.methods.length() and openFields.length() > 0 and not needed {
         let method = classNode.methods[m]
-        if genericReceiverBlockFreesThisImpl(method.body, 0) {
+        if not genericReceiverBlockFreesThisImpl(method.body, 0) {
+            // What the body leaves in the object is dropped at its exits.
+            let canonical = semanticCanonicalDeclaration(moduleName,
+                classNode.name + "." + method.name)
+            let registry = genericAggregateRegistryImpl()
+            var declared = ""
+            if registry.decoratorHasArgument(canonical, "receiver_convention", "own") or
+                registry.decoratorHasArgument(canonical, "receiver_convention", "move") { declared = "own" }
+            let word = conventionForReceiver(canonical, declared)
+            if word == "own" or word == "move" { needed = true }
+        } else {
             let canonical = semanticCanonicalDeclaration(moduleName,
                 classNode.name + "." + method.name)
             let word = conventionForReceiver(canonical, "")
@@ -997,6 +1013,9 @@ fun normalizeConcreteResultConventionImpl(function: FunctionNode,
     let reference = parseTypeRef(spelling, 0, 0, "")
     if not reference.valid { return }
     genericAggregateResolveTypeImpl(reference, moduleName, 0)
+    // A function value may own a closure environment: it is never copied.
+    if reference.kind == "function" or dropFunctionValueTypeState(semanticTransparentAliasIdentity(
+        genericAggregateRegistryImpl(), reference.canonicalIdentity(), moduleName)) { return }
     if ownershipTypeIsCopy(genericAggregateRegistryImpl(), canonical,
         reference.canonicalIdentity()) != 1 { return }
     conventionTableSet(canonical, -2, "", "concrete Copy result returns an independent value")
@@ -1170,6 +1189,7 @@ fun instantiateGenericAggregateClassImpl(item: ItemNode,
         if genericCallbackMethodImpl(classNode.methods[methodIndex]) {
             callbackMethods.push(classNode.methods[methodIndex].name)
             classNode.methods[methodIndex].body = BlockNode.new()
+            classNode.methods[methodIndex].decorators.push(AnnotationNode.new("seen_template_body"))
         }
         methodIndex = methodIndex + 1
     }
@@ -1285,8 +1305,8 @@ fun appendGenericAggregateClassesImpl(program: ProgramNode,
 fun refreshConcreteCopySignatureImpl(function: FunctionNode, canonical: String) r: Void {
     var returnSpelling = function.returnType.typeName
     if function.returnType.isNullable and returnSpelling != "" and
-        returnSpelling != "Unknown" and not returnSpelling.endsWith("?") {
-        returnSpelling = returnSpelling + "?"
+        returnSpelling != "Unknown" and not typeRefSpellsNull(returnSpelling) {
+        returnSpelling = typeRefWithNull(returnSpelling)
     }
     var parameterSpellings = ""
     var i = 0
@@ -1294,8 +1314,8 @@ fun refreshConcreteCopySignatureImpl(function: FunctionNode, canonical: String) 
         var spelling = function.params[i].paramType.typeName
         let defaultMarker = spelling.indexOf("~default~", 0)
         if defaultMarker >= 0 { spelling = spelling.substring(0, defaultMarker) }
-        if function.params[i].paramType.isNullable and not spelling.endsWith("?") {
-            spelling = spelling + "?"
+        if function.params[i].paramType.isNullable and not typeRefSpellsNull(spelling) {
+            spelling = typeRefWithNull(spelling)
         }
         if i > 0 { parameterSpellings = parameterSpellings + ";" }
         parameterSpellings = parameterSpellings + spelling

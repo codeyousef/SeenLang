@@ -1,3 +1,8 @@
+import codegen.ir_autofree_state.{dropFreshOwnerTemporaryState}
+import codegen.ir_autofree_state.{dropIsSelectionState}
+import codegen.ir_autofree_state.{dropParkTemporaryReceiverState}
+import codegen.ir_autofree_state.{dropPayloadIsCopiedState}
+import codegen.ir_when_arm_gen.{setBorrowedPlaceSelection}
 import codegen.ir_codegen_state.{getSharedCodegenState, setBorrowedExpressionRequest}
 import codegen.ir_autofree_state.{dropParkIndexedSnapshotTempState, dropBorrowedRequestReachesState}
 import codegen.source_coverage_state.{emitBoundsSiteFailBranchUnless}
@@ -184,7 +189,16 @@ fun generateIndexAccessState(ctx: CodegenLoweringContext,
         let idxOpFunc = idxBaseType + "_operator_index"
         let idxOpRet = getFunctionReturnTypeWithGlobalStateImpl(idxOpFunc)
         if idxOpRet != "" {
+            let savedRead = setBorrowedExpressionRequest(
+                dropBorrowedRequestReachesState(expr.operands[0]) and dropPayloadIsCopiedState(idxOpRet))
+            let savedSelection = setBorrowedPlaceSelection(dropIsSelectionState(expr.operands[0]))
             let idxBaseReg = lowerExpression(ctx, expr.operands[0])
+            setBorrowedPlaceSelection(savedSelection)
+            setBorrowedExpressionRequest(savedRead)
+            if dropFreshOwnerTemporaryState(ctx, expr.operands[0], idxBaseType) and
+                dropPayloadIsCopiedState(idxOpRet) {
+                dropParkTemporaryReceiverState(idxBaseReg, idxBaseType)
+            }
             let idxIdxReg = lowerExpression(ctx, expr.operands[1])
             return IndexAccessResult.new(
                 emitPreparedOperatorIndexAccessCallImpl(getSharedCodegenState().output,

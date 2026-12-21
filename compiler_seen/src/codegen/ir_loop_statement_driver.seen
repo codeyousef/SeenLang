@@ -1,3 +1,4 @@
+import codegen.ir_type_mapping.{getFixedWidthScalarLlvmTypeImpl}
 import codegen.ir_bounds_proof.{planLoopArraySnapshot, LoopSnapshotPlan}
 import codegen.ir_bounds_proof_state.{boundsSnapshotMark, boundsSnapshotNamed, boundsSnapshotLen, pushBoundsSnapshot, popBoundsSnapshots, boundsPredicateMark, pushBoundsPredicate, popBoundsPredicates, boundsPredicateProved}
 import codegen.ir_reduction_swap.{emitReductionSwapState}
@@ -11,7 +12,7 @@ import parser.real_parser.{StatementNode, ParserExpressionNode}
 import str.string.{StringBuilder}
 import codegen.ir_drop_glue.{dropLoopEnter, dropLoopExit, dropStringTempMark, emitDropStringFlushTemps}
 import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl, getFeatureBlockBoxImpl, getFeatureBoundsCheckEnabledImpl}
-import codegen.ir_codegen_global_state.{bindNarrowedNamesWithGlobalStateImpl, setActiveVarCountWithGlobalStateImpl}
+import codegen.ir_codegen_global_state.{setActiveVarCountWithGlobalStateImpl}
 import codegen.ir_codegen_global_state.{getBoundedActiveVarCountWithGlobalStateImpl, getBlockTerminatedWithGlobalStateImpl, setBlockTerminatedWithGlobalStateImpl, getCurrentLoopCondLabelWithGlobalStateImpl, setCurrentLoopCondLabelWithGlobalStateImpl, getCurrentLoopEndLabelWithGlobalStateImpl, setCurrentLoopEndLabelWithGlobalStateImpl, getGlobalFuncNamesImpl, getGlobalFuncRetTypesImpl}
 import codegen.ir_codegen_metrics_state.{cseClear, g_inductionVarName}
 import codegen.ir_codegen_module_state.{findModuleConstantWithModuleStateImpl, isModuleConstMutableWithModuleStateImpl}
@@ -26,7 +27,7 @@ import codegen.ir_loop_plan.{planMemcpyOptimizedWhileLoopImpl, iteratorProtocolF
 import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, lowerExpressionInto, inferLoweredExpressionType, lowerCallExpression, prepareLoweredCallArgumentsWithDefaults, lowerEnumConstructor, resetLoweringGenerator, resetLoweringSharedModuleScratch, lowerProgramClasses, lowerProgramTopLevelFunctions, lowerPlainLargeClass, lowerClassNode, lowerFunctionNode, lowerClassMethodFromList, setLowerCurrentClassParentName, resetLoweringLocalCodegenState, collectLoweringVariableDeclarations, clearLoweringActiveBindings, lowerBlock, lowerStatement, isLoweringBlockTerminated, beginLoweringNestedScratch, restoreLoweringNestedScratch, currentLoweringFunctionOptions}
 import codegen.ir_ml_logging.{mlLogDecision}
 import codegen.ir_optimization.{getNextRegFn, narrowNamesWhenTrueImpl}
-import codegen.ir_if_statement_driver.{bindNarrowedPathsState}
+import codegen.ir_if_statement_driver.{bindNarrowedSitesState}
 import codegen.ir_type_ops_comparison.{emitComparisonBinaryOpImpl}
 import codegen.ir_binary_driver.{comparisonOperandTypeState}
 import codegen.ir_binary_tail_driver.{nullableComparisonLayerState}
@@ -283,6 +284,12 @@ fun tryGenerateWhileComparisonConditionState(ctx: CodegenLoweringContext,
         nullableComparisonLayerState(comparisonOperandTypeState(rightExpr, rightType)) != "" {
         return ""
     }
+    // Narrow operands are widened first (generateBinaryState).
+    let leftStorage = mapTypeState(leftType)
+    let rightStorage = mapTypeState(rightType)
+    if leftStorage != rightStorage and (getFixedWidthScalarLlvmTypeImpl(leftType) != "" or
+        getFixedWidthScalarLlvmTypeImpl(rightType) != "") or
+        leftStorage == "i8" or leftStorage == "i16" or leftStorage == "i32" { return "" }
     let leftReg = lowerWhileComparisonOperandState(ctx, leftExpr)
     if leftReg == "" {
         return ""
@@ -610,11 +617,7 @@ fun generateWhileStatementState(ctx: CodegenLoweringContext,
     // is reloaded at the start of every iteration.
     let savedNarrowCount = getBoundedActiveVarCountWithGlobalStateImpl(getSharedCodegenState().varNames)
     if stmt.kind == "While" {
-        let _ = bindNarrowedNamesWithGlobalStateImpl(getSharedCodegenState().output,
-            getFeatureRegBoxImpl(), getSharedCodegenState().varNames, getSharedCodegenState().varRegs, getSharedCodegenState().varTypes,
-            narrowNamesWhenTrueImpl(stmt.loopCondition), stmt.line,
-            stmt.column, "w")
-        bindNarrowedPathsState(ctx, narrowNamesWhenTrueImpl(stmt.loopCondition), stmt.line,
+        bindNarrowedSitesState(ctx, narrowNamesWhenTrueImpl(stmt.loopCondition), stmt.line,
             stmt.column, "w")
     }
     dropLoopEnter(getBoundedActiveVarCountWithGlobalStateImpl(getSharedCodegenState().varNames))

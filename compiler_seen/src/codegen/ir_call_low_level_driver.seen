@@ -1,4 +1,7 @@
 import codegen.ir_codegen_state.{getSharedCodegenState}
+import codegen.ir_codegen_module_state.{findModuleConstantWithModuleStateImpl, getModuleConstSeenTypeWithModuleStateImpl, moduleConstantInvariantLoadSuffixWithModuleStateImpl}
+import codegen.ir_variable_gen.{emitModuleConstantLoadImpl}
+import codegen.ir_method_receiver.{quoteIdentIfNeededImpl}
 import codegen.ir_module_function_identity.{moduleNameIsProgramFunctionImpl, moduleRefParameterUsesInoutSlotImpl}
 import codegen.ir_function_param_meta.{mapFunctionParameterStorageTypeImpl}
 import codegen.ir_value_coercion.{coerceValueForLlvmTargetImpl}
@@ -33,7 +36,7 @@ import codegen.ir_enum_ctor_gen.{isEnumVariantStateImpl, lookupEnumFieldCountSta
 import codegen.ir_function_state.{getCurrentFunctionEmissionStateImpl}
 import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, inferLoweredExpressionType, lowerCallExpression, prepareLoweredCallArgumentsWithDefaults, lowerEnumConstructor, resetLoweringGenerator, resetLoweringSharedModuleScratch, lowerProgramClasses, lowerProgramTopLevelFunctions, lowerPlainLargeClass, lowerClassNode, lowerFunctionNode, lowerClassMethodFromList, setLowerCurrentClassParentName, resetLoweringLocalCodegenState, collectLoweringVariableDeclarations, clearLoweringActiveBindings, lowerBlock, lowerStatement, isLoweringBlockTerminated, beginLoweringNestedScratch, restoreLoweringNestedScratch, currentLoweringFunctionOptions}
 import codegen.ir_simd_type_helpers.{isSimdVectorTypeImpl, isSimdValueTypeImpl}
-import codegen.ir_stmt_comptime.{evaluateConstExprState}
+import codegen.ir_stmt_comptime.{constantLaneState}
 import codegen.ir_generic_aggregate.{genericAggregateMetaBuiltinAllowedImpl}
 import codegen.ir_generic_type_specialize.{genericTypeArgumentsImpl}
 import codegen.ir_codegen_type_state.{mapTypeState}
@@ -171,10 +174,13 @@ fun indirectPreparedSignatureState(ctx: CodegenLoweringContext,
     }
     let closed = moduleMethodReceiverAliasImpl(spelling)
     let signature = parseTypeRef(closed, 0, 0, "")
-    if not signature.valid or signature.kind != "function" or signature.nullable or
+    if not signature.valid or signature.kind != "function" or
         signature.arguments.length() == 0 or signature.arguments.length() > 65 {
-        abort("error[E_FUNCTION_VALUE_ABI]: callback requires a resolved nonnullable function signature")
+        abort("error[E_FUNCTION_VALUE_ABI]: callback requires a resolved function signature")
     }
+    // The checker lets a nullable function be called only where it is known
+    // to be present, and that value is the same word.
+    signature.nullable = false
     var typeIndex = 0
     while typeIndex < signature.arguments.length() {
         if not semanticResolveClosedTypeArgument(g_moduleFunctionBindingRegistry,
@@ -223,6 +229,43 @@ fun indirectPreparedSignatureState(ctx: CodegenLoweringContext,
     }
     signature.free()
     return key
+}
+
+// Calls the function value `target` (a ptr) of type `signature` with the
+// arguments of `expr`.
+fun generateFunctionValueCallState(ctx: CodegenLoweringContext,
+    expr: ParserExpressionNode, target: String, signature: String) r: String {
+    let signatureKey = indirectPreparedSignatureState(ctx, expr, signature)
+    if signatureKey == "" {
+        abort("error[E_FUNCTION_VALUE_ABI]: indirect call has no checked function signature")
+    }
+    prepareCallArgumentsWithDefaultsState(ctx, signatureKey,
+        expr.arguments, true, false, true, "indirect call")
+    if getDefaultFillArgRegsImpl().length() != expr.arguments.length() or
+        getDefaultFillArgRegsImpl().length() != getDefaultFillArgTypeStrsImpl().length() {
+        abort("error[E_FUNCTION_VALUE_ABI]: callback argument preparation lost its checked arity")
+    }
+    var argument = 0
+    while argument < getDefaultFillArgRegsImpl().length() {
+        let expected = indirectParameterLlvmTypeState(paramSeenTypeImpl(signatureKey, argument))
+        let previous = getDefaultFillArgTypeStrsImpl()[argument]
+        if expected != previous {
+            let original = getDefaultFillArgRegsImpl()[argument]
+            let actual = inferLoweredExpressionType(ctx, expr.arguments[argument])
+            let converted = coerceValueForLlvmTargetImpl(getSharedCodegenState().output,
+                expected, actual, previous, original)
+            if converted == original and not (expected == "i64" and previous == "ptr" and original == "0") {
+                abort("error[E_FUNCTION_VALUE_ABI]: prepared callback value does not match its concrete parameter ABI")
+            }
+            setDefaultFillArgImpl(argument, converted, expected)
+        }
+        argument = argument + 1
+    }
+    let resultType = normalizeSeenTypeNameImpl(
+        paramSeenTypeImpl(signatureKey, expr.arguments.length()))
+    return emitIndirectTypedValueCallImpl(getSharedCodegenState().output,
+        getFeatureRegBoxImpl(), target, mapTypeState(resultType), getDefaultFillArgRegsImpl(),
+        getDefaultFillArgTypeStrsImpl())
 }
 
 fun tryGenerateLowLevelBuiltinCallState(ctx: CodegenLoweringContext,
@@ -317,7 +360,7 @@ fun tryGenerateLowLevelBuiltinCallState(ctx: CodegenLoweringContext,
         var simdPreArgIdx = 0
         while simdPreArgIdx < expr.arguments.length() {
             if shouldReadSimdShuffleConstArgImpl(funcName, simdPreArgIdx) {
-                simdConstIndices.push(evaluateConstExprState(
+                simdConstIndices.push(constantLaneState(
                     expr.arguments[simdPreArgIdx]))
             } else {
                 simdArgs.push(lowerExpression(ctx,
@@ -340,38 +383,26 @@ fun tryGenerateLowLevelBuiltinCallState(ctx: CodegenLoweringContext,
         let target = getNextRegFn(getFeatureRegBoxImpl())
         getSharedCodegenState().output.append("  " + target + " = load ptr, ptr " +
             getSharedCodegenState().varRegs[lowPlan.indirectVarIndex] + "\n")
-        let signatureKey = indirectPreparedSignatureState(ctx, expr,
-            getSharedCodegenState().varTypes[lowPlan.indirectVarIndex])
-        if signatureKey != "" {
-            prepareCallArgumentsWithDefaultsState(ctx, signatureKey,
-                expr.arguments, true, false, true, "indirect call")
-            if getDefaultFillArgRegsImpl().length() != expr.arguments.length() or
-                getDefaultFillArgRegsImpl().length() != getDefaultFillArgTypeStrsImpl().length() {
-                abort("error[E_FUNCTION_VALUE_ABI]: callback argument preparation lost its checked arity")
+        let signature: String = getSharedCodegenState().varTypes[lowPlan.indirectVarIndex]
+        return LowLevelBuiltinEmitResult.new(generateFunctionValueCallState(ctx, expr, target,
+            signature), boundsCheckLabelCount)
+    }
+
+    if lowPlan.action == 0 and funcName != "" and not moduleNameIsProgramFunctionImpl(funcName) {
+        let mcIdx = findModuleConstantWithModuleStateImpl(funcName)
+        if mcIdx >= 0 {
+            let mcSeenType = moduleMethodReceiverAliasImpl(getModuleConstSeenTypeWithModuleStateImpl(mcIdx))
+            let mcSig = parseTypeRef(mcSeenType, 0, 0, "")
+            let isFnGlobal = mcSig.valid and mcSig.kind == "function" and mcSig.arguments.length() > 0
+            mcSig.free()
+            if isFnGlobal {
+                let target = emitModuleConstantLoadImpl(getSharedCodegenState().output,
+                    getFeatureRegBoxImpl(), "@" + quoteIdentIfNeededImpl(funcName), "ptr",
+                    moduleConstantInvariantLoadSuffixWithModuleStateImpl(mcIdx))
+                return LowLevelBuiltinEmitResult.new(generateFunctionValueCallState(ctx, expr, target,
+                    mcSeenType), boundsCheckLabelCount)
             }
-            var argument = 0
-            while argument < getDefaultFillArgRegsImpl().length() {
-                let expected = indirectParameterLlvmTypeState(paramSeenTypeImpl(signatureKey, argument))
-                let previous = getDefaultFillArgTypeStrsImpl()[argument]
-                if expected != previous {
-                    let original = getDefaultFillArgRegsImpl()[argument]
-                    let actual = inferLoweredExpressionType(ctx, expr.arguments[argument])
-                    let converted = coerceValueForLlvmTargetImpl(getSharedCodegenState().output,
-                        expected, actual, previous, original)
-                    if converted == original and not (expected == "i64" and previous == "ptr" and original == "0") {
-                        abort("error[E_FUNCTION_VALUE_ABI]: prepared callback value does not match its concrete parameter ABI")
-                    }
-                    setDefaultFillArgImpl(argument, converted, expected)
-                }
-                argument = argument + 1
-            }
-            let resultType = normalizeSeenTypeNameImpl(
-                paramSeenTypeImpl(signatureKey, expr.arguments.length()))
-            return LowLevelBuiltinEmitResult.new(emitIndirectTypedValueCallImpl(getSharedCodegenState().output,
-                getFeatureRegBoxImpl(), target, mapTypeState(resultType), getDefaultFillArgRegsImpl(),
-                getDefaultFillArgTypeStrsImpl()), boundsCheckLabelCount)
         }
-        abort("error[E_FUNCTION_VALUE_ABI]: indirect call has no checked function signature")
     }
 
     if lowArgPlan.shouldGenerateEnumConstructor {

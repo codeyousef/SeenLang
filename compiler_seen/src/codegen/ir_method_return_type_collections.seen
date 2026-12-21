@@ -1,3 +1,19 @@
+import typechecker.type_ref.{typeRefSpellsNull, typeRefWithNull}
+// The comma between the two type arguments in `K, V`, or 0. One inside a
+// nested argument list or a function type does not count.
+fun typeArgumentCommaImpl(text: String) r: Int {
+    var depth = 0
+    var i = 0
+    while i < text.length() {
+        let byte = text.byteAt(i)
+        if byte == 60 or byte == 40 { depth = depth + 1 }
+        if byte == 41 or (byte == 62 and (i == 0 or text.byteAt(i - 1) != 45)) { depth = depth - 1 }
+        if byte == 44 and depth == 0 { return i }
+        i = i + 1
+    }
+    return 0
+}
+
 // Collection receiver method return type lookup helpers.
 
 fun collectionMapTypePartImpl(structName: String, prefixLen: Int,
@@ -6,19 +22,9 @@ fun collectionMapTypePartImpl(structName: String, prefixLen: Int,
     if not(structName.endsWith(">")) {
         return ""
     }
-    var commaIdx = 0
-    var depth = 0
-    var i = prefixLen
-    while i < structName.length() - 1 {
-        let ch = structName.substring(i, i + 1)
-        if ch == "<" { depth = depth + 1 }
-        if ch == ">" { depth = depth - 1 }
-        if ch == "," and depth == 0 {
-            commaIdx = i
-            i = structName.length()
-        }
-        i = i + 1
-    }
+    let inner = structName.substring(prefixLen, structName.length() - 1)
+    var commaIdx = typeArgumentCommaImpl(inner)
+    if commaIdx > 0 { commaIdx = commaIdx + prefixLen }
     if commaIdx <= 0 {
         return ""
     }
@@ -135,19 +141,7 @@ fun getCollectionMethodReturnTypeImpl(structName: String,
             if structName.startsWith("BTreeMap<") and
                 structName.endsWith(">") {
                 let inner = structName.substring(9, structName.length() - 1)
-                var commaIdx = 0
-                var depth = 0
-                var i = 0
-                while i < inner.length() {
-                    let ch = inner.substring(i, i + 1)
-                    if ch == "<" { depth = depth + 1 }
-                    if ch == ">" { depth = depth - 1 }
-                    if ch == "," and depth == 0 {
-                        commaIdx = i
-                        i = inner.length()
-                    }
-                    i = i + 1
-                }
+                let commaIdx = typeArgumentCommaImpl(inner)
                 if commaIdx > 0 {
                     var valueType = inner.substring(commaIdx + 1,
                         inner.length())
@@ -156,7 +150,7 @@ fun getCollectionMethodReturnTypeImpl(structName: String,
                     }
                     // The native map returns a raw nullable box ({i1, word} from the
                     // pool): that is V?, not a Source Option class.
-                    if not valueType.endsWith("?") { return valueType + "?" }
+                    if not typeRefSpellsNull(valueType) { return typeRefWithNull(valueType) }
                     return "Option<" + valueType + ">"
                 }
             }
@@ -167,19 +161,7 @@ fun getCollectionMethodReturnTypeImpl(structName: String,
             if structName.startsWith("BTreeMap<") and
                 structName.endsWith(">") {
                 let inner = structName.substring(9, structName.length() - 1)
-                var commaIdx = 0
-                var depth = 0
-                var i = 0
-                while i < inner.length() {
-                    let ch = inner.substring(i, i + 1)
-                    if ch == "<" { depth = depth + 1 }
-                    if ch == ">" { depth = depth - 1 }
-                    if ch == "," and depth == 0 {
-                        commaIdx = i
-                        i = inner.length()
-                    }
-                    i = i + 1
-                }
+                let commaIdx = typeArgumentCommaImpl(inner)
                 if commaIdx > 0 {
                     var valueType = inner.substring(commaIdx + 1,
                         inner.length())
@@ -195,19 +177,7 @@ fun getCollectionMethodReturnTypeImpl(structName: String,
             if structName.startsWith("BTreeMap<") and
                 structName.endsWith(">") {
                 let inner = structName.substring(9, structName.length() - 1)
-                var commaIdx = 0
-                var depth = 0
-                var i = 0
-                while i < inner.length() {
-                    let ch = inner.substring(i, i + 1)
-                    if ch == "<" { depth = depth + 1 }
-                    if ch == ">" { depth = depth - 1 }
-                    if ch == "," and depth == 0 {
-                        commaIdx = i
-                        i = inner.length()
-                    }
-                    i = i + 1
-                }
+                let commaIdx = typeArgumentCommaImpl(inner)
                 if commaIdx > 0 {
                     let keyType = inner.substring(0, commaIdx)
                     return "Array<" + keyType + ">"
@@ -220,19 +190,7 @@ fun getCollectionMethodReturnTypeImpl(structName: String,
             if structName.startsWith("BTreeMap<") and
                 structName.endsWith(">") {
                 let inner = structName.substring(9, structName.length() - 1)
-                var commaIdx = 0
-                var depth = 0
-                var i = 0
-                while i < inner.length() {
-                    let ch = inner.substring(i, i + 1)
-                    if ch == "<" { depth = depth + 1 }
-                    if ch == ">" { depth = depth - 1 }
-                    if ch == "," and depth == 0 {
-                        commaIdx = i
-                        i = inner.length()
-                    }
-                    i = i + 1
-                }
+                let commaIdx = typeArgumentCommaImpl(inner)
                 if commaIdx > 0 {
                     var valueType = inner.substring(commaIdx + 1,
                         inner.length())
@@ -270,8 +228,8 @@ fun getCollectionMethodReturnTypeImpl(structName: String,
                 let valueType = collectionMapTypePartImpl(structName, 4, true)
                 // The native HashMap runtime behind Map returns a raw
                 // nullable box of the value, as for HashMap get/remove.
-                if valueType != "" and not valueType.endsWith("?") {
-                    return valueType + "?"
+                if valueType != "" and not typeRefSpellsNull(valueType) {
+                    return typeRefWithNull(valueType)
                 }
                 if valueType != "" { return "Option<" + valueType + ">" }
             }
@@ -327,19 +285,7 @@ fun getCollectionMethodReturnTypeImpl(structName: String,
             if structName.startsWith("HashMap<") and
                 structName.endsWith(">") {
                 let inner = structName.substring(8, structName.length() - 1)
-                var commaIdx = 0
-                var depth = 0
-                var i = 0
-                while i < inner.length() {
-                    let ch = inner.substring(i, i + 1)
-                    if ch == "<" { depth = depth + 1 }
-                    if ch == ">" { depth = depth - 1 }
-                    if ch == "," and depth == 0 {
-                        commaIdx = i
-                        i = inner.length()
-                    }
-                    i = i + 1
-                }
+                let commaIdx = typeArgumentCommaImpl(inner)
                 if commaIdx > 0 {
                     var valueType = inner.substring(commaIdx + 1,
                         inner.length())
@@ -347,7 +293,7 @@ fun getCollectionMethodReturnTypeImpl(structName: String,
                         valueType = valueType.substring(1, valueType.length())
                     }
                     // The native runtime returns a raw nullable box of the element.
-                    if not valueType.endsWith("?") { return valueType + "?" }
+                    if not typeRefSpellsNull(valueType) { return typeRefWithNull(valueType) }
                     return "Option<" + valueType + ">"
                 }
             }
@@ -358,19 +304,7 @@ fun getCollectionMethodReturnTypeImpl(structName: String,
             if structName.startsWith("HashMap<") and
                 structName.endsWith(">") {
                 let inner = structName.substring(8, structName.length() - 1)
-                var commaIdx = 0
-                var depth = 0
-                var i = 0
-                while i < inner.length() {
-                    let ch = inner.substring(i, i + 1)
-                    if ch == "<" { depth = depth + 1 }
-                    if ch == ">" { depth = depth - 1 }
-                    if ch == "," and depth == 0 {
-                        commaIdx = i
-                        i = inner.length()
-                    }
-                    i = i + 1
-                }
+                let commaIdx = typeArgumentCommaImpl(inner)
                 if commaIdx > 0 {
                     var valueType = inner.substring(commaIdx + 1,
                         inner.length())
@@ -386,19 +320,7 @@ fun getCollectionMethodReturnTypeImpl(structName: String,
             if structName.startsWith("HashMap<") and
                 structName.endsWith(">") {
                 let inner = structName.substring(8, structName.length() - 1)
-                var commaIdx = 0
-                var depth = 0
-                var i = 0
-                while i < inner.length() {
-                    let ch = inner.substring(i, i + 1)
-                    if ch == "<" { depth = depth + 1 }
-                    if ch == ">" { depth = depth - 1 }
-                    if ch == "," and depth == 0 {
-                        commaIdx = i
-                        i = inner.length()
-                    }
-                    i = i + 1
-                }
+                let commaIdx = typeArgumentCommaImpl(inner)
                 if commaIdx > 0 {
                     let keyType = inner.substring(0, commaIdx)
                     return "Array<" + keyType + ">"
@@ -411,19 +333,7 @@ fun getCollectionMethodReturnTypeImpl(structName: String,
             if structName.startsWith("HashMap<") and
                 structName.endsWith(">") {
                 let inner = structName.substring(8, structName.length() - 1)
-                var commaIdx = 0
-                var depth = 0
-                var i = 0
-                while i < inner.length() {
-                    let ch = inner.substring(i, i + 1)
-                    if ch == "<" { depth = depth + 1 }
-                    if ch == ">" { depth = depth - 1 }
-                    if ch == "," and depth == 0 {
-                        commaIdx = i
-                        i = inner.length()
-                    }
-                    i = i + 1
-                }
+                let commaIdx = typeArgumentCommaImpl(inner)
                 if commaIdx > 0 {
                     var valueType = inner.substring(commaIdx + 1,
                         inner.length())
@@ -466,7 +376,7 @@ fun getCollectionMethodReturnTypeImpl(structName: String,
                     structName.length() - 1)
                 // HashMap_get_str returns the runtime's raw nullable box of
                 // the value, as for Map and HashMap get.
-                if not valueType.endsWith("?") { return valueType + "?" }
+                if not typeRefSpellsNull(valueType) { return typeRefWithNull(valueType) }
                 return "Option<" + valueType + ">"
             }
             return "Option"
@@ -547,7 +457,7 @@ fun getCollectionMethodReturnTypeImpl(structName: String,
                 let elemType = structName.substring(11,
                     structName.length() - 1)
                 // The native runtime returns a raw nullable box of the element.
-                if not elemType.endsWith("?") { return elemType + "?" }
+                if not typeRefSpellsNull(elemType) { return typeRefWithNull(elemType) }
                 return "Option<" + elemType + ">"
             }
             return "Option"

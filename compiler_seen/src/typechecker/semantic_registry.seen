@@ -1,3 +1,4 @@
+import typechecker.type_ref.{typeRefDisplayText}
 import typechecker.type_ref.{typeRefEraseCallArguments}
 import json.builder.{releaseJsonText}
 import simd.ir_types.{simdBuiltinLanes, simdMaskLanes}
@@ -92,6 +93,384 @@ fun semanticClassHasInheritance(registry: SemanticDeclarationRegistry,
         i = i + 1
     }
     return false
+}
+
+// ---- Traits ----
+// The compiler gives these names a fixed representation wherever they are
+// written, so a declaration of one can never be what the name means.
+fun semanticPrimitiveTypeName(name: String) r: Bool {
+    return name == "Int" or name == "Float" or name == "Bool" or name == "Char" or
+        name == "String" or name == "Void" or name == "Ptr" or name == "Never" or
+        name == "Int8" or name == "Int16" or name == "Int32" or name == "Int64" or
+        name == "UInt8" or name == "UInt16" or name == "UInt32" or name == "UInt64" or
+        name == "Float32" or name == "Float64"
+}
+
+// Whether two declarations of one method, `method` in a subclass or an
+// implementation and `declared` in the superclass or trait, can stand for each
+// other: "" or the difference. Generic owners are compared by count only.
+fun semanticMethodMismatch(registry: SemanticDeclarationRegistry, method: Int, declared: Int) r: String {
+    let given = semanticMethodTypes(registry, method)
+    let wanted = semanticMethodTypes(registry, declared)
+    if given.length() != wanted.length() {
+        return "takes " + (given.length() - 1).toString() + " parameters instead of " +
+            (wanted.length() - 1).toString()
+    }
+    var i = 0
+    while i < given.length() {
+        if given[i] != "" and wanted[i] != "" and given[i] != wanted[i] {
+            let shown = "'" + typeRefDisplayText(given[i]) + "' instead of '" + typeRefDisplayText(wanted[i]) + "'"
+            if i + 1 < given.length() { return "has a parameter of type " + shown }
+            // A subclass result is still the declared result.
+            if not semanticClassIsOrDescendsFrom(registry, given[i], wanted[i]) { return "returns " + shown }
+        }
+        i = i + 1
+    }
+    return ""
+}
+
+fun semanticClassIsOrDescendsFrom(registry: SemanticDeclarationRegistry, name: String, ancestor: String) r: Bool {
+    var current = name
+    var depth = 0
+    while current != "" and depth < 64 {
+        if current == ancestor { return true }
+        current = semanticClassInheritanceParent(registry, current)
+        depth = depth + 1
+    }
+    return false
+}
+
+// The parameter types of a method without its receiver, then its result; ""
+// for a type that is not judged here (open, or spelled through an alias).
+fun semanticMethodTypes(registry: SemanticDeclarationRegistry, method: Int) r: Array<String> {
+    let types = Array<String>()
+    let list = registry.callableParameterTypeList(method)
+    var skip = registry.callableDeclaredReceiverOffset(method)
+    var start = 0
+    var depth = 0
+    var at = 0
+    while at <= list.length() {
+        var ends = at == list.length()
+        if not ends {
+            let ch = list.byteAt(at)
+            if ch == 40 or ch == 60 or ch == 91 { depth = depth + 1 }
+            if ch == 41 or ch == 93 or (ch == 62 and not (at > 0 and list.byteAt(at - 1) == 45)) { depth = depth - 1 }
+            ends = ch == 59 and depth == 0
+        }
+        if ends {
+            if at > start {
+                if skip > 0 { skip = skip - 1 }
+                else { types.push(semanticMethodTypeIdentity(registry, method, list.substring(start, at))) }
+            }
+            start = at + 1
+        }
+        at = at + 1
+    }
+    var result = registry.callableReturnTypeName(method)
+    if result == "" or result == "Unknown" { result = "Void" }
+    types.push(semanticMethodTypeIdentity(registry, method, result))
+    return types
+}
+
+fun semanticMethodTypeIdentity(registry: SemanticDeclarationRegistry, method: Int, spelled: String) r: String {
+    var name = spelled
+    var nullable = ""
+    if name.endsWith("?") {
+        nullable = "?"
+        name = name.substring(0, name.length() - 1)
+    }
+    if name == "" or name == "Self" or name.contains("<") or name.contains("(") or name.contains(" ") { return "" }
+    if semanticPrimitiveTypeName(name) { return name + nullable }
+    let index = registry.lookupIndex(registry.modules[method], name)
+    if index < 0 { return "" }
+    let kind = registry.kinds[index]
+    if kind != "Class" and kind != "Struct" and kind != "Enum" { return "" }
+    return registry.canonicalNames[index] + nullable
+}
+
+// The trait a declaration is, or names through transparent aliases, or -1.
+fun semanticTraitDeclaration(registry: SemanticDeclarationRegistry, index: Int) r: Int {
+    var current = index
+    var depth = 0
+    while current >= 0 and depth < 64 {
+        if registry.kinds[current] == "Trait" { return current }
+        if registry.kinds[current] != "TypeAlias" { return -1 }
+        let canonical: String = registry.canonicalNames[current]
+        if registry.hasDecorator(canonical, "distinct") { return -1 }
+        let target = parseTypeRef(registry.decoratorFirstArgument(canonical, "type_alias").trim(), 0, 0, "")
+        if not target.valid or target.kind != "named" or target.nullable { return -1 }
+        current = registry.lookupIndex(registry.modules[current], target.base)
+        depth = depth + 1
+    }
+    return -1
+}
+
+// Whether the type has what the trait asks for: an `impl` of it, or, for a
+// class or data struct, its own methods with the trait's names and types.
+// True when `typeIdentity` (or an alias of it) has an explicit `impl Trait for Class`
+// declaration for `traitIdentity`, as required to build a `dyn Trait` vtable.
+fun semanticHasExplicitTraitImpl(registry: SemanticDeclarationRegistry, typeIdentity: String,
+    traitIdentity: String) r: Bool {
+    let traitLeaf = semanticImplTypeLeaf(traitIdentity)
+    let typeLeaf = semanticImplTypeLeaf(typeIdentity)
+    if typeLeaf.startsWith("__seen_") { return true }
+    var i = 0
+    while i < registry.implDeclarations.length() {
+        let implemented: String = registry.implTraitLeaves[i]
+        if implemented == traitLeaf or semanticImplNamesTrait(registry, i, implemented, traitIdentity) {
+            if registry.implTargetLeaves[i] == typeLeaf { return true }
+            let target: String = registry.implTargetLeaves[i]
+            let alias = semanticTransparentAliasDeclaration(registry, target,
+                registry.modules[registry.implDeclarations[i]])
+            if alias >= 0 {
+                let canonical: String = registry.canonicalNames[alias]
+                if semanticImplTypeLeaf(semanticTransparentAliasIdentity(registry, canonical, "")) == typeLeaf { return true }
+            }
+        }
+        i = i + 1
+    }
+    return false
+}
+
+fun semanticImplementsTrait(registry: SemanticDeclarationRegistry, typeIdentity: String,
+    traitIdentity: String) r: Bool {
+    if semanticHasExplicitTraitImpl(registry, typeIdentity, traitIdentity) { return true }
+    return semanticMissingTraitMethod(registry, typeIdentity, traitIdentity) == ""
+}
+
+// `impl Alias for T`, where the alias names the trait.
+fun semanticImplNamesTrait(registry: SemanticDeclarationRegistry, row: Int, name: String,
+    traitIdentity: String) r: Bool {
+    let module: String = registry.modules[registry.implDeclarations[row]]
+    let index = registry.lookupIndex(module, name)
+    if index < 0 or registry.kinds[index] != "TypeAlias" { return false }
+    let declared = semanticTraitDeclaration(registry, index)
+    return declared >= 0 and registry.canonicalNames[declared] == traitIdentity
+}
+
+// What keeps the type's own methods from being the trait's: the missing
+// method, or how one differs. "" when they are all there.
+fun semanticMissingTraitMethod(registry: SemanticDeclarationRegistry, typeIdentity: String,
+    traitIdentity: String) r: String {
+    var base = typeIdentity
+    let generic = base.indexOf("<")
+    if generic >= 0 { base = base.substring(0, generic) }
+    let index = registry.findCanonical(base)
+    let owns = index >= 0 and (registry.kinds[index] == "Class" or registry.kinds[index] == "Struct")
+    let prefix = traitIdentity + "."
+    var i = 0
+    while i < registry.canonicalNames.length() {
+        if registry.kinds[i] == "Method" {
+            let declared: String = registry.canonicalNames[i]
+            if declared.startsWith(prefix) {
+                let name = declared.substring(prefix.length(), declared.length())
+                var own = -1
+                if owns { own = registry.instanceMethodIndex(base, name) }
+                if own < 0 { return "it has no method '" + name + "'" }
+                let mismatch = semanticMethodMismatch(registry, own, i)
+                if mismatch != "" { return "its method '" + name + "' " + mismatch }
+            }
+        }
+        i = i + 1
+    }
+    return ""
+}
+
+// The end of a "does not implement" message. `trait` is spelled as the
+// module of `owner` spells it.
+fun semanticConformanceHint(registry: SemanticDeclarationRegistry, typeIdentity: String, owner: String,
+    trait: String) r: String {
+    let advice = "; declare `impl " + trait + " for " + typeRefDisplayText(typeIdentity) + "`"
+    let declaration = registry.findCanonical(owner)
+    if declaration < 0 { return advice }
+    let module: String = registry.modules[declaration]
+    let visible = registry.lookupIndex(module, trait)
+    let named = semanticTraitDeclaration(registry, visible)
+    if named < 0 { return advice }
+    let canonical: String = registry.canonicalNames[named]
+    let reason = semanticMissingTraitMethod(registry, typeIdentity, canonical)
+    if reason == "" { return advice }
+    return ": " + reason + advice
+}
+
+// Bounds that name a property of the type, not a declared trait.
+fun semanticBoundIsProperty(name: String) r: Bool {
+    return name == "Send" or name == "Share" or name == "Copy" or name == "Linkable" or name == "Drop" or
+        name == "Equatable" or name == "Eq" or name == "Ord" or name == "Comparable" or name == "Clone" or
+        name == "Hash" or name == "Hashable" or name == "Display"
+}
+
+// The bounds `T: A + B` a generic parameter's modifier records.
+fun semanticBoundNames(modifier: String) r: Array<String> {
+    let names = Array<String>()
+    if not modifier.startsWith("bound:") { return names }
+    let parts = modifier.substring(6, modifier.length()).split("+")
+    var i = 0
+    while i < parts.length() {
+        var name = parts[i].trim()
+        let generic = name.indexOf("<")
+        if generic >= 0 { name = name.substring(0, generic).trim() }
+        if name != "" { names.push(name) }
+        i = i + 1
+    }
+    return names
+}
+
+// The first trait bound of `parameter` the type does not implement, or "".
+fun semanticMissingTraitBound(registry: SemanticDeclarationRegistry, owner: String,
+    parameter: String, typeIdentity: String) r: String {
+    if typeIdentity == "" or typeIdentity.startsWith("generic:") or typeIdentity.startsWith("dyn ") or
+        typeIdentity.contains("Unknown") { return "" }
+    let declaration = registry.findCanonical(owner)
+    if declaration < 0 { return "" }
+    let names = semanticBoundNames(registry.genericParameterModifier(owner, parameter))
+    var i = 0
+    while i < names.length() {
+        if not semanticBoundIsProperty(names[i]) {
+            let module: String = registry.modules[declaration]
+            let visible = registry.lookupIndex(module, names[i])
+            let trait = semanticTraitDeclaration(registry, visible)
+            if trait >= 0 {
+                let canonical: String = registry.canonicalNames[trait]
+                if not semanticImplementsTrait(registry, typeIdentity, canonical) { return names[i] }
+            }
+        }
+        i = i + 1
+    }
+    return ""
+}
+
+// ---- Class hierarchies ----
+// One pass over the registry, repeated when it has grown: the parent and the
+// root of each class with a superclass, and the overriding methods.
+var g_hierarchyRows: Int = -1
+var g_hierarchyChildren: Array<String> = Array<String>()
+var g_hierarchyParents: Array<String> = Array<String>()
+var g_hierarchyOverrideOwners: Array<String> = Array<String>()
+var g_hierarchyOverrideNames: Array<String> = Array<String>()
+
+fun semanticHierarchySync(registry: SemanticDeclarationRegistry) r: Void {
+    let rows = registry.lifecycleFieldOwners.length() * 1048576 + registry.decoratorNames.length()
+    if rows == g_hierarchyRows { return }
+    g_hierarchyRows = rows
+    g_hierarchyChildren = Array<String>()
+    g_hierarchyParents = Array<String>()
+    g_hierarchyOverrideOwners = Array<String>()
+    g_hierarchyOverrideNames = Array<String>()
+    var i = 0
+    while i < registry.lifecycleFieldOwners.length() {
+        if registry.lifecycleFieldNames[i] == "@parent" {
+            let child = registry.lifecycleFieldOwners[i]
+            let parent = semanticClassInheritanceParent(registry, child)
+            if parent != "" {
+                g_hierarchyChildren.push(child)
+                g_hierarchyParents.push(parent)
+            }
+        }
+        i = i + 1
+    }
+    i = 0
+    while i < registry.decoratorNames.length() {
+        if registry.decoratorNames[i] == "override" {
+            let method = registry.decoratorOwners[i]
+            let qualifier = method.lastIndexOf("::")
+            let dot = method.indexOf(".", qualifier + 1)
+            if qualifier >= 0 and dot > 0 {
+                g_hierarchyOverrideOwners.push(method.substring(0, dot))
+                g_hierarchyOverrideNames.push(method.substring(dot + 1, method.length()))
+            }
+        }
+        i = i + 1
+    }
+}
+
+fun semanticHierarchyRoot(registry: SemanticDeclarationRegistry, owner: String) r: String {
+    semanticHierarchySync(registry)
+    var current = owner
+    var depth = 0
+    while depth < 256 {
+        let row = g_hierarchyChildren.indexOf(current)
+        if row < 0 { return current }
+        current = g_hierarchyParents[row]
+        depth = depth + 1
+    }
+    return owner
+}
+
+// The methods overridden anywhere in the hierarchy of `owner`, sorted.
+fun semanticHierarchyMethods(registry: SemanticDeclarationRegistry, owner: String) r: Array<String> {
+    let names = Array<String>()
+    let root = semanticHierarchyRoot(registry, owner)
+    var i = 0
+    while i < g_hierarchyOverrideNames.length() {
+        let name = g_hierarchyOverrideNames[i]
+        let owning: String = g_hierarchyOverrideOwners[i]
+        if names.indexOf(name) < 0 and semanticHierarchyRoot(registry, owning) == root {
+            var at = names.length()
+            names.push(name)
+            while at > 0 and names[at - 1] > name {
+                names[at] = names[at - 1]
+                at = at - 1
+            }
+            names[at] = name
+        }
+        i = i + 1
+    }
+    return names
+}
+
+// Whether a proper subclass of `owner` overrides `method`.
+fun semanticHierarchyOverridesBelow(registry: SemanticDeclarationRegistry, owner: String, method: String) r: Bool {
+    semanticHierarchySync(registry)
+    var i = 0
+    while i < g_hierarchyOverrideNames.length() {
+        if g_hierarchyOverrideNames[i] == method and g_hierarchyOverrideOwners[i] != owner {
+            var current = g_hierarchyOverrideOwners[i]
+            var depth = 0
+            while current != "" and depth < 256 {
+                if current == owner { return true }
+                let row = g_hierarchyChildren.indexOf(current)
+                current = ""
+                if row >= 0 { current = g_hierarchyParents[row] }
+                depth = depth + 1
+            }
+        }
+        i = i + 1
+    }
+    return false
+}
+
+// What an object file of a module that sees a class of this hierarchy depends
+// on: its classes decide the layout, its overrides the calls.
+fun semanticHierarchyTexts(registry: SemanticDeclarationRegistry) r: Array<String> {
+    semanticHierarchySync(registry)
+    let texts = Array<String>()
+    let roots = Array<String>()
+    var i = 0
+    while i < g_hierarchyChildren.length() {
+        let child: String = g_hierarchyChildren[i]
+        let root = semanticHierarchyRoot(registry, child)
+        var at = roots.indexOf(root)
+        if at < 0 {
+            at = roots.length()
+            roots.push(root)
+            var line = root + "|"
+            let methods = semanticHierarchyMethods(registry, root)
+            var m = 0
+            while m < methods.length() { line = line + methods[m] + ","; m = m + 1 }
+            texts.push(line)
+        }
+        texts[at] = texts[at] + "|" + g_hierarchyChildren[i] + "<" + g_hierarchyParents[i]
+        i = i + 1
+    }
+    i = 0
+    while i < g_hierarchyOverrideOwners.length() {
+        let owning: String = g_hierarchyOverrideOwners[i]
+        let at = roots.indexOf(semanticHierarchyRoot(registry, owning))
+        if at >= 0 { texts[at] = texts[at] + "|" + g_hierarchyOverrideOwners[i] + "." + g_hierarchyOverrideNames[i] }
+        i = i + 1
+    }
+    return texts
 }
 
 class SemanticSourceLocation {
@@ -205,6 +584,52 @@ fun semanticPointerLoadResult(name: String) r: String {
     return ""
 }
 
+// The `__` functions the compiler declares in every module (the `declare`
+// lines of codegen/ir_decl_*.seen; scripts/lint/agent_rules.py compares
+// them). Their signature is the compiler's, so calling one needs no `unsafe`.
+// Any other `__` extern is an ordinary foreign function.
+fun semanticRuntimeIntrinsicNames() r: String {
+    return "|__Acos|__Asin|__Atan|__Atan2|__CloseFile|__Cos|__Cosh|__CreateDirectory|" +
+        "__CurrentExecutablePath|__CurrentWorkingDirectory|__DeleteFile|__ExecuteCommand|" +
+        "__ExecuteProgram|__ExecuteProgramRequest|__Exp|__Fabs|__FileError|__FileExists|__FileSize|" +
+        "__FloatToInt|__FloatToString|__FlushStdout|__GetCommandLineArgs|__GetEnv|__GetTime|__HasEnv|" +
+        "__IntToFloat|__Log|__Log10|__OpenFile|__Pow|__Print|__PrintFloat|__PrintInt|__PrintRaw|" +
+        "__RawThreadCreate|__RawThreadJoin|__ReadFile|__ReadFileBytes|__ReadFileBytesPath|" +
+        "__ReadStdinBytes|__ReadStdinLine|__RemoveEnv|__SetEnv|__Sin|__Sinh|__Sqrt|__Tan|__Tanh|" +
+        "__ThreadCurrent|__ThreadSleep|__ThreadYield|__WriteFile|__WriteFileBytes|__default|__panic|" +
+        "__seen_|__seen_arm_neon_bf16|__seen_arm_neon_u8s8|__seen_arm_sve_bf16|__seen_arm_sve_f32|" +
+        "__seen_arm_sve_u8s8|__seen_attestation_measurement_json|__seen_drop_element_at|" +
+        "__seen_dyn_drop_none|__seen_dyn_view_box|__seen_dyn_view_pin|__seen_dyn_view_release|" +
+        "__seen_enclave_create|__seen_enclave_destroy|__seen_enclave_enter|__seen_enclave_exit|" +
+        "__seen_exit|__seen_fork|__seen_get_attestation_json|__seen_getpid|__seen_hotreload_call_i64|" +
+        "__seen_hotreload_call_i64_ptr|__seen_hotreload_deserialize_state|__seen_hotreload_find|" +
+        "__seen_hotreload_get_error|__seen_hotreload_get_function|__seen_hotreload_get_timestamp|" +
+        "__seen_hotreload_get_version|__seen_hotreload_is_active|__seen_hotreload_load|" +
+        "__seen_hotreload_load_named|__seen_hotreload_poll|__seen_hotreload_reload|" +
+        "__seen_hotreload_serialize_state|__seen_hotreload_stop_watch|__seen_hotreload_unload|" +
+        "__seen_hotreload_watch_file|__seen_in_enclave|__seen_nullable_unwrap|" +
+        "__seen_nullable_unwrap_bool|__seen_nullable_unwrap_boxed|__seen_nullable_unwrap_float|" +
+        "__seen_nullable_unwrap_int|__seen_nullable_unwrap_string|__seen_nullchk|__seen_nullchk_ptr|" +
+        "__seen_opt_eq_i64|__seen_opt_has|__seen_opt_into_niche|__seen_opt_val|__seen_profile_enter|" +
+        "__seen_profile_exit|__seen_promise_load_f64|__seen_promise_load_i64|__seen_region_alloc|" +
+        "__seen_region_create|__seen_region_current|__seen_region_deref_handle|__seen_region_destroy|" +
+        "__seen_region_gpu_map|__seen_region_gpu_sync|__seen_region_gpu_unmap|" +
+        "__seen_region_handle_valid|__seen_region_pop|__seen_region_push|__seen_region_reset|" +
+        "__seen_seal_string|__seen_str_c_view|__seen_str_eq_long|__seen_str_eq_short|__seen_str_len|" +
+        "__seen_str_panic|__seen_str_release|__seen_str_retain|__seen_str_take|__seen_tee_get_type|" +
+        "__seen_tee_init|__seen_tee_is_active|__seen_unseal_string|__seen_unseal_string_ex|" +
+        "__seen_verify_attestation_json|__seen_waitpid|__simd_dot_product|__simd_f4_add|__simd_f4_div|" +
+        "__simd_f4_dot|__simd_f4_load|__simd_f4_max|__simd_f4_min|__simd_f4_mul|__simd_f4_splat|" +
+        "__simd_f4_store|__simd_f4_sub|__simd_f4_sum|__simd_f8_add|__simd_f8_div|__simd_f8_dot|" +
+        "__simd_f8_load|__simd_f8_max|__simd_f8_min|__simd_f8_mul|__simd_f8_splat|__simd_f8_store|" +
+        "__simd_f8_sub|__simd_f8_sum|__simd_prefix_sum|__simd_reduce_max|__simd_reduce_min|" +
+        "__simd_reduce_sum|"
+}
+
+fun semanticIsRuntimeIntrinsic(name: String) r: Bool {
+    return name.startsWith("__") and semanticRuntimeIntrinsicNames().contains("|" + name + "|")
+}
+
 // Result type of a runtime-provided free function that no source declares:
 // the math, time and print intrinsics (the `fun __name() {}` declarations
 // codegen skips, declared in ir_declarations) and the scalar helpers code
@@ -268,24 +693,6 @@ fun semanticBuiltinStaticMethodResult(typeName: String, method: String) r: Strin
     if typeName == "String" and
         (method == "fromCharCode" or method == "fromCString") { return "String" }
     if typeName == "Int" and (method == "max" or method == "min") { return "Int" }
-    return ""
-}
-
-// Result spelling of a method code generation synthesizes for a decorated
-// class (ir_decl_features, ir_decl_feature_serialization: @derive,
-// @reflect). `selfType` is the class's own type, returned by the
-// constructing methods. "" when the method is not synthesized.
-fun semanticSynthesizedMethodResult(selfType: String, method: String) r: String {
-    if method == "debug" or method == "getTypeName" or method == "toJson" {
-        return "String"
-    }
-    if method == "eq" { return "Bool" }
-    if method == "hash" or method == "getFieldCount" or
-        method == "getFieldValue" { return "Int" }
-    if method == "setFieldValue" { return "Void" }
-    if method == "getFieldNames" { return "Array<String>" }
-    if method == "toBytes" { return "Array<u8>" }
-    if method == "fromBytes" or method == "fromJson" { return selfType }
     return ""
 }
 
@@ -1097,6 +1504,17 @@ class SemanticDeclarationRegistry {
         }
     }
 
+    // The declaration detail of an enum lists its values, tab-separated.
+    // 1 when `name` is one, 0 when it is not, -1 for another declaration.
+    fun enumHasValue(canonicalName: String, name: String) r: Int {
+        let index = this.findCanonical(canonicalName)
+        if index < 0 or this.kinds[index] != "Enum" { return -1 }
+        let detail = this.declarationDetails[index]
+        if detail == "" { return -1 }
+        if ("\t" + detail + "\t").contains("\t" + name + "\t") { return 1 }
+        return 0
+    }
+
     // Compiler-created concrete classes keep their source nominal identity
     // for semantic call unification. This is registry metadata, never a
     // source decorator or a guessed generated-name convention.
@@ -1145,7 +1563,7 @@ class SemanticDeclarationRegistry {
         if index < 0 or this.kinds[index] != "Method" or
             not canonical.endsWith(".drop") { return }
         let parameters = this.callableParameterTypeList(index)
-        if parameters != "" and (this.callableReceiverOffset(index) != 1 or
+        if parameters != "" and (this.callableDeclaredReceiverOffset(index) != 1 or
             parameters.contains(";")) { return }
         let returned = this.callableReturnTypeName(index)
         // An omitted result is spelled "Unknown" by the parser: it is Void.
@@ -1252,6 +1670,13 @@ class SemanticDeclarationRegistry {
     // Declared receiver slot retained by the older `this: Trait` syntax.
     // This is declaration metadata, never inferred from a type spelling.
     fun callableReceiverOffset(declarationIndex: Int) r: Int {
+        if this.callableDeclaredReceiverOffset(declarationIndex) == 0 { return 0 }
+        if semanticFunctionTakesDirectReceiver(this, declarationIndex) { return 0 }
+        return 1
+    }
+
+    // As declared, also where calls pass the receiver as an argument.
+    fun callableDeclaredReceiverOffset(declarationIndex: Int) r: Int {
         if declarationIndex < 0 or declarationIndex >= this.kinds.length() {
             return 0
         }
@@ -1719,6 +2144,19 @@ class SemanticDeclarationRegistry {
     metadata is registered in parser order, so this remains bootstrap-safe
     without introducing a second ordering table.
     ///
+    fun genericParameterNameAtForOwner(ownerCanonical: String, parameterIndex: Int) r: String {
+        var ownerIndex = 0
+        var i = 0
+        while i < this.genericOwners.length() {
+            if this.genericOwners[i] == ownerCanonical {
+                if ownerIndex == parameterIndex { return this.genericNames[i] }
+                ownerIndex = ownerIndex + 1
+            }
+            i = i + 1
+        }
+        return ""
+    }
+
     fun genericParameterModifierAtForOwner(ownerCanonical: String,
         parameterIndex: Int) r: String {
 
@@ -1891,17 +2329,11 @@ class SemanticDeclarationRegistry {
     /// Lexical name resolution uses this only after local bindings so method
     /// parameters and block locals retain normal shadowing precedence.
     ///
-    // Methods code generation synthesizes for a decorated class
-    // (ir_decl_features: @derive, @reflect, hot reload).
+    // Methods code generation synthesizes for a class (field defaults, hot
+    // reload). Those of @derive and @reflect are declared like any other.
     fun hasSynthesizedMethod(owner: String,
         method: String) r: Bool {
-        let decorated = this.hasDecorator(owner, "derive") or
-            this.hasDecorator(owner, "reflect") or
-            this.hasDecorator(owner, "hot_reload") or
-            this.hasDecorator(owner, "hotreload")
-        if not decorated { return method.startsWith("__seen_") }
-        return semanticSynthesizedMethodResult(owner, method) != "" or
-            method.startsWith("__seen_")
+        return method.startsWith("__seen_")
     }
 
     fun hasDeclaredField(ownerCanonical: String, fieldName: String) r: Bool {
@@ -3144,6 +3576,65 @@ fun semanticDistinctTargetIdentity(registry: SemanticDeclarationRegistry,
     return semanticTransparentAliasIdentity(registry, template.canonicalIdentity(), "")
 }
 
+// The bytes of the first parameter's spelling.
+fun semanticFirstParameterSpelling(list: String) r: String {
+    var i = 0
+    while i < list.length() {
+        if list.byteAt(i) == 59 { return list.substring(0, i) }
+        i = i + 1
+    }
+    return list
+}
+
+// A function declared for a value (`fun String.twice()`, `impl V for E` of an
+// enum E) is an ordinary function that takes the value first: there is no
+// object to dispatch on. Calls `value.m(x)` are written out as `m(value, x)`
+// (localNormalizeDirectReceiver), and the receiver is argument zero.
+// The strings' own functions in str.string are the runtime's.
+fun semanticFunctionTakesDirectReceiver(registry: SemanticDeclarationRegistry, declarationIndex: Int) r: Bool {
+    if registry.kinds[declarationIndex] != "Function" { return false }
+    let home: String = registry.modules[declarationIndex]
+    if home.startsWith("seen_std.src.str.string") { return false }
+    let list = registry.callableParameterTypeList(declarationIndex)
+    let spelled = semanticFirstParameterSpelling(list)
+    return semanticReceiverIsDirect(registry, spelled, home, 0)
+}
+
+// Is `spelling`, read in `moduleName`, the type of a value rather than of an
+// object: a scalar, text, an enum, a data struct, an Option or a Result?
+fun semanticReceiverIsDirect(registry: SemanticDeclarationRegistry, spelling: String,
+    moduleName: String, depth: Int) r: Bool {
+    if depth > 16 { return false }
+    var text: String = spelling
+    if text.startsWith("own:") or text.startsWith("ref:") { text = text.substring(4, text.length()) }
+    else if text.startsWith("move:") { text = text.substring(5, text.length()) }
+    else if text.startsWith("borrow:") { text = text.substring(7, text.length()) }
+    let reference = parseTypeRef(text, 0, 0, "")
+    defer { reference.free() }
+    if not reference.valid or reference.nullable or reference.kind != "named" { return false }
+    let base: String = reference.base
+    if semanticPrimitiveTypeName(base) { return true }
+    if semanticIsBuiltinType(base) { return base != "StringBuilder" and base != "Any" and base != "Unit" }
+    var index = registry.findCanonical(base)
+    if index < 0 { index = registry.lookupIndex(moduleName, base) }
+    if index < 0 { return base == "Option" or base == "Result" }
+    let canonical: String = registry.canonicalNames[index]
+    if canonical == "seen_std.src.core.option::Option" or canonical == "seen_std.src.core.result::Result" { return true }
+    let kind: String = registry.kinds[index]
+    if kind == "Enum" { return true }
+    if kind == "TypeAlias" {
+        var target = ""
+        if registry.hasDecorator(canonical, "distinct") { target = semanticDistinctTargetIdentity(registry, index) }
+        else { target = semanticTransparentAliasIdentity(registry, canonical, "") }
+        if target == "" or target == canonical { return false }
+        return semanticReceiverIsDirect(registry, target, moduleName, depth + 1)
+    }
+    if registry.hasDecorator(canonical, "data") { return true }
+    let source = registry.concreteTypeSourceIdentity(canonical)
+    if source == "" or source == text { return false }
+    return semanticReceiverIsDirect(registry, source, moduleName, depth + 1)
+}
+
 // The declaration a type name denotes, when it is a transparent (not
 // `distinct`) type alias, or -1.
 fun semanticTransparentAliasDeclaration(registry: SemanticDeclarationRegistry,
@@ -3353,4 +3844,61 @@ fun semanticRenamedImportIdentity(registry: SemanticDeclarationRegistry,
     if kind == "Class" or kind == "Struct" or kind == "Enum" { return canonical }
     if kind != "TypeAlias" or registry.hasDecorator(canonical, "distinct") { return "" }
     return semanticTransparentAliasIdentity(registry, canonical, "")
+}
+
+// Does `identity` name a container whose storage code generation lays out
+// itself (an Array, a String, or a std container lowered natively)?
+fun nativeStorageType(registry: SemanticDeclarationRegistry, moduleName: String, identity: String) r: Bool {
+    let reference = parseTypeRef(identity, 0, 0, "")
+    defer { reference.free() }
+    if not reference.valid or reference.kind != "named" { return false }
+    var name = reference.base
+    if not name.contains("::") {
+        let index = registry.lookupIndex(moduleName, name)
+        if index >= 0 { name = registry.canonicalNames[index] }
+    }
+    var leaf = name
+    if name.contains("::") { leaf = name.substring(name.lastIndexOf("::") + 2, name.length()) }
+    if leaf == "String" or leaf == "Array" or leaf == "List" { return not name.contains("::") }
+    if name.contains("::") and not name.startsWith("seen_std.src.collections.") and
+        not name.startsWith("seen_std.src.str.") { return false }
+    return leaf == "Vec" or leaf == "HashMap" or leaf == "BTreeMap" or leaf == "Map" or
+        leaf == "LinkedList" or leaf == "StringHashMap"
+}
+
+// The runtime's maps store one word or a String per key and value: a data
+// struct does not fit, and the box of a T? would not be told apart from the
+// absent value `get` answers with. Why `typeRef` (resolved names) cannot be
+// a map type, or "".
+fun nativeMapStorageProblem(registry: SemanticDeclarationRegistry, typeRef: TypeRef) r: String {
+    var identity = typeRef.identityBase
+    if identity == "" { identity = typeRef.base }
+    var leaf = identity
+    if identity.contains("::") {
+        if not identity.startsWith("seen_std.src.collections.") { return "" }
+        leaf = identity.substring(identity.lastIndexOf("::") + 2, identity.length())
+    }
+    if leaf != "HashMap" and leaf != "Map" and leaf != "BTreeMap" and leaf != "StringHashMap" { return "" }
+    var i = 0
+    while i < typeRef.arguments.length() {
+        let argument = typeRef.arguments[i]
+        var base: String = argument.identityBase
+        if base == "" { base = argument.base }
+        var why = ""
+        if argument.nullable { why = "leave the key out instead of storing null" }
+        else if registry.hasDecorator(base, "data") {
+            why = "keep the values in an Array and map to their index, or use a class"
+        }
+        else if i == 0 and leaf != "StringHashMap" and (registry.instanceMethodIndex(base, "operator_eq") >= 0 or
+            registry.instanceMethodIndex(base, "hash") >= 0) {
+            // A lookup with an equal object would silently find nothing.
+            why = "a map finds a class key by which object it is, not by the class's == and hash(); " +
+                "use a String or Int key that stands for the value"
+        }
+        if why != "" {
+            return "a " + leaf + " cannot hold '" + typeRefDisplayText(argument.canonicalIdentity()) + "'; " + why
+        }
+        i = i + 1
+    }
+    return ""
 }

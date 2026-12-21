@@ -20,6 +20,8 @@
 // Parameter conventions are the registry words: "borrow", "ref", "own",
 // "move", or "" for an unannotated parameter.
 
+import parser.real_parser.{cloneParserExpression}
+import typechecker.semantic_registry.{semanticIsBuiltinType}
 import str.string.{StringBuilder}
 import parser.real_parser.{ParserExpressionNode, FunctionNode, BlockNode}
 import parser.real_parser.{StatementNode, parserCaptureExpression}
@@ -153,6 +155,18 @@ fun nullableGuardNullLiteral(expr: ParserExpressionNode) r: Bool {
 // of `or`. A fact from the left survives only if the right preserves it.
 fun nullableGuardCollect(expression: ParserExpressionNode, onTrue: Bool,
     names: Array<String>, callables: Array<String>) r: Void {
+    if expression.kind == "Unary" and expression.operands.length() == 1 and
+        (expression.operator == "not" or expression.operator == "!") {
+        nullableGuardCollect(expression.operands[0], not onTrue, names, callables)
+        return
+    }
+    if expression.kind == "IsExpression" and expression.literalType != "when" and
+        expression.operands.length() > 0 {
+        // `x is T` holds only for a present x.
+        let tested = nullableGuardPath(expression.operands[0])
+        if onTrue and tested != "" and tested != "this" { nullableGuardAdd(names, tested) }
+        return
+    }
     if expression.kind != "Binary" or expression.operands.length() != 2 { return }
     let left = expression.operands[0]
     let right = expression.operands[1]
@@ -187,6 +201,64 @@ fun nullableGuardAdd(names: Array<String>, path: String) r: Void {
         i = i + 1
     }
     names.push(path)
+}
+
+// Reading `place` twice reads the same value and does nothing else.
+fun nullablePlaceIsRepeatable(place: ParserExpressionNode) r: Bool {
+    if nullableGuardPath(place) != "" { return true }
+    return place.kind == "IndexAccess" and nullableExpressionIsRepeatable(place)
+}
+
+fun nullableExpressionIsRepeatable(expression: ParserExpressionNode) r: Bool {
+    let kind = expression.kind
+    if kind == "Literal" or kind == "VarExpr" or nullableGuardPath(expression) != "" { return true }
+    if kind == "MethodCall" {
+        let method: String = expression.callee
+        if expression.arguments.length() > 0 or expression.safeCall or expression.safeLink or
+            (method != "length" and method != "len" and method != "size") { return false }
+    } else if kind != "IndexAccess" and kind != "Binary" and kind != "Unary" and kind != "Cast" { return false }
+    var i = 0
+    while i < expression.operands.length() {
+        if not nullableExpressionIsRepeatable(expression.operands[i]) { return false }
+        i = i + 1
+    }
+    return true
+}
+
+// The member name of an internal `x?.` link that reads the value of x
+// itself: a lookup result kept by a slot is evaluated once and copied.
+fun nullableValueMember() r: String { return "@value" }
+
+// A fresh copy of the T? at `place`: `if place != null { place } else { null }`
+// with the then arm read as the payload.
+fun nullableCopyExpression(place: ParserExpressionNode) r: ParserExpressionNode {
+    let tested = cloneParserExpression(place)
+    let read = cloneParserExpression(place)
+    tested.lastUse = false
+    read.lastUse = false
+    read.provenValue = true
+    let condition = ParserExpressionNode.new()
+    condition.kind = "Binary"
+    condition.operator = "!="
+    condition.operands.push(tested)
+    condition.operands.push(nullableNullLiteral())
+    let sentinel = ParserExpressionNode.new()
+    sentinel.kind = "Sentinel"
+    let copy = ParserExpressionNode.new()
+    copy.kind = "IfExpression"
+    copy.operands.push(condition)
+    copy.operands.push(read)
+    copy.operands.push(nullableNullLiteral())
+    copy.arguments.push(sentinel)
+    return copy
+}
+
+fun nullableNullLiteral() r: ParserExpressionNode {
+    // The node the parser writes for `null`.
+    let node = ParserExpressionNode.new()
+    node.kind = "VarExpr"
+    node.variableName = "null"
+    return node
 }
 
 fun nullableGuardNames(expression: ParserExpressionNode, onTrue: Bool, callables: Array<String>) r: Array<String> {
@@ -389,6 +461,10 @@ fun placesOverlap(left: String, right: String) r: Bool {
     return placeIsPrefix(left, right) or placeIsPrefix(right, left)
 }
 
+// The operator of a `?:` made from `find(k).unwrapOr(make(k))`: the value
+// moves out of the fresh receiver, and the default is evaluated first.
+fun unwrapOrOperator() r: String { return "unwrapOr" }
+
 // A raw pointer is an untracked address, not a checked reference or owner.
 // Construction and dereference remain gated by the unsafe checker (model
 // 3.10). Only the actual pointer grammar qualifies: class/upcast and
@@ -497,8 +573,66 @@ fun initializerArmAt(expression: ParserExpressionNode, index: Int)
 
 // True when an arm returns from the function instead of yielding a value;
 // such an arm does not take part in bindingKindMerge.
-fun initializerArmDiverges(arm: ParserExpressionNode) r: Bool {
-    return arm.kind == "ReturnExpr"
+fun initializerArmDiverges(arm: ParserExpressionNode, depth: Int = 0) r: Bool {
+    if arm.kind == "ReturnExpr" { return true }
+    // So does a selection whose every arm does.
+    if depth > 64 or (arm.kind != "IfExpression" and arm.kind != "WhenExpression") { return false }
+    let count = initializerArmCount(arm)
+    var i = 0
+    while i < count {
+        if not initializerArmDiverges(initializerArmAt(arm, i), depth + 1) { return false }
+        i = i + 1
+    }
+    return count > 0
+}
+
+// Whether arm `index` of an if or when expression is a place its own test
+// proves present: `if m != null { m } else { 5 }`, `when { m == null -> 5
+// else -> m }`. Such an arm has the payload's type. The checker and lowering
+// both ask here, so they agree on the type of the whole expression.
+fun initializerArmIsPresent(expression: ParserExpressionNode, index: Int,
+    callables: Array<String>) r: Bool {
+
+    let path = nullableGuardPath(initializerArmAt(expression, index))
+    if path == "" or path == "this" { return false }
+    if expression.kind == "IfExpression" {
+        return nullableGuardProves(expression.operands[0], index == 0, path, callables)
+    }
+    let arm = expression.arguments[index]
+    if arm.operands.length() > 2 and
+        nullableGuardProves(arm.operands[2], true, path, callables) { return true }
+    var i = 0
+    while i < index {
+        let earlier = expression.arguments[i]
+        if earlier.operands.length() > 2 {
+            if nullableGuardMayChange(earlier.operands[2], path, callables) { return false }
+            if earlier.operands[0].variableName == "Condition" and
+                nullableGuardProves(earlier.operands[2], false, path, callables) { return true }
+        } else if earlier.operands.length() > 1 and expression.operands.length() > 0 and
+            earlier.operands[0].variableName == "Literal" and
+            earlier.operands[0].literalType == "Null" and
+            nullableGuardPath(expression.operands[0]) == path { return true }
+        i = i + 1
+    }
+    return false
+}
+
+// A payload an arm hands over by itself. A collection stays in its box,
+// which owns it.
+fun initializerArmPayloadIsDirect(payload: String) r: Bool {
+    return payload != "" and not payload.contains("<") and not payload.endsWith("?") and
+        not payload.startsWith("dyn ") and not payload.contains("(")
+}
+
+fun nullableGuardProves(condition: ParserExpressionNode, onTrue: Bool,
+    path: String, callables: Array<String>) r: Bool {
+    let names = nullableGuardNames(condition, onTrue, callables)
+    var i = 0
+    while i < names.length() {
+        if names[i] == path { return true }
+        i = i + 1
+    }
+    return false
 }
 
 // Binding kind of `let`/`var` from table 3.9. sourceKind is the binding kind
@@ -1600,7 +1734,9 @@ fun ownershipConsumingNullablePayload(registry: SemanticDeclarationRegistry,
     var sourceModule = moduleName
     var depth = 0
     while depth < 64 {
-        if not receiver.valid or receiver.kind != "named" { return "" }
+        if not receiver.valid { return "" }
+        let owned = receiver.kind == "function" or receiver.kind == "dynamic"
+        if receiver.kind != "named" and not (owned and receiver.nullable) { return "" }
         if receiver.nullable {
             // Genuine '?' syntax is the language nullable operation,
             // including nullable Link handles, independent of class names.

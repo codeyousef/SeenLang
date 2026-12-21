@@ -115,9 +115,12 @@ For more control over file operations. Every operation returns a `Result`
 carrying a `SeenError`, so use `?` or check it:
 
 ```seen
-let file = FsFile.open("data.txt")?
-let content = file.readContent()?
-file.closeFile()?
+fun readAll(path: String) r: Result<String, SeenError> {
+    let file = FsFile.open(path)?
+    let content = file.readContent()?
+    file.closeFile()?
+    return Ok(content)
+}
 ```
 
 | Method | Return | Description |

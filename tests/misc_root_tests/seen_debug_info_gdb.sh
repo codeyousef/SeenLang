@@ -133,7 +133,7 @@ expect '^node = Node@0x[0-9a-f]+ = \{id = 7, name = "a root with a long name", n
 expect '^rest = Node \(null\)' "null class reference"
 expect '^width = 42' "Int? value"
 expect '^title = "hi"' "String? value"
-expect '^place = \{x = 8, y = 9\.5\}' "data struct? value"
+expect '^place = Point@0x[0-9a-f]+ = \{x = 8, y = 9\.5\}' "data struct? value"
 expect '^missing = null' "null Bool?"
 expect '^box = Box<Int>@0x[0-9a-f]+ = \{item = 3, count = 4\}' "generic class fields"
 expect '^change = fn\(Int\) -> Int .+' "function value"

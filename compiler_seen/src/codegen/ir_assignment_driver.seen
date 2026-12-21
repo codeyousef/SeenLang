@@ -1,3 +1,5 @@
+import codegen.ir_autofree_state.{dropBoxOwnedAsDynState}
+import codegen.ir_string_collect.{typeIsSpelledImpl}
 import codegen.ir_codegen_state.{getSharedCodegenState}
 import codegen.ir_type_mapping.{isTopLevelNullableTypeImpl}
 import codegen.ir_module_function_identity.{prepareModuleFunctionValueExpressionImpl}
@@ -14,7 +16,7 @@ import codegen.ir_autofree_state.{dropScopedClassExprPlaceState, dropOwnsScopedC
 import codegen.ir_assignment_move_driver.{applyMoveAssignmentSemanticsState, emitTriviallyCopyableAssignmentNoteState}
 import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl, getFeatureBoundsCheckEnabledImpl, getFeatureBoundsCheckLabelCountImpl, setFeatureBoundsCheckLabelCountImpl}
 import codegen.ir_module_function_identity.{moduleReceiverMethodIdentityImpl}
-import codegen.ir_codegen_global_state.{getPendingArrayLiteralTypeWithGlobalStateImpl, setPendingArrayLiteralTypeWithGlobalStateImpl, getBoundedActiveVarCountWithGlobalStateImpl, getGlobalStructNamesImpl, getGlobalStructLayoutsImpl, narrowPayloadTypeImpl, boxOwnedValueAsDynState, dynBoxTargetTypeImpl}
+import codegen.ir_codegen_global_state.{getPendingArrayLiteralTypeWithGlobalStateImpl, setPendingArrayLiteralTypeWithGlobalStateImpl, getBoundedActiveVarCountWithGlobalStateImpl, getGlobalStructNamesImpl, getGlobalStructLayoutsImpl, narrowPayloadTypeImpl, dynBoxTargetTypeImpl}
 import codegen.ir_codegen_type_state.{mapTypeState, isInlineDataStructState, getDataTypeSizeState}
 import codegen.ir_member_access_driver.{generateFieldAccessPtrState}
 import codegen.ir_value_coercion.{releaseLiteralStorageImpl}
@@ -74,8 +76,8 @@ fun generateAssignmentValueForSeenTypeState(
     prepareModuleFunctionValueExpressionImpl(valueExpr, targetSeenType)
     let savedPendingType = getPendingArrayLiteralTypeWithGlobalStateImpl()
     if targetSeenType != "" and valueExpr.kind == "ArrayLiteral" {
-        if targetSeenType.startsWith("Array") or
-            targetSeenType.startsWith("List") {
+        if typeIsSpelledImpl(targetSeenType, "Array") or
+            typeIsSpelledImpl(targetSeenType, "List") {
 
             setPendingArrayLiteralTypeWithGlobalStateImpl(targetSeenType)
         }
@@ -323,7 +325,7 @@ fun emitLocalVariableAssignmentState(ctx: CodegenLoweringContext,
     var valueSeenType = inferLoweredExpressionType(ctx, valueExpr)
     // A concrete class assigned to a `dyn Trait` (or `dyn Trait?`) local
     // moves into a {data, vtable} box, as at a let.
-    var assignedReg = boxOwnedValueAsDynState(getSharedCodegenState().output,
+    var assignedReg = dropBoxOwnedAsDynState(getSharedCodegenState().output,
         varType, valueSeenType, valueReg)
     if assignedReg != valueReg { valueSeenType = dynBoxTargetTypeImpl(varType) }
     let unboxedReg = assignedReg

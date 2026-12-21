@@ -211,6 +211,8 @@ fun dbgTypeFor(seenType: String) r: Int {
     if t == "Char" { return dbgBasicType("Char", "Char", 32, "DW_ATE_UTF") }
     if t == "String" { return dbgStringType() }
     if (t.startsWith("fn(") or t.startsWith("(")) and t.contains("->") {
+        // Named as the source writes it.
+        if t.startsWith("(") { return dbgOpaquePointer("fn" + t) }
         return dbgOpaquePointer(t)
     }
     if t == "" or t.startsWith("Link<") { return -1 }
@@ -221,7 +223,7 @@ fun dbgTypeFor(seenType: String) r: Int {
     let first = t.byteAt(0)
     let named = t.contains("::") or (first >= 65 and first <= 90)
     if not named or t.contains(" ") or t.contains("[") or t.contains("(") { return -1 }
-    if typeNameListContainsImpl(getFeatureEnumTypeNamesImpl(), t) { return dbgEnumType(t) }
+    if typeNameListContainsImpl(getFeatureEnumTypeNamesImpl() + "|", t) { return dbgEnumType(t) }
     if isDataTypeState(t) { return dbgObject(t) }
     return dbgClassType(t)
 }
@@ -233,7 +235,7 @@ fun dbgValueForm(seenType: String, llvmType: String) r: String {
     if llvmType == natural { return "!DIExpression()" }
     if llvmType == "ptr" {
         let word = seenType == "Int" or seenType == "Int64" or seenType == "UInt" or
-            seenType == "UInt64" or typeNameListContainsImpl(getFeatureEnumTypeNamesImpl(), seenType)
+            seenType == "UInt64" or typeNameListContainsImpl(getFeatureEnumTypeNamesImpl() + "|", seenType)
         // A handle kept as an address, or the address of the value.
         if natural == "i64" and not word { return "!DIExpression()" }
         return "!DIExpression(DW_OP_deref)"
@@ -250,7 +252,9 @@ fun finishDebugTypes() r: Void {
     var next = 0
     while next < dbgObjectTypes.length() {
         dbgDepth = dbgObjectDepths[next] + 1
-        dbgDescribeObject(dbgObjectTypes[next], dbgObjectIds[next], dbgObjectDepths[next])
+        let name: String = dbgObjectTypes[next]
+        let id: Int = dbgObjectIds[next]
+        dbgDescribeObject(name, id, dbgDepth - 1)
         next = next + 1
     }
     dbgObjectTypes.clear()

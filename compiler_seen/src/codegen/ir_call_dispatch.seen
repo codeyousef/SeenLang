@@ -347,8 +347,11 @@ emitUserMethodCallImpl — final instance method call emission (void and non-voi
 isTailCall: 1 if the non-void call is in tail position
 ///
 fun emitUserMethodCallImpl(output: StringBuilder, quotedFuncName: String, llvmReturnType: String, receiverLlvmType: String, receiverReg: String, argRegs: Array<String>, argTypeStrs: Array<String>, isTailCall: Int) r: String {
+    // A register holds the address of an overridden method.
+    var callee = quotedFuncName
+    if not callee.startsWith("%") { callee = "@" + callee }
     if llvmReturnType == "void" {
-        output.append("  call void @" + quotedFuncName + "(" + receiverLlvmType + " " + receiverReg)
+        output.append("  call void " + callee + "(" + receiverLlvmType + " " + receiverReg)
         var i = 0
         while i < argRegs.length() {
             output.append(", ")
@@ -367,7 +370,7 @@ fun emitUserMethodCallImpl(output: StringBuilder, quotedFuncName: String, llvmRe
     let resultReg = getNextRegFn(codegenRegBox())
     var callPrefix = "call"
     if isTailCall == 1 { callPrefix = "tail call" }
-    output.append("  " + resultReg + " = " + callPrefix + " " + llvmReturnType + " @" + quotedFuncName + "(" + receiverLlvmType + " " + receiverReg)
+    output.append("  " + resultReg + " = " + callPrefix + " " + llvmReturnType + " " + callee + "(" + receiverLlvmType + " " + receiverReg)
     var i = 0
     while i < argRegs.length() {
         output.append(", ")
@@ -495,36 +498,6 @@ fun emitOptionUnwrapSpecializedImpl(output: StringBuilder, innerType: String, re
         return resultReg
     }
     return ""
-}
-
-///
-============================================================
-emitOffsetofImpl — compute byte offset of a field within a struct
-fieldNames/fieldAligns/fieldSizes: parallel arrays, one entry per struct field
-targetFieldName: name of the field to compute the offset for
-Returns the byte offset (>= 0), or -1 if field not found
-============================================================
-///
-fun emitOffsetofImpl(fieldNames: Array<String>, fieldAligns: Array<Int>, fieldSizes: Array<Int>, targetFieldName: String) r: Int {
-    var accum = 0
-    var i = 0
-    while i < fieldNames.length() {
-        let fAlign = fieldAligns[i]
-        let fSize = fieldSizes[i]
-        // alignUp: round accum up to fAlign boundary
-        if fAlign > 1 {
-            let rem = accum - (accum / fAlign) * fAlign
-            if rem != 0 {
-                accum = accum + (fAlign - rem)
-            }
-        }
-        if fieldNames[i] == targetFieldName {
-            return accum
-        }
-        accum = accum + fSize
-        i = i + 1
-    }
-    return -1
 }
 
 ///

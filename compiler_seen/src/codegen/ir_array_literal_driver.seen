@@ -1,3 +1,7 @@
+import codegen.ir_autofree_state.{dropFunctionValueTypeState}
+import codegen.ir_module_function_identity.{moduleMethodReceiverAliasImpl}
+import codegen.ir_type_mapping.{isTopLevelNullableTypeImpl}
+import typechecker.ownership_rules.{nullableGuardNullLiteral}
 import codegen.ir_codegen_state.{getSharedCodegenState}
 import codegen.ir_module_function_identity.{prepareModuleFunctionValueExpressionImpl, moduleTransparentAliasImpl}
 // ir_array_literal_driver.seen - array literal allocation and push leaves.
@@ -13,8 +17,8 @@ import codegen.ir_autofree_state.{dropUsesMemberwiseCopyState, dropTakeValueRefe
 import codegen.ir_drop_glue.{dropGlueActive, dropRegisterOwnedHandleTemp, dropClaimOwnedHandleTemp}
 import codegen.ir_value_coercion.{emitTypedArrayAllocationImpl, emitLlvmTypeAlignmentImpl, releaseTypedLiteralStorageImpl}
 import codegen.ir_array_scalar_emit.{emitArrayBooleanPushImpl, arrayScalarStorageTypeImpl}
-import codegen.ir_string_collect.{extractArrayLiteralElementTypeImpl}
-import codegen.ir_type_mapping.{isFixedWidthScalarTypeImpl,
+import codegen.ir_string_collect.{typeIsSpelledImpl, extractArrayLiteralElementTypeImpl}
+import codegen.ir_type_mapping.{isProgramCollectionClassImpl, isFixedWidthScalarTypeImpl,
     getFixedWidthScalarSizeImpl, getFixedWidthScalarLlvmTypeImpl}
 
 fun emitArrayLiteralAllocationState(output: StringBuilder,
@@ -82,8 +86,9 @@ fun emitArrayLiteralElementPushState(output: StringBuilder, arrReg: String,
         output.append("  call void @llvm.stackrestore(ptr " + stack + ")\n")
         return
     }
-    if argType == "Array" or argType.startsWith("Array<") or
-        argType == "List" or argType.startsWith("List<") {
+    if not isTopLevelNullableTypeImpl(argType) and not isProgramCollectionClassImpl(argType) and
+        (argType == "Array" or argType.startsWith("Array<") or
+        argType == "List" or argType.startsWith("List<")) {
 
         var nestedArrayReg = argReg
         if nestedArrayReg == "0" {
@@ -93,9 +98,28 @@ fun emitArrayLiteralElementPushState(output: StringBuilder, arrReg: String,
             ", ptr " + nestedArrayReg + ")\n")
         return
     }
+    // A function value is the pointer itself, not the address of an element.
+    if dropFunctionValueTypeState(argType) {
+        output.append("  call void @seen_arr_push_ptr(ptr " + arrReg + ", ptr " + argReg + ")\n")
+        return
+    }
 
     let stack = getNextRegFn(getFeatureRegBoxImpl())
     output.append("  " + stack + " = call ptr @llvm.stacksave()\n")
+    // An element of T? is one word, the box or 0: the push copies it from a
+    // slot, as it does a class handle.
+    // So is an enum value, a Char, a trait object or a map handle.
+    if argType != "" and not isDataTypeState(argType) and mapTypeState(argType) == "i64" {
+        let slot = getNextRegFn(getFeatureRegBoxImpl())
+        output.append("  " + slot + " = alloca i64\n")
+        var word = argReg
+        if word == "null" { word = "0" }
+        output.append("  store i64 " + word + ", ptr " + slot + "\n")
+        let pushed = getNextRegFn(getFeatureRegBoxImpl())
+        output.append("  " + pushed + " = call i64 @Array_push(ptr " + arrReg + ", ptr " + slot + ")\n")
+        output.append("  call void @llvm.stackrestore(ptr " + stack + ")\n")
+        return
+    }
     var ptrArgReg = argReg
     if ptrArgReg == "0" {
         ptrArgReg = "null"
@@ -158,10 +182,15 @@ fun resolveArrayLiteralElementTypeState(ctx: CodegenLoweringContext,
             return pendingElementType
         }
     }
+    // The checker names an element that is itself a container.
+    if expr.literalType != "" { return moduleMethodReceiverAliasImpl(expr.literalType) }
     if expr.arguments.length() == 0 {
         return ""
     }
-    return resolveArrayLiteralElementSeenTypeState(ctx, expr.arguments[0], "")
+    var first = 0
+    while first < expr.arguments.length() - 1 and
+        nullableGuardNullLiteral(expr.arguments[first]) { first = first + 1 }
+    return resolveArrayLiteralElementSeenTypeState(ctx, expr.arguments[first], "")
 }
 
 fun generateArrayLiteralElementValueState(ctx: CodegenLoweringContext,
@@ -170,7 +199,7 @@ fun generateArrayLiteralElementValueState(ctx: CodegenLoweringContext,
     let savedElemPending = getPendingArrayLiteralTypeWithGlobalStateImpl()
     setPendingArrayLiteralTypeWithGlobalStateImpl("")
     if elemExpr.kind == "ArrayLiteral" and
-        (elementType.startsWith("Array") or elementType.startsWith("List")) {
+        (typeIsSpelledImpl(elementType, "Array") or typeIsSpelledImpl(elementType, "List")) {
         setPendingArrayLiteralTypeWithGlobalStateImpl(elementType)
     }
     prepareModuleFunctionValueExpressionImpl(elemExpr, elementType)

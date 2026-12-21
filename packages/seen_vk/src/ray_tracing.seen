@@ -1,0 +1,785 @@
+import seen_mem.memory.{MemView, memViewAlloc, memViewFree, memViewNull, seen_mem_alloc, seen_mem_free, seen_mem_load_i32, seen_mem_store_i32}
+
+extern fun vkUpdateDescriptorSets(device: Int, writeCount: Int, writes: Int, copyCount: Int, copies: Int)
+
+let VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET: Int = 35
+let VK_WRITE_DESCRIPTOR_SET_SIZE: Int = 64
+let VK_WRITE_DESCRIPTOR_SET_DST_SET_OFFSET: Int = 16
+let VK_WRITE_DESCRIPTOR_SET_DST_BINDING_OFFSET: Int = 24
+let VK_WRITE_DESCRIPTOR_SET_DESCRIPTOR_COUNT_OFFSET: Int = 32
+let VK_WRITE_DESCRIPTOR_SET_DESCRIPTOR_TYPE_OFFSET: Int = 36
+
+fun rtAllocZeroedBlock(size: Int) r: Int {
+    return seen_mem_alloc(size)
+}
+
+// Hardware ray tracing for seen_vk: acceleration structures and ray queries.
+//
+// The loader does not export VK_KHR_acceleration_structure entry points, so
+// they come from vkGetDeviceProcAddr and are called through a local holding
+// the pointer (Seen's indirect call passes every argument as a 64-bit
+// integer, which matches handles, pointers, VkDeviceSize and, in the SysV
+// ABI, uint32 arguments). No native shim is involved.
+//
+// Struct offsets were taken from the Vulkan headers with offsetof.
+//
+// Use: seen_vk_rt_set_requested(1) before device creation. If the device
+// supports the extensions and features, device creation enables them and
+// seen_vk_rt_enabled() returns 1. Everything else is a no-op otherwise.
+
+extern fun vkGetDeviceProcAddr(device: Int, name: Int) r: Int
+extern fun vkEnumerateDeviceExtensionProperties(physicalDevice: Int, layerName: Int, countPtr: Int, propertiesOut: Int) r: Int32
+extern fun vkGetPhysicalDeviceFeatures2(physicalDevice: Int, features: Int)
+extern fun vkGetPhysicalDeviceProperties2(physicalDevice: Int, properties: Int)
+extern fun vkGetBufferDeviceAddress(device: Int, info: Int) r: Int
+extern fun vkCmdFillBuffer(commandBuffer: Int, buffer: Int, offset: Int, size: Int, data: Int)
+
+// Structure types.
+pub let VK_ST_PHYSICAL_DEVICE_FEATURES_2: Int = 1000059000
+pub let VK_ST_PHYSICAL_DEVICE_PROPERTIES_2: Int = 1000059001
+pub let VK_ST_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES: Int = 51
+pub let VK_ST_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR: Int = 1000150013
+pub let VK_ST_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_PROPERTIES_KHR: Int = 1000150014
+pub let VK_ST_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR: Int = 1000348013
+pub let VK_ST_MEMORY_ALLOCATE_FLAGS_INFO: Int = 1000060000
+pub let VK_ST_BUFFER_DEVICE_ADDRESS_INFO: Int = 1000244001
+pub let VK_ST_ACCELERATION_STRUCTURE_CREATE_INFO_KHR: Int = 1000150017
+pub let VK_ST_ACCELERATION_STRUCTURE_GEOMETRY_TRIANGLES_DATA_KHR: Int = 1000150005
+pub let VK_ST_ACCELERATION_STRUCTURE_GEOMETRY_INSTANCES_DATA_KHR: Int = 1000150004
+pub let VK_ST_ACCELERATION_STRUCTURE_GEOMETRY_KHR: Int = 1000150006
+pub let VK_ST_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR: Int = 1000150000
+pub let VK_ST_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR: Int = 1000150020
+pub let VK_ST_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR: Int = 1000150002
+pub let VK_ST_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR: Int = 1000150007
+pub let VK_ST_MEMORY_BARRIER: Int = 46
+
+// Enums and flags.
+pub let VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR: Int = 1000150000
+pub let VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT: Int = 131072
+pub let VK_BUFFER_USAGE_AS_BUILD_INPUT_READ_ONLY_BIT_KHR: Int = 524288
+pub let VK_BUFFER_USAGE_AS_STORAGE_BIT_KHR: Int = 1048576
+pub let VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT: Int = 2
+pub let VK_PIPELINE_STAGE_AS_BUILD_BIT_KHR: Int = 33554432
+pub let VK_PIPELINE_STAGE_RT_HOST_BIT: Int = 16384
+pub let VK_PIPELINE_STAGE_RT_TRANSFER_BIT: Int = 4096
+pub let VK_PIPELINE_STAGE_RT_COMPUTE_SHADER_BIT: Int = 2048
+pub let VK_PIPELINE_STAGE_RT_FRAGMENT_SHADER_BIT: Int = 128
+pub let VK_ACCESS_RT_SHADER_READ_BIT: Int = 32
+pub let VK_ACCESS_RT_TRANSFER_WRITE_BIT: Int = 4096
+pub let VK_ACCESS_RT_HOST_WRITE_BIT: Int = 16384
+pub let VK_ACCESS_AS_READ_BIT_KHR: Int = 2097152
+pub let VK_ACCESS_AS_WRITE_BIT_KHR: Int = 4194304
+pub let VK_FORMAT_R32G32B32_SFLOAT_RT: Int = 106
+pub let VK_INDEX_TYPE_UINT32_RT: Int = 1
+pub let VK_GEOMETRY_TYPE_TRIANGLES_KHR: Int = 0
+pub let VK_GEOMETRY_TYPE_INSTANCES_KHR: Int = 2
+pub let VK_GEOMETRY_OPAQUE_BIT_KHR: Int = 1
+pub let VK_AS_TYPE_TOP_LEVEL_KHR: Int = 0
+pub let VK_AS_TYPE_BOTTOM_LEVEL_KHR: Int = 1
+pub let VK_BUILD_AS_ALLOW_UPDATE_BIT_KHR: Int = 1
+pub let VK_BUILD_AS_PREFER_FAST_TRACE_BIT_KHR: Int = 4
+pub let VK_BUILD_AS_PREFER_FAST_BUILD_BIT_KHR: Int = 8
+pub let VK_BUILD_AS_MODE_BUILD_KHR: Int = 0
+pub let VK_BUILD_AS_MODE_UPDATE_KHR: Int = 1
+pub let VK_AS_BUILD_TYPE_DEVICE_KHR: Int = 1
+pub let VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR: Int = 1
+pub let VK_GEOMETRY_INSTANCE_FORCE_OPAQUE_BIT_KHR: Int = 4
+
+// Struct sizes and offsets (x86-64, from the headers).
+pub let VK_EXTENSION_PROPERTIES_SIZE_RT: Int = 260
+pub let VK_PHYSICAL_DEVICE_FEATURES2_SIZE: Int = 240
+pub let VK_PHYSICAL_DEVICE_FEATURES2_FEATURES_OFFSET: Int = 16
+pub let VK_PHYSICAL_DEVICE_VULKAN12_FEATURES_SIZE: Int = 208
+pub let VK_PHYSICAL_DEVICE_VULKAN12_FEATURES_BDA_OFFSET: Int = 168
+// descriptorIndexing and shaderSampledImageArrayNonUniformIndexing: ray
+// hits sample model textures from an array indexed per hit.
+pub let VK_PHYSICAL_DEVICE_VULKAN12_FEATURES_DESCRIPTOR_INDEXING_OFFSET: Int = 52
+pub let VK_PHYSICAL_DEVICE_VULKAN12_FEATURES_NONUNIFORM_SAMPLED_OFFSET: Int = 72
+pub let VK_PHYSICAL_DEVICE_AS_FEATURES_SIZE: Int = 40
+pub let VK_PHYSICAL_DEVICE_AS_FEATURES_AS_OFFSET: Int = 16
+pub let VK_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_SIZE: Int = 24
+pub let VK_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_RQ_OFFSET: Int = 16
+pub let VK_PHYSICAL_DEVICE_PROPERTIES2_SIZE: Int = 840
+pub let VK_PHYSICAL_DEVICE_AS_PROPERTIES_SIZE: Int = 64
+pub let VK_PHYSICAL_DEVICE_AS_PROPERTIES_SCRATCH_ALIGN_OFFSET: Int = 56
+pub let VK_DEVICE_CREATE_INFO_PNEXT_OFFSET: Int = 8
+pub let VK_STRUCT_PNEXT_OFFSET: Int = 8
+pub let VK_MEMORY_ALLOCATE_FLAGS_INFO_SIZE: Int = 24
+pub let VK_MEMORY_ALLOCATE_FLAGS_INFO_FLAGS_OFFSET: Int = 16
+pub let VK_BUFFER_DEVICE_ADDRESS_INFO_SIZE: Int = 24
+pub let VK_BUFFER_DEVICE_ADDRESS_INFO_BUFFER_OFFSET: Int = 16
+pub let VK_AS_CREATE_INFO_SIZE: Int = 64
+pub let VK_AS_CREATE_INFO_BUFFER_OFFSET: Int = 24
+pub let VK_AS_CREATE_INFO_OFFSET_OFFSET: Int = 32
+pub let VK_AS_CREATE_INFO_SIZE_OFFSET: Int = 40
+pub let VK_AS_CREATE_INFO_TYPE_OFFSET: Int = 48
+pub let VK_AS_GEOMETRY_SIZE: Int = 96
+pub let VK_AS_GEOMETRY_TYPE_OFFSET: Int = 16
+pub let VK_AS_GEOMETRY_DATA_OFFSET: Int = 24
+pub let VK_AS_GEOMETRY_FLAGS_OFFSET: Int = 88
+// Offsets inside the geometry union, relative to the geometry struct.
+pub let VK_AS_TRIANGLES_STYPE_OFFSET: Int = 24
+pub let VK_AS_TRIANGLES_VERTEX_FORMAT_OFFSET: Int = 40
+pub let VK_AS_TRIANGLES_VERTEX_DATA_OFFSET: Int = 48
+pub let VK_AS_TRIANGLES_VERTEX_STRIDE_OFFSET: Int = 56
+pub let VK_AS_TRIANGLES_MAX_VERTEX_OFFSET: Int = 64
+pub let VK_AS_TRIANGLES_INDEX_TYPE_OFFSET: Int = 68
+pub let VK_AS_TRIANGLES_INDEX_DATA_OFFSET: Int = 72
+pub let VK_AS_INSTANCES_STYPE_OFFSET: Int = 24
+pub let VK_AS_INSTANCES_ARRAY_OF_POINTERS_OFFSET: Int = 40
+pub let VK_AS_INSTANCES_DATA_OFFSET: Int = 48
+pub let VK_AS_BUILD_INFO_SIZE: Int = 80
+pub let VK_AS_BUILD_INFO_TYPE_OFFSET: Int = 16
+pub let VK_AS_BUILD_INFO_FLAGS_OFFSET: Int = 20
+pub let VK_AS_BUILD_INFO_MODE_OFFSET: Int = 24
+pub let VK_AS_BUILD_INFO_SRC_OFFSET: Int = 32
+pub let VK_AS_BUILD_INFO_DST_OFFSET: Int = 40
+pub let VK_AS_BUILD_INFO_GEOMETRY_COUNT_OFFSET: Int = 48
+pub let VK_AS_BUILD_INFO_GEOMETRIES_OFFSET: Int = 56
+pub let VK_AS_BUILD_INFO_SCRATCH_OFFSET: Int = 72
+pub let VK_AS_BUILD_RANGE_SIZE: Int = 16
+pub let VK_AS_BUILD_SIZES_SIZE: Int = 40
+pub let VK_AS_BUILD_SIZES_AS_SIZE_OFFSET: Int = 16
+pub let VK_AS_BUILD_SIZES_UPDATE_SCRATCH_OFFSET: Int = 24
+pub let VK_AS_BUILD_SIZES_BUILD_SCRATCH_OFFSET: Int = 32
+pub let VK_AS_DEVICE_ADDRESS_INFO_SIZE: Int = 24
+pub let VK_AS_DEVICE_ADDRESS_INFO_AS_OFFSET: Int = 16
+pub let VK_AS_INSTANCE_SIZE: Int = 64
+pub let VK_AS_INSTANCE_CUSTOM_INDEX_MASK_OFFSET: Int = 48
+pub let VK_AS_INSTANCE_SBT_FLAGS_OFFSET: Int = 52
+pub let VK_AS_INSTANCE_REFERENCE_OFFSET: Int = 56
+pub let VK_WRITE_DESCRIPTOR_SET_AS_SIZE: Int = 32
+pub let VK_WRITE_DESCRIPTOR_SET_AS_COUNT_OFFSET: Int = 16
+pub let VK_WRITE_DESCRIPTOR_SET_AS_HANDLES_OFFSET: Int = 24
+pub let VK_MEMORY_BARRIER_SIZE_RT: Int = 24
+pub let VK_MEMORY_BARRIER_SRC_ACCESS_OFFSET: Int = 16
+pub let VK_MEMORY_BARRIER_DST_ACCESS_OFFSET: Int = 20
+
+pub var g_seen_vk_rt_requested: Int = 0
+pub var g_seen_vk_rt_enabled: Int = 0
+pub var g_seen_vk_rt_scratch_alignment: Int = 256
+pub var g_seen_vk_rt_fp_create_as: Int = 0
+pub var g_seen_vk_rt_fp_destroy_as: Int = 0
+pub var g_seen_vk_rt_fp_build_sizes: Int = 0
+pub var g_seen_vk_rt_fp_cmd_build: Int = 0
+pub var g_seen_vk_rt_fp_as_address: Int = 0
+pub var g_seen_vk_rt_alloc_flags_info: Int = 0
+pub var g_seen_vk_rt_last_as_size: Int = 0
+pub var g_seen_vk_rt_last_build_scratch: Int = 0
+pub var g_seen_vk_rt_last_update_scratch: Int = 0
+// Signatures of the VK_KHR_acceleration_structure entry points, which the
+// loader does not export. Every argument is a 64-bit integer (handles,
+// pointers, VkDeviceSize and, in the SysV ABI, uint32 values).
+type SeenVkRtCreateAsFn = (Int, Int, Int, Int) -> Int
+type SeenVkRtDestroyAsFn = (Int, Int, Int) -> Int
+type SeenVkRtBuildSizesFn = (Int, Int, Int, Int, Int) -> Int
+type SeenVkRtCmdBuildFn = (Int, Int, Int, Int) -> Int
+type SeenVkRtAsAddressFn = (Int, Int) -> Int
+
+// Three C-string pointers kept alive for the process.
+pub var g_seen_vk_rt_ext_names: Int = 0
+pub let SEEN_VK_RT_EXTENSION_COUNT: Int = 3
+
+pub fun seen_vk_rt_set_requested(requested: Int) {
+    unsafe { g_seen_vk_rt_requested = requested }
+}
+
+pub fun seen_vk_rt_requested() r: Int {
+    return g_seen_vk_rt_requested
+}
+
+pub fun seen_vk_rt_enabled() r: Int {
+    return g_seen_vk_rt_enabled
+}
+
+pub fun seen_vk_rt_scratch_alignment() r: Int {
+    return g_seen_vk_rt_scratch_alignment
+}
+
+// Round size up to a multiple of alignment (alignment > 0).
+pub fun seen_vk_rt_align_up(size: Int, alignment: Int) r: Int {
+    if alignment <= 1 { return size }
+    let rem = size % alignment
+    if rem == 0 { return size }
+    return size + alignment - rem
+}
+
+// Pointer block of SEEN_VK_RT_EXTENSION_COUNT extension-name C strings.
+pub fun seen_vk_rt_extension_names() r: Int {
+    unsafe {
+        if g_seen_vk_rt_ext_names == 0 {
+            let block = rtAllocZeroedBlock(SEEN_VK_RT_EXTENSION_COUNT * 8)
+            if block == 0 { return 0 }
+            ptr_store(block, "VK_KHR_acceleration_structure".toCString() as Int)
+            ptr_store(block + 8, "VK_KHR_ray_query".toCString() as Int)
+            ptr_store(block + 16, "VK_KHR_deferred_host_operations".toCString() as Int)
+            g_seen_vk_rt_ext_names = block
+        }
+        return g_seen_vk_rt_ext_names
+    }
+}
+
+// 1 when the NUL-terminated string at a equals the one at b. Both must be
+// readable NUL-terminated strings (or 256 readable bytes).
+pub unsafe fun seen_vk_rt_cstr_equal(a: Int, b: Int) r: Int {
+    var i = 0
+    while i < 256 {
+        let ca = ptr_deref_i8(a + i) as Int
+        let cb = ptr_deref_i8(b + i) as Int
+        if ca != cb { return 0 }
+        if ca == 0 { return 1 }
+        i = i + 1
+    }
+    return 0
+}
+
+pub fun seen_vk_rt_device_has_extensions(physicalDevice: Int) r: Int {
+    unsafe {
+        let countPtr = rtAllocZeroedBlock(8)
+        if countPtr == 0 { return 0 }
+        if (vkEnumerateDeviceExtensionProperties(physicalDevice, 0, countPtr, 0) as Int) != 0 {
+            seen_mem_free(countPtr)
+            return 0
+        }
+        let count = seen_mem_load_i32(countPtr, 0)
+        if count <= 0 {
+            seen_mem_free(countPtr)
+            return 0
+        }
+        let props = rtAllocZeroedBlock(count * VK_EXTENSION_PROPERTIES_SIZE_RT)
+        if props == 0 {
+            seen_mem_free(countPtr)
+            return 0
+        }
+        vkEnumerateDeviceExtensionProperties(physicalDevice, 0, countPtr, props)
+        let filled = seen_mem_load_i32(countPtr, 0)
+        let wanted = seen_vk_rt_extension_names()
+        if wanted == 0 {
+            seen_mem_free(props)
+            seen_mem_free(countPtr)
+            return 0
+        }
+        var found = 0
+        var w = 0
+        while w < SEEN_VK_RT_EXTENSION_COUNT {
+            var i = 0
+            while i < filled {
+                if seen_vk_rt_cstr_equal(props + i * VK_EXTENSION_PROPERTIES_SIZE_RT, ptr_deref_i64(wanted + w * 8)) == 1 {
+                    found = found + 1
+                    i = filled
+                }
+                i = i + 1
+            }
+            w = w + 1
+        }
+        seen_mem_free(props)
+        seen_mem_free(countPtr)
+        if found == SEEN_VK_RT_EXTENSION_COUNT { return 1 }
+        return 0
+    }
+}
+
+// Feature chain for query and enable: features2 -> vulkan12 -> AS -> ray query.
+// Returns the features2 block; free with seen_vk_rt_free_feature_chain.
+pub fun seen_vk_rt_alloc_feature_chain() r: Int {
+    unsafe {
+        let features2 = rtAllocZeroedBlock(VK_PHYSICAL_DEVICE_FEATURES2_SIZE)
+        let v12 = rtAllocZeroedBlock(VK_PHYSICAL_DEVICE_VULKAN12_FEATURES_SIZE)
+        let asf = rtAllocZeroedBlock(VK_PHYSICAL_DEVICE_AS_FEATURES_SIZE)
+        let rq = rtAllocZeroedBlock(VK_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_SIZE)
+        if features2 == 0 || v12 == 0 || asf == 0 || rq == 0 {
+            if features2 != 0 { seen_mem_free(features2) }
+            if v12 != 0 { seen_mem_free(v12) }
+            if asf != 0 { seen_mem_free(asf) }
+            if rq != 0 { seen_mem_free(rq) }
+            return 0
+        }
+        seen_mem_store_i32(features2, 0, VK_ST_PHYSICAL_DEVICE_FEATURES_2)
+        ptr_store(features2 + VK_STRUCT_PNEXT_OFFSET, v12)
+        seen_mem_store_i32(v12, 0, VK_ST_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES)
+        ptr_store(v12 + VK_STRUCT_PNEXT_OFFSET, asf)
+        seen_mem_store_i32(asf, 0, VK_ST_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR)
+        ptr_store(asf + VK_STRUCT_PNEXT_OFFSET, rq)
+        seen_mem_store_i32(rq, 0, VK_ST_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR)
+        return features2
+    }
+}
+
+// The chain accessors read pNext of a block from seen_vk_rt_alloc_feature_chain.
+pub unsafe fun seen_vk_rt_chain_v12(features2: Int) r: Int {
+    return ptr_deref_i64(features2 + VK_STRUCT_PNEXT_OFFSET)
+}
+
+pub unsafe fun seen_vk_rt_chain_as(features2: Int) r: Int {
+    return ptr_deref_i64(seen_vk_rt_chain_v12(features2) + VK_STRUCT_PNEXT_OFFSET)
+}
+
+pub unsafe fun seen_vk_rt_chain_rq(features2: Int) r: Int {
+    return ptr_deref_i64(seen_vk_rt_chain_as(features2) + VK_STRUCT_PNEXT_OFFSET)
+}
+
+// features2 must be 0 or a live block from seen_vk_rt_alloc_feature_chain.
+pub unsafe fun seen_vk_rt_free_feature_chain(features2: Int) {
+    if features2 == 0 { return }
+    let v12 = seen_vk_rt_chain_v12(features2)
+    let asf = seen_vk_rt_chain_as(features2)
+    let rq = seen_vk_rt_chain_rq(features2)
+    seen_mem_free(rq)
+    seen_mem_free(asf)
+    seen_mem_free(v12)
+    seen_mem_free(features2)
+}
+
+// 1 when the device has the extensions and the three features we need.
+pub fun seen_vk_rt_device_supported(physicalDevice: Int) r: Int {
+    if physicalDevice == 0 { return 0 }
+    if seen_vk_rt_device_has_extensions(physicalDevice) == 0 { return 0 }
+    let chain = seen_vk_rt_alloc_feature_chain()
+    if chain == 0 { return 0 }
+    unsafe {
+        vkGetPhysicalDeviceFeatures2(physicalDevice, chain)
+        let bda = seen_mem_load_i32(seen_vk_rt_chain_v12(chain), VK_PHYSICAL_DEVICE_VULKAN12_FEATURES_BDA_OFFSET)
+        let asOk = seen_mem_load_i32(seen_vk_rt_chain_as(chain), VK_PHYSICAL_DEVICE_AS_FEATURES_AS_OFFSET)
+        let rqOk = seen_mem_load_i32(seen_vk_rt_chain_rq(chain), VK_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_RQ_OFFSET)
+        let nonUniform = seen_mem_load_i32(seen_vk_rt_chain_v12(chain), VK_PHYSICAL_DEVICE_VULKAN12_FEATURES_NONUNIFORM_SAMPLED_OFFSET)
+        seen_vk_rt_free_feature_chain(chain)
+        if bda != 0 && asOk != 0 && rqOk != 0 && nonUniform != 0 { return 1 }
+        return 0
+    }
+}
+
+pub fun seen_vk_rt_query_scratch_alignment(physicalDevice: Int) r: Int {
+    unsafe {
+        let props2 = rtAllocZeroedBlock(VK_PHYSICAL_DEVICE_PROPERTIES2_SIZE)
+        let asProps = rtAllocZeroedBlock(VK_PHYSICAL_DEVICE_AS_PROPERTIES_SIZE)
+        if props2 == 0 || asProps == 0 {
+            if props2 != 0 { seen_mem_free(props2) }
+            if asProps != 0 { seen_mem_free(asProps) }
+            return 256
+        }
+        seen_mem_store_i32(props2, 0, VK_ST_PHYSICAL_DEVICE_PROPERTIES_2)
+        ptr_store(props2 + VK_STRUCT_PNEXT_OFFSET, asProps)
+        seen_mem_store_i32(asProps, 0, VK_ST_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_PROPERTIES_KHR)
+        vkGetPhysicalDeviceProperties2(physicalDevice, props2)
+        var alignment = seen_mem_load_i32(asProps, VK_PHYSICAL_DEVICE_AS_PROPERTIES_SCRATCH_ALIGN_OFFSET)
+        seen_mem_free(asProps)
+        seen_mem_free(props2)
+        if alignment <= 0 { alignment = 256 }
+        return alignment
+    }
+}
+
+// Called by device creation once the device exists with RT enabled.
+pub fun seen_vk_rt_on_device_created(device: Int, physicalDevice: Int) r: Int {
+    unsafe {
+        g_seen_vk_rt_enabled = 0
+        if device == 0 { return 0 }
+        g_seen_vk_rt_fp_create_as = vkGetDeviceProcAddr(device, "vkCreateAccelerationStructureKHR".toCString() as Int)
+        g_seen_vk_rt_fp_destroy_as = vkGetDeviceProcAddr(device, "vkDestroyAccelerationStructureKHR".toCString() as Int)
+        g_seen_vk_rt_fp_build_sizes = vkGetDeviceProcAddr(device, "vkGetAccelerationStructureBuildSizesKHR".toCString() as Int)
+        g_seen_vk_rt_fp_cmd_build = vkGetDeviceProcAddr(device, "vkCmdBuildAccelerationStructuresKHR".toCString() as Int)
+        g_seen_vk_rt_fp_as_address = vkGetDeviceProcAddr(device, "vkGetAccelerationStructureDeviceAddressKHR".toCString() as Int)
+        if g_seen_vk_rt_fp_create_as == 0 || g_seen_vk_rt_fp_destroy_as == 0 || g_seen_vk_rt_fp_build_sizes == 0 || g_seen_vk_rt_fp_cmd_build == 0 || g_seen_vk_rt_fp_as_address == 0 {
+            return 0
+        }
+        g_seen_vk_rt_scratch_alignment = seen_vk_rt_query_scratch_alignment(physicalDevice)
+        if g_seen_vk_rt_alloc_flags_info == 0 {
+            let info = rtAllocZeroedBlock(VK_MEMORY_ALLOCATE_FLAGS_INFO_SIZE)
+            if info == 0 { return 0 }
+            seen_mem_store_i32(info, 0, VK_ST_MEMORY_ALLOCATE_FLAGS_INFO)
+            seen_mem_store_i32(info, VK_MEMORY_ALLOCATE_FLAGS_INFO_FLAGS_OFFSET, VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT)
+            g_seen_vk_rt_alloc_flags_info = info
+        }
+        g_seen_vk_rt_enabled = 1
+        return 1
+    }
+}
+
+pub fun seen_vk_rt_on_device_destroyed() {
+    unsafe {
+        g_seen_vk_rt_enabled = 0
+        g_seen_vk_rt_fp_create_as = 0
+        g_seen_vk_rt_fp_destroy_as = 0
+        g_seen_vk_rt_fp_build_sizes = 0
+        g_seen_vk_rt_fp_cmd_build = 0
+        g_seen_vk_rt_fp_as_address = 0
+    }
+}
+
+// pNext for VkMemoryAllocateInfo: every allocation can back device addresses
+// once RT is on (geometry, scratch, AS storage and instance buffers need it).
+pub fun seen_vk_rt_memory_allocate_pnext() r: Int {
+    if g_seen_vk_rt_enabled == 0 { return 0 }
+    return g_seen_vk_rt_alloc_flags_info
+}
+
+// Extra usage bits for buffers once RT is on. Vertex and index buffers become
+// build inputs; storage buffers get device addresses for scratch/instances.
+pub fun seen_vk_rt_extra_buffer_usage(usage: Int) r: Int {
+    if g_seen_vk_rt_enabled == 0 { return 0 }
+    let geometry = 64 | 128
+    if (usage & geometry) != 0 {
+        return VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT | VK_BUFFER_USAGE_AS_BUILD_INPUT_READ_ONLY_BIT_KHR
+    }
+    if (usage & 32) != 0 {
+        return VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT
+    }
+    return 0
+}
+
+pub fun seen_vk_rt_buffer_address(device: Int, buffer: Int) r: Int {
+    if device == 0 || buffer == 0 { return 0 }
+    let info = memViewAlloc(VK_BUFFER_DEVICE_ADDRESS_INFO_SIZE)
+    if info.isNull() { return 0 }
+    info.storeI32(0, VK_ST_BUFFER_DEVICE_ADDRESS_INFO)
+    info.storeI64(VK_BUFFER_DEVICE_ADDRESS_INFO_BUFFER_OFFSET, buffer)
+    var address = 0
+    unsafe {
+        address = vkGetBufferDeviceAddress(device, info.address)
+        memViewFree(info)
+    }
+    return address
+}
+
+// ---- Geometry descriptions --------------------------------------------------
+//
+// The geometry and build-info writers fill structs in caller-owned memory
+// (VK_AS_GEOMETRY_SIZE / VK_AS_BUILD_INFO_SIZE bytes). Addresses written into
+// them are device addresses or Vulkan handles, stored as plain values.
+
+pub fun seen_vk_rt_fill_triangles(geometry: MemView, vertexAddress: Int, vertexStride: Int, maxVertex: Int, indexAddress: Int, opaque: Int) {
+    geometry.storeI32(0, VK_ST_ACCELERATION_STRUCTURE_GEOMETRY_KHR)
+    geometry.storeI32(VK_AS_GEOMETRY_TYPE_OFFSET, VK_GEOMETRY_TYPE_TRIANGLES_KHR)
+    geometry.storeI32(VK_AS_TRIANGLES_STYPE_OFFSET, VK_ST_ACCELERATION_STRUCTURE_GEOMETRY_TRIANGLES_DATA_KHR)
+    geometry.storeI32(VK_AS_TRIANGLES_VERTEX_FORMAT_OFFSET, VK_FORMAT_R32G32B32_SFLOAT_RT)
+    geometry.storeI64(VK_AS_TRIANGLES_VERTEX_DATA_OFFSET, vertexAddress)
+    geometry.storeI64(VK_AS_TRIANGLES_VERTEX_STRIDE_OFFSET, vertexStride)
+    geometry.storeI32(VK_AS_TRIANGLES_MAX_VERTEX_OFFSET, maxVertex)
+    geometry.storeI32(VK_AS_TRIANGLES_INDEX_TYPE_OFFSET, VK_INDEX_TYPE_UINT32_RT)
+    geometry.storeI64(VK_AS_TRIANGLES_INDEX_DATA_OFFSET, indexAddress)
+    if opaque != 0 {
+        geometry.storeI32(VK_AS_GEOMETRY_FLAGS_OFFSET, VK_GEOMETRY_OPAQUE_BIT_KHR)
+    }
+}
+
+pub fun seen_vk_rt_fill_instances(geometry: MemView, instanceAddress: Int) {
+    geometry.storeI32(0, VK_ST_ACCELERATION_STRUCTURE_GEOMETRY_KHR)
+    geometry.storeI32(VK_AS_GEOMETRY_TYPE_OFFSET, VK_GEOMETRY_TYPE_INSTANCES_KHR)
+    geometry.storeI32(VK_AS_INSTANCES_STYPE_OFFSET, VK_ST_ACCELERATION_STRUCTURE_GEOMETRY_INSTANCES_DATA_KHR)
+    geometry.storeI32(VK_AS_INSTANCES_ARRAY_OF_POINTERS_OFFSET, 0)
+    geometry.storeI64(VK_AS_INSTANCES_DATA_OFFSET, instanceAddress)
+}
+
+// geometry is the host address of the geometry struct the build reads.
+pub fun seen_vk_rt_fill_build_info(info: MemView, asType: Int, flags: Int, mode: Int, srcAs: Int, dstAs: Int, geometry: Int, scratchAddress: Int) {
+    info.storeI32(0, VK_ST_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR)
+    info.storeI32(VK_AS_BUILD_INFO_TYPE_OFFSET, asType)
+    info.storeI32(VK_AS_BUILD_INFO_FLAGS_OFFSET, flags)
+    info.storeI32(VK_AS_BUILD_INFO_MODE_OFFSET, mode)
+    info.storeI64(VK_AS_BUILD_INFO_SRC_OFFSET, srcAs)
+    info.storeI64(VK_AS_BUILD_INFO_DST_OFFSET, dstAs)
+    info.storeI32(VK_AS_BUILD_INFO_GEOMETRY_COUNT_OFFSET, 1)
+    info.storeI64(VK_AS_BUILD_INFO_GEOMETRIES_OFFSET, geometry)
+    info.storeI64(VK_AS_BUILD_INFO_SCRATCH_OFFSET, scratchAddress)
+}
+
+// Query sizes for one geometry. Results: seen_vk_rt_last_as_size(),
+// seen_vk_rt_last_build_scratch(), seen_vk_rt_last_update_scratch().
+pub fun seen_vk_rt_query_sizes(device: Int, asType: Int, flags: Int, geometry: MemView, primitiveCount: Int) r: Int {
+    unsafe {
+        g_seen_vk_rt_last_as_size = 0
+        g_seen_vk_rt_last_build_scratch = 0
+        g_seen_vk_rt_last_update_scratch = 0
+    }
+    if g_seen_vk_rt_enabled == 0 || device == 0 || geometry.size < VK_AS_GEOMETRY_SIZE { return 0 }
+    let info = memViewAlloc(VK_AS_BUILD_INFO_SIZE)
+    let counts = memViewAlloc(8)
+    let sizes = memViewAlloc(VK_AS_BUILD_SIZES_SIZE)
+    if info.isNull() || counts.isNull() || sizes.isNull() {
+        unsafe {
+            if not info.isNull() { memViewFree(info) }
+            if not counts.isNull() { memViewFree(counts) }
+            if not sizes.isNull() { memViewFree(sizes) }
+        }
+        return 0
+    }
+    seen_vk_rt_fill_build_info(info, asType, flags, VK_BUILD_AS_MODE_BUILD_KHR, 0, 0, geometry.address, 0)
+    counts.storeI32(0, primitiveCount)
+    sizes.storeI32(0, VK_ST_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR)
+    unsafe {
+        // The entry point was loaded for this device in seen_vk_rt_on_device_created.
+        let getSizes = transmute<SeenVkRtBuildSizesFn>(g_seen_vk_rt_fp_build_sizes)
+        let _ = getSizes(device, VK_AS_BUILD_TYPE_DEVICE_KHR, info.address, counts.address, sizes.address)
+        g_seen_vk_rt_last_as_size = sizes.loadI64(VK_AS_BUILD_SIZES_AS_SIZE_OFFSET)
+        g_seen_vk_rt_last_update_scratch = sizes.loadI64(VK_AS_BUILD_SIZES_UPDATE_SCRATCH_OFFSET)
+        g_seen_vk_rt_last_build_scratch = sizes.loadI64(VK_AS_BUILD_SIZES_BUILD_SCRATCH_OFFSET)
+        memViewFree(sizes)
+        memViewFree(counts)
+        memViewFree(info)
+    }
+    if g_seen_vk_rt_last_as_size > 0 { return 1 }
+    return 0
+}
+
+pub fun seen_vk_rt_last_as_size() r: Int {
+    return g_seen_vk_rt_last_as_size
+}
+
+pub fun seen_vk_rt_last_build_scratch() r: Int {
+    return g_seen_vk_rt_last_build_scratch
+}
+
+pub fun seen_vk_rt_last_update_scratch() r: Int {
+    return g_seen_vk_rt_last_update_scratch
+}
+
+// ---- Acceleration structure objects -----------------------------------------
+
+// Creates an AS of the given type inside [buffer, offset, size). The buffer
+// needs AS_STORAGE usage. Returns the AS handle or 0.
+pub fun seen_vk_rt_create_as(device: Int, buffer: Int, offset: Int, size: Int, asType: Int) r: Int {
+    if g_seen_vk_rt_enabled == 0 || device == 0 || buffer == 0 { return 0 }
+    let info = memViewAlloc(VK_AS_CREATE_INFO_SIZE)
+    let out = memViewAlloc(8)
+    if info.isNull() || out.isNull() {
+        unsafe {
+            if not info.isNull() { memViewFree(info) }
+            if not out.isNull() { memViewFree(out) }
+        }
+        return 0
+    }
+    info.storeI32(0, VK_ST_ACCELERATION_STRUCTURE_CREATE_INFO_KHR)
+    info.storeI64(VK_AS_CREATE_INFO_BUFFER_OFFSET, buffer)
+    info.storeI64(VK_AS_CREATE_INFO_OFFSET_OFFSET, offset)
+    info.storeI64(VK_AS_CREATE_INFO_SIZE_OFFSET, size)
+    info.storeI32(VK_AS_CREATE_INFO_TYPE_OFFSET, asType)
+    var handle = 0
+    unsafe {
+        let create = transmute<SeenVkRtCreateAsFn>(g_seen_vk_rt_fp_create_as)
+        let result = create(device, info.address, 0, out.address)
+        if result == 0 {
+            handle = out.loadI64(0)
+        }
+        memViewFree(out)
+        memViewFree(info)
+    }
+    return handle
+}
+
+pub fun seen_vk_rt_destroy_as(device: Int, handle: Int) {
+    if device == 0 || handle == 0 { return }
+    if g_seen_vk_rt_fp_destroy_as == 0 { return }
+    unsafe {
+        // handle was created on device by seen_vk_rt_create_as.
+        let destroy = transmute<SeenVkRtDestroyAsFn>(g_seen_vk_rt_fp_destroy_as)
+        let _ = destroy(device, handle, 0)
+    }
+}
+
+pub fun seen_vk_rt_as_address(device: Int, handle: Int) r: Int {
+    if g_seen_vk_rt_enabled == 0 || device == 0 || handle == 0 { return 0 }
+    let info = memViewAlloc(VK_AS_DEVICE_ADDRESS_INFO_SIZE)
+    if info.isNull() { return 0 }
+    info.storeI32(0, VK_ST_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR)
+    info.storeI64(VK_AS_DEVICE_ADDRESS_INFO_AS_OFFSET, handle)
+    var address = 0
+    unsafe {
+        let getAddress = transmute<SeenVkRtAsAddressFn>(g_seen_vk_rt_fp_as_address)
+        address = getAddress(device, info.address)
+        memViewFree(info)
+    }
+    return address
+}
+
+// ---- Batched builds ---------------------------------------------------------
+//
+// A batch records many builds in one vkCmdBuildAccelerationStructuresKHR.
+// Each build owns its own scratch region, so no barrier is needed between
+// them; the caller places one AS barrier after the batch.
+
+pub class SeenVkRtBuildBatch {
+    var capacity: Int
+    var count: Int
+    var infos: MemView
+    var geometries: MemView
+    var ranges: MemView
+    var rangePointers: MemView
+
+    static fun new(capacity: Int) r: SeenVkRtBuildBatch {
+        var cap = capacity
+        if cap < 1 { cap = 1 }
+        return SeenVkRtBuildBatch {
+            capacity: cap,
+            count: 0,
+            infos: memViewAlloc(cap * VK_AS_BUILD_INFO_SIZE),
+            geometries: memViewAlloc(cap * VK_AS_GEOMETRY_SIZE),
+            ranges: memViewAlloc(cap * VK_AS_BUILD_RANGE_SIZE),
+            rangePointers: memViewAlloc(cap * 8)
+        }
+    }
+
+    fun valid() r: Int {
+        if this.infos.isNull() || this.geometries.isNull() || this.ranges.isNull() || this.rangePointers.isNull() { return 0 }
+        return 1
+    }
+
+    fun full() r: Int {
+        if this.count >= this.capacity { return 1 }
+        return 0
+    }
+
+    fun reset() {
+        seen_vk_rt_zero_view(this.infos)
+        seen_vk_rt_zero_view(this.geometries)
+        seen_vk_rt_zero_view(this.ranges)
+        this.count = 0
+    }
+
+    // Releases the raw build blocks (not Seen objects; automatic drop does
+    // not own them). The batch is empty and invalid afterwards. Not named
+    // free: 0.23 treats a call to free() as dropping the receiver.
+    fun releaseBlocks() {
+        unsafe {
+            if not this.infos.isNull() { memViewFree(this.infos) }
+            if not this.geometries.isNull() { memViewFree(this.geometries) }
+            if not this.ranges.isNull() { memViewFree(this.ranges) }
+            if not this.rangePointers.isNull() { memViewFree(this.rangePointers) }
+        }
+        this.infos = memViewNull()
+        this.geometries = memViewNull()
+        this.ranges = memViewNull()
+        this.rangePointers = memViewNull()
+        this.count = 0
+    }
+
+    // Bottom-level build over one indexed triangle list.
+    fun addTriangles(dstAs: Int, vertexAddress: Int, vertexStride: Int, vertexCount: Int, indexAddress: Int, triangleCount: Int, scratchAddress: Int, flags: Int) r: Int {
+        if this.full() == 1 || triangleCount <= 0 || vertexCount <= 0 { return 0 }
+        let i = this.count
+        let geometry = this.geometries.slice(i * VK_AS_GEOMETRY_SIZE, VK_AS_GEOMETRY_SIZE)
+        seen_vk_rt_fill_triangles(geometry, vertexAddress, vertexStride, vertexCount - 1, indexAddress, 1)
+        seen_vk_rt_fill_build_info(this.infos.slice(i * VK_AS_BUILD_INFO_SIZE, VK_AS_BUILD_INFO_SIZE), VK_AS_TYPE_BOTTOM_LEVEL_KHR, flags, VK_BUILD_AS_MODE_BUILD_KHR, 0, dstAs, geometry.address, scratchAddress)
+        let range = this.ranges.slice(i * VK_AS_BUILD_RANGE_SIZE, VK_AS_BUILD_RANGE_SIZE)
+        range.storeI32(0, triangleCount)
+        this.rangePointers.storeI64(i * 8, range.address)
+        this.count = i + 1
+        return 1
+    }
+
+    // Top-level build (or refit when mode is UPDATE and srcAs is the old TLAS).
+    fun addInstances(dstAs: Int, srcAs: Int, mode: Int, instanceAddress: Int, instanceCount: Int, scratchAddress: Int, flags: Int) r: Int {
+        if this.full() == 1 { return 0 }
+        let i = this.count
+        let geometry = this.geometries.slice(i * VK_AS_GEOMETRY_SIZE, VK_AS_GEOMETRY_SIZE)
+        seen_vk_rt_fill_instances(geometry, instanceAddress)
+        seen_vk_rt_fill_build_info(this.infos.slice(i * VK_AS_BUILD_INFO_SIZE, VK_AS_BUILD_INFO_SIZE), VK_AS_TYPE_TOP_LEVEL_KHR, flags, mode, srcAs, dstAs, geometry.address, scratchAddress)
+        let range = this.ranges.slice(i * VK_AS_BUILD_RANGE_SIZE, VK_AS_BUILD_RANGE_SIZE)
+        range.storeI32(0, instanceCount)
+        this.rangePointers.storeI64(i * 8, range.address)
+        this.count = i + 1
+        return 1
+    }
+
+    fun record(cmdBuf: Int) r: Int {
+        if g_seen_vk_rt_enabled == 0 || cmdBuf == 0 || this.count == 0 { return 0 }
+        unsafe {
+            // infos, geometries and ranges hold this.count filled entries.
+            let build = transmute<SeenVkRtCmdBuildFn>(g_seen_vk_rt_fp_cmd_build)
+            let _ = build(cmdBuf, this.count, this.infos.address, this.rangePointers.address)
+        }
+        let recorded = this.count
+        this.reset()
+        return recorded
+    }
+}
+
+pub fun seen_vk_rt_zero_view(view: MemView) {
+    var offset = 0
+    while offset + 4 <= view.size {
+        view.storeI32(offset, 0)
+        offset = offset + 4
+    }
+}
+
+// ---- Instances --------------------------------------------------------------
+
+// Writes one VkAccelerationStructureInstanceKHR into dst from a column-major
+// 4x4 matrix stored as 16 floats in matrix (the engine's mat4 layout).
+pub fun seen_vk_rt_write_instance(dst: MemView, matrix: MemView, customIndex: Int, mask: Int, flags: Int, blasAddress: Int) {
+    // VkTransformMatrixKHR is 3 rows x 4 columns, row-major.
+    var row = 0
+    while row < 3 {
+        var col = 0
+        while col < 4 {
+            let value = matrix.loadF32((col * 4 + row) * 4)
+            dst.storeF32((row * 4 + col) * 4, value)
+            col = col + 1
+        }
+        row = row + 1
+    }
+    dst.storeI32(VK_AS_INSTANCE_CUSTOM_INDEX_MASK_OFFSET, (customIndex & 16777215) | ((mask & 255) * 16777216))
+    dst.storeI32(VK_AS_INSTANCE_SBT_FLAGS_OFFSET, (flags & 255) * 16777216)
+    dst.storeI64(VK_AS_INSTANCE_REFERENCE_OFFSET, blasAddress)
+}
+
+// Same, from an origin offset with identity rotation and unit scale.
+pub fun seen_vk_rt_write_instance_translation(dst: MemView, x: Float, y: Float, z: Float, customIndex: Int, mask: Int, flags: Int, blasAddress: Int) {
+    dst.storeF32(0, 1.0)
+    dst.storeF32(4, 0.0)
+    dst.storeF32(8, 0.0)
+    dst.storeF32(12, x)
+    dst.storeF32(16, 0.0)
+    dst.storeF32(20, 1.0)
+    dst.storeF32(24, 0.0)
+    dst.storeF32(28, y)
+    dst.storeF32(32, 0.0)
+    dst.storeF32(36, 0.0)
+    dst.storeF32(40, 1.0)
+    dst.storeF32(44, z)
+    dst.storeI32(VK_AS_INSTANCE_CUSTOM_INDEX_MASK_OFFSET, (customIndex & 16777215) | ((mask & 255) * 16777216))
+    dst.storeI32(VK_AS_INSTANCE_SBT_FLAGS_OFFSET, (flags & 255) * 16777216)
+    dst.storeI64(VK_AS_INSTANCE_REFERENCE_OFFSET, blasAddress)
+}
+
+// ---- Descriptors ------------------------------------------------------------
+//
+// AS barriers live in runtime_barriers.seen with the other barrier helpers.
+
+// Writes one acceleration structure into (set, binding).
+pub fun seen_vk_rt_update_descriptor_as(device: Int, set: Int, binding: Int, handle: Int) {
+    if device == 0 || set == 0 || handle == 0 { return }
+    unsafe {
+        let handles = rtAllocZeroedBlock(8)
+        let asWrite = rtAllocZeroedBlock(VK_WRITE_DESCRIPTOR_SET_AS_SIZE)
+        let write = rtAllocZeroedBlock(VK_WRITE_DESCRIPTOR_SET_SIZE)
+        if handles == 0 || asWrite == 0 || write == 0 {
+            if handles != 0 { seen_mem_free(handles) }
+            if asWrite != 0 { seen_mem_free(asWrite) }
+            if write != 0 { seen_mem_free(write) }
+            return
+        }
+        ptr_store(handles, handle)
+        seen_mem_store_i32(asWrite, 0, VK_ST_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR)
+        seen_mem_store_i32(asWrite, VK_WRITE_DESCRIPTOR_SET_AS_COUNT_OFFSET, 1)
+        ptr_store(asWrite + VK_WRITE_DESCRIPTOR_SET_AS_HANDLES_OFFSET, handles)
+        seen_mem_store_i32(write, 0, VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET)
+        ptr_store(write + VK_STRUCT_PNEXT_OFFSET, asWrite)
+        ptr_store(write + VK_WRITE_DESCRIPTOR_SET_DST_SET_OFFSET, set)
+        seen_mem_store_i32(write, VK_WRITE_DESCRIPTOR_SET_DST_BINDING_OFFSET, binding)
+        seen_mem_store_i32(write, VK_WRITE_DESCRIPTOR_SET_DESCRIPTOR_COUNT_OFFSET, 1)
+        seen_mem_store_i32(write, VK_WRITE_DESCRIPTOR_SET_DESCRIPTOR_TYPE_OFFSET, VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR)
+        vkUpdateDescriptorSets(device, 1, write, 0, 0)
+        seen_mem_free(write)
+        seen_mem_free(asWrite)
+        seen_mem_free(handles)
+    }
+}
+
+// Fills [offset, offset + size) of a buffer with a repeated 32-bit value.
+// The buffer needs TRANSFER_DST usage; size is a multiple of 4, or -1 for
+// VK_WHOLE_SIZE (the rest of the buffer).
+pub fun seen_vk_rt_cmd_fill_buffer(cmdBuf: Int, buffer: Int, offset: Int, size: Int, value: Int) {
+    if cmdBuf == 0 || buffer == 0 { return }
+    if size <= 0 && size != -1 { return }
+    unsafe { vkCmdFillBuffer(cmdBuf, buffer, offset, size, value) }
+}

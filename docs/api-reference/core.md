@@ -91,6 +91,9 @@ fun process() r: Result<Int, String> {
 }
 ```
 
+It may be used only where the enclosing function returns a `Result` with the
+same error type (`error[E_TRY_OPERATOR]` otherwise).
+
 ### Example
 
 ```seen
@@ -184,7 +187,7 @@ surface used by stdlib conversion code.
 ```seen
 let x: Int = 42
 let f = x as Float     // 42.0
-let s = x as String    // "42"
+let s = x.toString()   // "42"
 ```
 
 ## ToString Trait

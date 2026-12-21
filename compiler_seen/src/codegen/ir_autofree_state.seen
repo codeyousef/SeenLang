@@ -1,3 +1,16 @@
+import codegen.ir_codegen_global_state.{boxOwnedValueAsDynState}
+import typechecker.type_ref.{typeRefWithNull}
+import codegen.ir_module_function_identity.{moduleTypeIsCopyImpl}
+import codegen.ir_drop_glue.{dropNicheOfPayload}
+import codegen.ir_drop_glue.{dropNoteLentResult}
+import codegen.ir_drop_glue.{dropResultIsLent}
+import codegen.ir_expr_type_driver.{invokedFunctionTypeState}
+import codegen.ir_codegen_global_state.{getFunctionReturnTypeWithGlobalStateImpl}
+import codegen.ir_field_lookup_state.{getMethodReturnTypeState}
+import codegen.ir_string_collect.{typeNameListContainsImpl}
+import codegen.ir_codegen_global_state.{dynBoxSourceClassImpl}
+import codegen.ir_codegen_global_state.{dynBoxTargetTypeImpl}
+import codegen.ir_codegen_global_state.{findStructWithGlobalStateImpl}
 import codegen.ir_module_function_identity.{moduleMethodResultLentImpl, moduleMethodResultSpellingImpl, moduleRefParameterUsesInoutSlotImpl, takeModuleFunctionBindingRegistryImpl, restoreModuleFunctionBindingRegistryImpl}
 import typechecker.ownership_rules.{conventionResultIsWholeReceiver}
 import codegen.ir_binary_expr.{operatorMethodCallState}
@@ -6,7 +19,7 @@ import codegen.ir_module_function_identity.{moduleMethodReceiverAliasImpl, modul
 import codegen.ir_type_mapping.{isTopLevelNullableTypeImpl, normalizeDeclaredTypeNodeImpl, getFixedWidthScalarLlvmTypeImpl}
 import codegen.ir_link_gen.{isLinkTypeName}
 import codegen.ir_value_coercion.{emitSourceOptionBorrowedSnapshotImpl, emitSourceOptionNativeSnapshotImpl, emitSourceOptionAdoptNativeHeaderImpl, emitSourceOptionHeaderImpl}
-import codegen.ir_drop_glue.{dropSourceOptionIdentity, dropNicheNullableClassType, dropArrayElementsNeedWalk}
+import codegen.ir_drop_glue.{dropNullableDirectWordType, dropSourceOptionIdentity, dropNicheNullableClassType, dropArrayElementsNeedWalk}
 import codegen.ir_drop_glue.{dropOpenGenericReceiverStorage, dropOpenReceiverStorageOnlyInstance}
 import codegen.ir_drop_glue.{dropClassIndex, dropClassHasMethod, dropClassMethodReturnType, dropGlueSymbol}
 import typechecker.ownership_rules.{conventionForReceiver, functionNeverReturns, unresolvedBuiltinNeverReturns}
@@ -18,7 +31,9 @@ import typechecker.ownership_rules.{ownershipCastReadsAddress}
 import typechecker.ownership_rules.{ownershipTakeRestoredPlace, ownershipFieldPathText, disjointCopyExpression}
 import codegen.ir_drop_glue.{dropBorrowedCountSlot, dropRegisterBorrowedCountSlot, dropRegisterBorrowBindingSlot}
 import codegen.ir_module_function_identity.{moduleCopyParameterUsesInoutSlotImpl}
-import codegen.ir_expr_type_driver.{codegenOwnershipIntrinsicKind, inferExpressionTypeState, safeChainPlainState, safeChainReceiverExprState, safeChainPayloadTypeState, isSafeValueNodeState, safeLiftNullableTypeState, isSafeChainUnwrapState}
+import codegen.ir_string_collect.{typeIsSpelledImpl}
+import typechecker.ownership_rules.{nullableGuardNullLiteral}
+import codegen.ir_expr_type_driver.{conditionalArmPayloadTypeState, codegenOwnershipIntrinsicKind, inferExpressionTypeState, safeChainPlainState, safeChainReceiverExprState, safeChainPayloadTypeState, isSafeValueNodeState, safeLiftNullableTypeState, isSafeChainUnwrapState}
 import codegen.ir_drop_glue.{emitDropScopedClassPlace}
 import codegen.ir_struct_layout_state.{structLayoutGenerationState}
 import codegen.ir_drop_glue.{dropBindHierarchyDescriptors, dropHierarchyType, dropHierarchyDescriptorName, dropHierarchyConcreteName, dropHierarchyStorageDefinitionsFor}
@@ -55,7 +70,7 @@ import codegen.ir_decl_state_driver.{captureLateUserDeclareState, applyLateUserD
 import codegen.ir_value_coercion.{emitPoolFreeValueSlotCoreImpl, emitLlvmTypeAlignmentImpl, emitTypedInlineStorageFreeImpl, releaseTypedLiteralStorageImpl}
 import codegen.ir_optimization.{getNextRegFn, getNextBlockFn, narrowOptionMemberImpl, narrowIsNullLiteralImpl}
 import codegen.type_registry_core.{getPoolEligibleClassSizeReg, findStructReg}
-import codegen.ir_codegen_global_state.{getPreAllocatedVarsWithGlobalStateImpl, getPreAllocatedRegsWithGlobalStateImpl, getPreAllocatedVarCountWithGlobalStateImpl, getPreAllocatedVarNameWithGlobalStateImpl, getPreAllocatedVarTypeWithGlobalStateImpl, findActiveVariableIndexWithGlobalStateImpl, getGlobalStructNamesImpl, getGlobalStructSizesImpl, getGlobalStructLayoutsImpl, getGlobalStructFieldTypesImpl, getGlobalStructMethodNamesImpl, getGlobalStructMethodRetTypesImpl, getGlobalStructFieldNamesImpl, getStringConstantPrefixWithGlobalStateImpl, getBoundedActiveVarCountWithGlobalStateImpl}
+import codegen.ir_codegen_global_state.{getPreAllocatedVarsWithGlobalStateImpl, getPreAllocatedRegsWithGlobalStateImpl, getPreAllocatedVarCountWithGlobalStateImpl, getPreAllocatedVarNameWithGlobalStateImpl, getPreAllocatedVarTypeWithGlobalStateImpl, findActiveVariableIndexWithGlobalStateImpl, getGlobalStructNamesImpl, getGlobalStructSizesImpl, getGlobalStructLayoutsImpl, getGlobalStructFieldTypesImpl, getGlobalStructMethodRetTypesImpl, getGlobalStructFieldNamesImpl, getStringConstantPrefixWithGlobalStateImpl, getBoundedActiveVarCountWithGlobalStateImpl}
 import codegen.ir_codegen_feature_state.{getFeatureReprCClassNamesImpl, getFeatureCResourceClassesImpl, getFeatureCResourceDestructorsImpl, getFeatureRegBoxImpl, getFeatureBlockBoxImpl, getFeatureEnumTypeNamesImpl, getFeatureUnionTypesImpl, getFeatureInheritanceChildNamesImpl, getFeatureInheritanceParentNamesImpl, appendFeatureGeneratedDefinitionImpl, getFeatureGeneratedDefinitionsImpl, getFeatureGeneratedDefinitionsLengthImpl, getFeatureInsideUnsafeImpl, getFeatureEnumVariantNamesImpl, getFeatureEnumVariantCountImpl}
 import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, lowerOwningExpression, inferLoweredExpressionType}
 import codegen.ir_function_state.{getCurrentFunctionEmissionStateImpl}
@@ -678,6 +693,24 @@ fun dropTakeValueReferenceState(output: StringBuilder, typeName: String,
     if dropValueClaimGroupTemp(output, valueReg, typeName) { return true }
     return dropEmitValueReferenceState(output, typeName, valueReg,
         true, inlineAddress)
+}
+
+// A value that becomes a trait object a place owns (boxOwnedValueAsDynState).
+// An immutable object is shared: the trait object keeps a count of its own,
+// taken over from a fresh value and added for a named one.
+fun dropBoxOwnedAsDynState(output: StringBuilder, targetType: String,
+    valueType: String, valueReg: String) r: String {
+    if dynBoxSourceClassImpl(targetType, valueType) != "" {
+        dropKeepDynObjectState(output, valueType, valueReg)
+    }
+    return boxOwnedValueAsDynState(output, targetType, valueType, valueReg)
+}
+
+fun dropKeepDynObjectState(output: StringBuilder, valueType: String, valueReg: String) r: Void {
+    if not dropUsesMemberwiseCopyState(valueType) { return }
+    if not dropTakeValueReferenceState(output, valueType, valueReg, false) {
+        abort("error[E_VALUE_REFERENCE_TRACKING]: cannot keep the object of a trait object")
+    }
 }
 
 // Activation gate for owning sinks. Semantic Value proof alone is not
@@ -1449,8 +1482,7 @@ fun dropOwnableMapDefaultTypeState(defaultType: String) r: Bool {
         dropOwnsInlineDataState(defaultType) or
         dropKindOfTypeState(defaultType) == 0 or
         mapTypeState(defaultType) != "i64" { return false }
-    return ownershipTypeIsCopy(genericAggregateRegistryImpl(),
-        g_moduleFunctionOwner, defaultType) != 1
+    return not moduleTypeIsCopyImpl(defaultType)
 }
 
 fun dropOwnNativeMapDefaultState(output: StringBuilder, policy: Int,
@@ -2025,7 +2057,7 @@ fun dropMoveOutOfExprCtxDepthState(ctx: CodegenLoweringContext,
     if not dropGlueActive() { return }
     if depth > 256 { abort("error[E_DROP_ANALYSIS_LIMIT]: cast move nesting limit") }
     // Reading an address never moves the operand (ownership_rules).
-    if ownershipCastReadsAddress(expr) { return }
+    if ownershipCastReadsAddress(expr) or expr.provenValue { return }
     if expr.kind == "Cast" and expr.operands.length() > 0 {
         dropMoveOutOfExprCtxDepthState(ctx, expr.operands[0], depth + 1)
         return
@@ -2290,7 +2322,7 @@ fun dropMethodCallReturnsOwnerState(ctx: CodegenLoweringContext,
         // Native maps and lists hand over the runtime's raw nullable box of
         // the element (V?), the shape their lookups are typed with.
         return typeArgs.length() > 0 and
-            resultType == typeArgs[typeArgs.length() - 1] + "?"
+            resultType == typeRefWithNull(typeArgs[typeArgs.length() - 1])
     }
     if receiverType == "String" { return methodName == "split" }
     if receiverType == "" or receiverType.contains("?") { return false }
@@ -2411,12 +2443,17 @@ fun dropFunctionValueTypeState(typeName: String) r: Bool {
 
 fun dropOwnsNullableViewHeaderStateImpl(ctx: CodegenLoweringContext,
     expr: ParserExpressionNode, bindingTypes: Bool, depth: Int) r: Bool {
-    if depth >= 256 { abort("error[E_DROP_ANALYSIS_LIMIT]: nullable view nesting limit"); return true }
-    if ownershipCastReadsAddress(expr) { return false }
-    // A niche `C?` (0.24 WP-7) borrows as its bare handle: no header.
-    if dropNicheNullableClassType(inferLoweredExpressionType(ctx, expr)) != "" {
+    if not dropOwnsNullableViewHeaderStateBody(ctx, expr, bindingTypes, depth) {
         return false
     }
+    // A niche `C?` (0.24 WP-7) borrows as its bare handle: no header.
+    return dropNicheNullableClassType(inferLoweredExpressionType(ctx, expr)) == ""
+}
+
+fun dropOwnsNullableViewHeaderStateBody(ctx: CodegenLoweringContext,
+    expr: ParserExpressionNode, bindingTypes: Bool, depth: Int) r: Bool {
+    if depth >= 256 { abort("error[E_DROP_ANALYSIS_LIMIT]: nullable view nesting limit"); return true }
+    if ownershipCastReadsAddress(expr) { return false }
     let viewKind = expr.kind
     if viewKind == "Cast" or viewKind == "Await" or viewKind == "TryPropagate" or
         viewKind == "Elvis" or viewKind == "NullCoalesce" {
@@ -2471,7 +2508,7 @@ fun dropOwnsNullableViewHeaderStateImpl(ctx: CodegenLoweringContext,
     }
     let argument = expr.arguments[0]
     let argumentType = inferLoweredExpressionType(ctx, argument)
-    if ownershipTypeIsCopy(genericAggregateRegistryImpl(), g_moduleFunctionOwner, argumentType) == 1 { return false }
+    if moduleTypeIsCopyImpl(argumentType) { return false }
     // A Link is a checked handle word: Some(link) copies it, so the header is
     // an owner, never a view of the link's binding.
     if isLinkTypeName(argumentType) { return false }
@@ -2577,10 +2614,10 @@ fun dropSnapshotNullableHeaderState(output: StringBuilder,
         return emitSourceOptionBorrowedSnapshotImpl(output,
             sourceReg, mapTypeState(physicalPayload), getDataTypeSizeState(physicalPayload),
             isDataTypeState(physicalPayload), isLinkTypeName(physicalPayload) or
-                dropNicheNullableClassType(physicalPayload + "?") != "")
+                dropNicheOfPayload(physicalPayload) != "")
     }
     // A niche `C?` view (0.24 WP-7) is the borrowed handle word itself.
-    if dropNicheNullableClassType(payload + "?") != "" { return sourceReg }
+    if dropNicheOfPayload(payload) != "" { return sourceReg }
     return emitBorrowedNullableHeaderSnapshotCoreImpl(output,
         sourceReg, mapTypeState(payload), getDataTypeSizeState(payload), isDataTypeState(payload))
 }
@@ -2608,7 +2645,7 @@ fun dropWrapNativeHeaderAsSourceOptionState(output: StringBuilder,
     }
     let inner = dropSnapshotNullableHeaderState(output, ownershipNullableHeaderTypeFor(payload), sourceReg)
     var present = ""
-    if inner == sourceReg or dropNicheNullableClassType(payload + "?") != "" {
+    if inner == sourceReg or dropNicheOfPayload(payload) != "" {
         // A niche handle (0.24 WP-7) is present exactly when it is not 0.
         present = getNextRegFn(getFeatureRegBoxImpl())
         output.append("  " + present + " = icmp ne i64 " + inner + ", 0\n")
@@ -2656,8 +2693,17 @@ fun dropSnapshotNullableHeaderFromState(output: StringBuilder,
 fun dropParkIndexedSnapshotTempState(ctx: CodegenLoweringContext,
     baseExpr: ParserExpressionNode, arrayReg: String)
     r: Void {
-    if not dropGlueActive() or not arrayReg.startsWith("%") or
-        baseExpr.kind != "MethodCall" or baseExpr.arguments.length() != 0 or
+    if not dropGlueActive() or not arrayReg.startsWith("%") { return }
+    let baseType = inferLoweredExpressionType(ctx, baseExpr)
+    if baseExpr.callee != "keys" and baseExpr.callee != "values" {
+        // `make()[0]`: an element is copied or read within the statement
+        // (the checker rejects keeping a borrow of one, E_BORROW_ESCAPES).
+        if dropFreshOwnerTemporaryState(ctx, baseExpr, baseType) {
+            dropParkTemporaryReceiverState(arrayReg, baseType)
+        }
+        return
+    }
+    if baseExpr.kind != "MethodCall" or baseExpr.arguments.length() != 0 or
         (baseExpr.callee != "keys" and baseExpr.callee != "values") { return }
     if not dropMethodCallReturnsOwnerState(ctx, baseExpr, false) { return }
     let arrayType = inferLoweredExpressionType(ctx, baseExpr)
@@ -2703,10 +2749,14 @@ fun dropTakeNullableHeaderBindingState(output: StringBuilder,
 // inherit a same-named free function's result ownership metadata.
 fun dropFunctionValueReturnsBorrowState(expr: ParserExpressionNode,
     varNames: Array<String>, varTypes: Array<String>) r: Bool {
-    if expr.kind != "Call" { return false }
-    let binding = findActiveVariableIndexWithGlobalStateImpl(varNames, expr.callee)
-    if binding < 0 or binding >= varTypes.length() { return false }
-    let signature = parseTypeRef(moduleMethodReceiverAliasImpl(varTypes[binding]), 0, 0, "")
+    var spelling = invokedFunctionTypeState(expr, varNames, varTypes)
+    if spelling == "" {
+        if expr.kind != "Call" { return false }
+        let binding = findActiveVariableIndexWithGlobalStateImpl(varNames, expr.callee)
+        if binding < 0 or binding >= varTypes.length() { return false }
+        spelling = moduleMethodReceiverAliasImpl(varTypes[binding])
+    }
+    let signature = parseTypeRef(spelling, 0, 0, "")
     defer { signature.free() }
     if not signature.valid or signature.kind != "function" or
         signature.arguments.length() == 0 { return false }
@@ -2766,11 +2816,13 @@ fun dropInitializerShapeTypedState(ctx: CodegenLoweringContext,
     // A cast that reads an address never owns.
     if kind == "Cast" and expr.operands.length() > 0 {
         if ownershipCastReadsAddress(expr) or dropCastIsHandleViewState(ctx, expr) { return 0 }
+        if castBoxesValueState(ctx, expr) { return 1 }
         return dropInitializerShapeTypedState(ctx, expr.operands[0], bindingTypes)
     }
     if kind == "WhenExpression" or kind == "IfExpression" {
         let branchType = inferLoweredExpressionType(ctx, expr)
         if branchType == "String" or dropUsesMemberwiseCopyState(branchType) { return 1 }
+        if conditionalBoxesArmState(ctx, expr, branchType) { return 1 }
         return dropBranchInitializerShapeState(ctx, expr, bindingTypes, 0)
     }
     if kind == "TryPropagate" and expr.operands.length() > 0 {
@@ -2834,6 +2886,11 @@ fun dropInitializerShapeTypedState(ctx: CodegenLoweringContext,
     // of the local is a no-op, not a free of a borrow.
     if narrowIsNullLiteralImpl(expr) { return 1 }
     if kind == "MethodCall" {
+        if invokedFunctionTypeState(expr, getSharedCodegenState().varNames, getSharedCodegenState().varTypes) != "" {
+            if dropFunctionValueReturnsBorrowState(expr, getSharedCodegenState().varNames,
+                getSharedCodegenState().varTypes) { return 0 }
+            return 1
+        }
         if dropMethodCallReturnsOwnerState(ctx, expr, true) {
             return 1
         }
@@ -2877,14 +2934,77 @@ fun dropSafeValueBoxKindState(ctx: CodegenLoweringContext,
     return dropSafeValueBoxKindForState(ctx, plain, inferLoweredExpressionType(ctx, plain))
 }
 
+fun conditionalTypeIsNullableState(typeName: String) r: Bool {
+    return isTopLevelNullableTypeImpl(typeName) or typeIsSpelledImpl(typeName, "Option") or
+        typeIsSpelledImpl(typeName, "Optional")
+}
+
+// Whether a `T?` is a box of its own: not a class handle, a link or another
+// nullable word.
+fun nullableTypeIsBoxedState(typeName: String) r: Bool {
+    return isTopLevelNullableTypeImpl(typeName) and not isLinkTypeName(typeName) and
+        not dropNullableDirectWordType(typeName) and
+        dropNicheNullableClassType(typeName) == ""
+}
+
+// Whether an arm of an if or when expression becomes a fresh box of the
+// nullable result (lowerConditionalArmState): the result is then an owner.
+fun conditionalBoxesArmState(ctx: CodegenLoweringContext,
+    expr: ParserExpressionNode, resultType: String) r: Bool {
+
+    if not nullableTypeIsBoxedState(resultType) { return false }
+    let count = initializerArmCount(expr)
+    var index = 0
+    while index < count {
+        let arm = initializerArmAt(expr, index)
+        if not initializerArmDiverges(arm) and arm.kind != "PatternArm" and
+            not nullableGuardNullLiteral(arm) {
+            let armType: String = inferLoweredExpressionType(ctx, arm)
+            if armType != "" and armType != "Unknown" and
+                (not conditionalTypeIsNullableState(armType) or
+                    conditionalArmPayloadTypeState(expr, index, armType,
+                        getSharedCodegenState().varNames, getSharedCodegenState().varTypes) != "") {
+                return true
+            }
+        }
+        index = index + 1
+    }
+    return false
+}
+
+// `A{} as dyn T`: the object moves into a new trait object.
+fun castMakesTraitObjectState(ctx: CodegenLoweringContext, expr: ParserExpressionNode) r: Bool {
+    if expr.kind != "Cast" or expr.operands.length() == 0 or
+        dynBoxTargetTypeImpl(expr.literalValue) == "" { return false }
+    var source: String = inferLoweredExpressionType(ctx, expr.operands[0])
+    // `found as dyn T?` of a `C?`: null stays null.
+    if source.endsWith("?") and isTopLevelNullableTypeImpl(expr.literalValue) { source = dropNicheNullableClassType(source) }
+    return dynBoxSourceClassImpl(expr.literalValue, source) != ""
+}
+
+// `5 as Int?`: the cast value is a fresh box.
+fun castBoxesValueState(ctx: CodegenLoweringContext, expr: ParserExpressionNode) r: Bool {
+    if castMakesTraitObjectState(ctx, expr) { return true }
+    if expr.kind != "Cast" or expr.operands.length() == 0 or
+        not nullableTypeIsBoxedState(expr.literalValue) or
+        nullableGuardNullLiteral(expr.operands[0]) { return false }
+    let sourceType: String = inferLoweredExpressionType(ctx, expr.operands[0])
+    return sourceType != "" and sourceType != "Unknown" and
+        not conditionalTypeIsNullableState(sourceType)
+}
+
 // A non-Copy branch result owns only when every value-producing arm
 // transfers an owner. The selected arm performs the move, so the merged
 // result is fresh rather than another named-source move.
 fun dropBranchInitializerShapeState(ctx: CodegenLoweringContext,
     expr: ParserExpressionNode, bindingTypes: Bool, depth: Int) r: Int {
     if depth > 256 { abort("error[E_DROP_ANALYSIS_LIMIT]: branch result nesting limit") }
+    // Null owns nothing and needs no release.
+    if depth > 0 and nullableGuardNullLiteral(expr) { return 1 }
     if expr.kind == "IfExpression" {
         if expr.operands.length() < 3 { return 0 }
+        if nullableGuardNullLiteral(expr.operands[1]) and
+            nullableGuardNullLiteral(expr.operands[2]) { return 0 }
         if dropBranchInitializerShapeState(ctx, expr.operands[1], bindingTypes, depth + 1) == 0 { return 0 }
         if dropBranchInitializerShapeState(ctx, expr.operands[2], bindingTypes, depth + 1) == 0 { return 0 }
         return 1
@@ -2989,6 +3109,7 @@ fun dropOwningInitializerShapeState(ctx: CodegenLoweringContext,
     if depth > 256 { abort("error[E_DROP_ANALYSIS_LIMIT]: cast result nesting limit") }
     if ownershipCastReadsAddress(expr) { return 0 }
     if dropCastIsHandleViewState(ctx, expr) { return 0 }
+    if castBoxesValueState(ctx, expr) { return 1 }
     if expr.kind == "Cast" and expr.operands.length() > 0 {
         return dropOwningInitializerShapeState(ctx, expr.operands[0],
             depth + 1)
@@ -3190,6 +3311,7 @@ fun dropCopyParameterExprEffectsState(expr: ParserExpressionNode,
             let binding = findActiveVariableIndexWithGlobalStateImpl(varNames, expr.callee)
             if binding >= 0 and binding < varTypes.length() { callbackType = varTypes[binding] }
         } else {
+            callbackType = invokedFunctionTypeState(expr, varNames, varTypes)
             var receiverType = ""
             if expr.operands.length() > 0 {
                 receiverType = inferExpressionTypeState(expr.operands[0], varNames, varTypes, Array<String>())
@@ -3664,6 +3786,15 @@ fun dropOpenReceiverConsumesState(expr: ParserExpressionNode,
     if expr.callee == "free" and declaration < 0 { return headerFree }
     return dropOpenReceiverCanonicalOwnsState(canonical)
 }
+// A call that stops the program: 1 ends its block itself (the built-in
+// abort and panic), 2 is a function that never returns, 0 any other.
+fun callStopsProgramState(expr: ParserExpressionNode) r: Int {
+    if not dropOpenReceiverStopsState(expr, "") { return 0 }
+    let registry = takeModuleFunctionBindingRegistryImpl()
+    let declaration = registry.lookupCallableIndex(g_moduleFunctionOwner, expr.callee)
+    restoreModuleFunctionBindingRegistryImpl(registry)
+    return if declaration < 0 { 1 } else { 2 }
+}
 fun dropOpenReceiverStopsState(expr: ParserExpressionNode, shadowed: String) r: Bool {
     if expr.kind != "Call" or shadowed.contains("|" + expr.callee + "|") { return false }
     // The registry leaves its global for the lookups (they read only it).
@@ -3786,7 +3917,7 @@ fun dropOpenReceiverHeaderFreeState(fn: FunctionNode, receiverType: String) r: B
         if not names[f].startsWith("@") {
             let kind = dropKindOfTypeState(types[f])
             if kind != 0 or types[f] == "String" { required = required + names[f] + "|" }
-            else if ownershipTypeIsCopy(genericAggregateRegistryImpl(), g_moduleFunctionOwner, types[f]) != 1 {
+            else if not moduleTypeIsCopyImpl(types[f]) {
                 return false
             }
         }
@@ -4040,6 +4171,7 @@ fun dropValueReplacesOwnerState(ctx: CodegenLoweringContext,
 
     if depth > 256 { abort("error[E_DROP_ANALYSIS_LIMIT]: cast store nesting limit") }
     if dropCastIsHandleViewState(ctx, valueExpr) { return false }
+    if castBoxesValueState(ctx, valueExpr) { return true }
     if valueExpr.kind == "Cast" and valueExpr.operands.length() > 0 {
         return dropValueReplacesOwnerState(ctx, valueExpr.operands[0],
             depth + 1)
@@ -4321,6 +4453,7 @@ fun emitDropIfReplacedState(output: StringBuilder, typeName: String,
     output.append("  br i1 " + sameReg + ", label %" + doneLabel +
         ", label %" + dropLabel + "\n")
     output.append(dropLabel + ":\n")
+    dropEnsureGlueState(typeName)
     emitDropValue(output, typeName, oldReg)
     output.append("  br label %" + doneLabel + "\n")
     output.append(doneLabel + ":\n")
@@ -4462,9 +4595,17 @@ fun dropCalleeReturnsBorrowState(funcName: String) r: Bool {
 // consuming convention mark, or a free/drop/into*/take*/unwrap*/expect*
 // operation. Unknown methods are treated as consuming.
 fun dropMethodMayConsumeReceiverState(receiverType: String, methodName: String) r: Bool {
-    if methodName == "free" or methodName == "drop" or methodName.startsWith("into") or
-        methodName.startsWith("take") or methodName.startsWith("unwrap") or
-        methodName.startsWith("expect") { return true }
+    if methodName == "free" or methodName == "drop" { return true }
+    // A class of the program says so by its receiver's convention. The names
+    // speak for the rest, except takeOk and takeErr: they empty a Result and
+    // leave its storage to the caller.
+    if methodName.startsWith("into") or methodName.startsWith("take") or
+        methodName.startsWith("unwrap") or methodName.startsWith("expect") {
+        if dropReceiverHoldsPayloadState(receiverType) {
+            return methodName != "takeOk" and methodName != "takeErr"
+        }
+        if not dropStringClassHasSeenMethods(receiverType) { return true }
+    }
     var owner = receiverType
     if owner.contains("::") and not owner.contains("<") { owner = dropPhysicalType(owner) }
     let genericStart = owner.indexOf("<")
@@ -4475,30 +4616,13 @@ fun dropMethodMayConsumeReceiverState(receiverType: String, methodName: String) 
     return implMethodSymbol != "" and hasConventionMarkImpl("ownrecv!" + implMethodSymbol)
 }
 
-// A fresh owned call result used only as a method receiver
-// (`make().count()`, `fresh().insert(k, v)`) is a statement temporary: it is
-// destroyed at the end of the statement unless the method consumes it.
-// Restricted to class and native collection receivers and to scalar or Void
-// results, which cannot borrow from the temporary.
-fun dropTemporaryReceiverDropsState(receiverType: String, methodName: String,
-    resultType: String) r: Bool {
-    if not dropGlueActive() or receiverType == "" or receiverType.endsWith("?") { return false }
-    if receiverType.startsWith("dyn ") { return false }
-    // A fresh Value result is already parked in the Value ledger by its
-    // producer (dropValueNoteProducedState); parking it again released
-    // `previous().getLine()`'s token twice.
-    if dropUsesMemberwiseCopyState(receiverType) { return false }
-    let kind = dropKindOfTypeState(receiverType)
-    if kind != 1 and kind != 2 and kind != 5 and kind != 6 and kind != 7 and kind != 8 { return false }
-    if dropMethodMayConsumeReceiverState(receiverType, methodName) { return false }
-    return dropResultCannotBorrowState(resultType)
-}
-
 // Park a fresh receiver (`make().length()`) as a statement temporary. The
 // ledger stores handle words: a receiver lowered as a pointer (Array, Map)
 // is converted to its i64 word first, as every other parked handle is.
 fun dropParkTemporaryReceiverState(receiverReg: String, receiverType: String)
     r: Void {
+    // A selection already lent its arms: they own what it reads.
+    if ifBorrowedSelectionResultImpl(receiverReg) { return }
     dropEnsureGlueState(receiverType)
     var handle = receiverReg
     if receiverReg.startsWith("%") and mapTypeState(receiverType) == "ptr" {
@@ -4509,41 +4633,102 @@ fun dropParkTemporaryReceiverState(receiverReg: String, receiverType: String)
     dropRegisterOwnedHandleTemp(getSharedCodegenState().output, handle, receiverType)
 }
 
+// An expression that makes its own owner: a literal, a call, `await`, `?`,
+// an operator of a class, or a cast over one of them. A selection (`if`,
+// `when`, `?:`) is not: lent to a reader, its arms park themselves.
+fun dropFreshProducerState(ctx: CodegenLoweringContext,
+    expr: ParserExpressionNode) r: Bool {
+    let kind = expr.kind
+    if kind == "Cast" and expr.operands.length() > 0 {
+        if ownershipCastReadsAddress(expr) or dropCastIsHandleViewState(ctx, expr) { return false }
+        // `A{} as dyn T` read in place was parked by its own lowering.
+        if castMakesTraitObjectState(ctx, expr) { return false }
+        if castBoxesValueState(ctx, expr) { return true }
+        return dropFreshProducerState(ctx, expr.operands[0])
+    }
+    if kind != "Call" and kind != "MethodCall" and kind != "StructLiteral" and
+        kind != "ArrayLiteral" and kind != "Await" and kind != "TryPropagate" and
+        not dropIsOperatorCallState(ctx, expr) { return false }
+    // A link dereference (`__seen_link_deref`) and other internal calls
+    // yield a borrowed view of an existing owner.
+    if expr.callee.startsWith("__") { return false }
+    return dropInitializerShapeState(ctx, expr) == 1
+}
+
+// A value nobody else owns, of a type its own producer does not park (a
+// Value, an inline struct and a nullable header are parked by theirs): read
+// within the statement, it is a statement temporary.
+fun dropFreshOwnerTemporaryState(ctx: CodegenLoweringContext,
+    expr: ParserExpressionNode, typeName: String) r: Bool {
+    if not dropGlueActive() or typeName == "" { return false }
+    if typeName.endsWith("?") { return dropFreshNullableBoxState(ctx, expr, typeName) }
+    if dropUsesMemberwiseCopyState(typeName) or isInlineDataStructState(typeName) { return false }
+    let kind = dropKindOfTypeState(typeName)
+    if kind == 0 or kind == 9 or kind == 10 { return false }
+    if kind == 4 and dropOwnsNullableViewHeaderState(ctx, expr) { return false }
+    return dropFreshProducerState(ctx, expr)
+}
+
+// A payload every consumer that keeps it copies or counts for itself: the
+// box it was read from may be released once the statement ends.
+fun dropPayloadIsCopiedState(payload: String) r: Bool {
+    if payload == "String" or dropResultCannotBorrowState(payload) or
+        dropUsesMemberwiseCopyState(payload) or dropStringTypeIsEnum(payload) { return true }
+    return isInlineDataStructState(payload) and dropKindOfTypeState(payload) == 0
+}
+
+// Whether a fresh receiver of the method call `expr` may be released when
+// the statement ends: the method does not consume it and the result keeps
+// nothing of it. readsWithinStatement: the consumer only reads the result.
+fun dropReceiverEndsWithStatementState(ctx: CodegenLoweringContext,
+    expr: ParserExpressionNode, receiverType: String, readsWithinStatement: Bool) r: Bool {
+    let resultType = inferLoweredExpressionType(ctx, expr)
+    if dropReceiverHoldsPayloadState(receiverType) and dropPayloadExtractionCallState(expr) {
+        return readsWithinStatement or (resultType != "" and dropPayloadIsCopiedState(resultType))
+    }
+    if dropMethodMayConsumeReceiverState(receiverType, expr.callee) { return false }
+    if dropPayloadIsCopiedState(resultType) { return true }
+    // A fluent method hands back the receiver itself.
+    if conventionResultIsWholeReceiver(moduleReceiverMethodIdentityImpl(receiverType, expr.callee)) { return false }
+    // When the consumer only reads this call's borrowed result within the
+    // statement (for example `(mgc2(i)).get().n`), the fresh receiver can be
+    // released when the statement ends.
+    if readsWithinStatement and dropKindOfTypeState(receiverType) > 0 { return true }
+    // A method of a Seen class says by its convention whether the result is
+    // lent; an owner it returns holds nothing borrowed.
+    return dropKindOfTypeState(receiverType) > 0 and
+        dropMethodCallReturnsOwnerState(ctx, expr, true)
+}
+
+// `T?`, Option<T> and Result<T, E>: `unwrap`, `expect` and their kin read
+// the payload (the checker renames a consuming extraction).
+fun dropReceiverHoldsPayloadState(receiverType: String) r: Bool {
+    return receiverType.endsWith("?") or
+        genericAggregateIsTrustedResultImpl(receiverType, g_moduleFunctionOwner) or
+        (genericAggregateOwnedOptionPayloadImpl(receiverType, g_moduleFunctionOwner) != "" and
+            not isLinkTypeName(receiverType))
+}
+
 // A fresh owned class value whose field is read (`make(k).n`,
 // `maker.make(k).items`) is a statement temporary, as a fresh receiver is
-// (dropTemporaryReceiverDropsState): the checker already rejects a binding
+// (dropReceiverEndsWithStatementState): the checker already rejects a binding
 // that would outlive it (E_BORROW_ESCAPES). Restricted to heap classes, so
 // the temporary's glue is the class glue a let-bound owner would get.
 fun dropFreshFieldReceiverState(ctx: CodegenLoweringContext,
     receiverExpr: ParserExpressionNode, receiverType: String) r: Bool {
     if not dropGlueActive() or receiverType == "" or receiverType.endsWith("?") { return false }
     if receiverType.startsWith("dyn ") { return false }
-    if receiverExpr.kind != "Call" and receiverExpr.kind != "MethodCall" and
-        receiverExpr.kind != "StructLiteral" and
-        not dropIsOperatorCallState(ctx, receiverExpr) { return false }
-    // A link dereference (`__seen_link_deref`) and other internal calls
-    // yield a borrowed view of an existing owner.
-    if receiverExpr.callee.startsWith("__") { return false }
-    // A fresh Value result is already parked by its producer.
-    if dropUsesMemberwiseCopyState(receiverType) or isInlineDataStructState(receiverType) { return false }
-    if dropKindOfTypeState(receiverType) != 1 { return false }
-    return dropInitializerShapeState(ctx, receiverExpr) == 1
+    let kind = dropKindOfTypeState(receiverType)
+    if kind != 1 and kind != 3 { return false }
+    return dropFreshOwnerTemporaryState(ctx, receiverExpr, receiverType)
 }
 
 // The fallback of a `?:` whose result is only read within the statement, when
 // it is a fresh class object, Array or native collection of its own.
 fun dropFreshFallbackState(ctx: CodegenLoweringContext,
     fallback: ParserExpressionNode, fallbackType: String) r: Bool {
-    if dropFreshFieldReceiverState(ctx, fallback, fallbackType) { return true }
-    if not dropGlueActive() or fallbackType == "" or fallbackType.endsWith("?") or
-        fallbackType.startsWith("dyn ") { return false }
-    if fallback.kind != "Call" and fallback.kind != "MethodCall" and
-        fallback.kind != "ArrayLiteral" { return false }
-    if fallback.callee.startsWith("__") or dropUsesMemberwiseCopyState(fallbackType) or
-        isInlineDataStructState(fallbackType) { return false }
-    let kind = dropKindOfTypeState(fallbackType)
-    if kind != 2 and kind != 5 and kind != 6 and kind != 7 and kind != 8 { return false }
-    return dropInitializerShapeState(ctx, fallback) == 1
+    return not fallbackType.endsWith("?") and
+        dropFreshOwnerTemporaryState(ctx, fallback, fallbackType)
 }
 
 // `make(k)?.n`: a fresh owned `T?` (an Option box of a heap class) whose
@@ -4565,11 +4750,16 @@ fun dropFreshNullableFieldReceiverState(ctx: CodegenLoweringContext,
 fun dropFreshNullableBoxState(ctx: CodegenLoweringContext,
     receiverExpr: ParserExpressionNode, receiverType: String) r: Bool {
     if not dropGlueActive() or not receiverType.endsWith("?") { return false }
+    // Its own lowering parks it (emitObjectAsDynState).
+    if castMakesTraitObjectState(ctx, receiverExpr) { return false }
     // A `?.` chain value boxed with its payload (dropSafeValueBoxKindState 1)
     // is such a box too, and so is a nullable `?:` whose every arm is one
     // (dropNullableElvisFreshState).
     if receiverExpr.kind != "Call" and receiverExpr.kind != "MethodCall" and
+        not dropFreshProducerState(ctx, receiverExpr) and
         not isSafeValueNodeState(receiverExpr) and
+        receiverExpr.kind != "IfExpression" and receiverExpr.kind != "WhenExpression" and
+        not castBoxesValueState(ctx, receiverExpr) and
         not dropNullableElvisResultState(ctx, receiverExpr) { return false }
     if receiverExpr.callee.startsWith("__") { return false }
     if dropOwnsNullableViewHeaderState(ctx, receiverExpr) { return false }
@@ -4577,11 +4767,9 @@ fun dropFreshNullableBoxState(ctx: CodegenLoweringContext,
     if dropKindOfTypeState(receiverType) != 4 and
         dropNicheNullableClassType(receiverType) == "" { return false }
     let payload = receiverType.substring(0, receiverType.length() - 1)
-    if dropUsesMemberwiseCopyState(payload) or isInlineDataStructState(payload) { return false }
-    let payloadKind = dropKindOfTypeState(payload)
-    // A scalar payload (`Int?`) owns nothing: its box glue frees the box.
-    if payload != "String" and payloadKind != 1 and payloadKind != 2 and
-        not (payload != "" and dropResultCannotBorrowState(payload)) { return false }
+    // A payload that owns nothing (`Int?`, an enum) leaves its glue only the
+    // box to free.
+    if payload == "" or (dropKindOfTypeState(payload) == 0 and not dropPayloadIsCopiedState(payload)) { return false }
     return dropInitializerShapeState(ctx, receiverExpr) == 1
 }
 
@@ -4599,7 +4787,37 @@ fun dropNullableElvisResultState(ctx: CodegenLoweringContext,
 fun dropNullableElvisArmFreshState(ctx: CodegenLoweringContext,
     arm: ParserExpressionNode) r: Bool {
     if narrowIsNullLiteralImpl(arm) { return true }
+    // A selection with a named arm lends it, or moves it for an owner.
+    if not dropSelectionArmsFreshState(ctx, arm, 0) { return false }
     return dropFreshNullableBoxState(ctx, arm, inferLoweredExpressionType(ctx, arm))
+}
+
+// False for an `if`/`when` with an arm somebody else owns.
+fun dropSelectionArmsFreshState(ctx: CodegenLoweringContext,
+    expr: ParserExpressionNode, depth: Int) r: Bool {
+    if depth > 256 { abort("error[E_DROP_ANALYSIS_LIMIT]: selection nesting limit") }
+    if not dropIsSelectionState(expr) { return true }
+    let count = initializerArmCount(expr)
+    var index = 0
+    while index < count {
+        let arm = initializerArmAt(expr, index)
+        if not initializerArmDiverges(arm) and arm.kind != "PatternArm" and
+            not nullableGuardNullLiteral(arm) {
+            if dropIsSelectionState(arm) {
+                if not dropSelectionArmsFreshState(ctx, arm, depth + 1) { return false }
+            } else if dropInitializerShapeState(ctx, arm) != 1 {
+                // A number or a String arm is boxed for the result.
+                let armType: String = inferLoweredExpressionType(ctx, arm)
+                if armType.endsWith("?") or not dropPayloadIsCopiedState(armType) { return false }
+            }
+        }
+        index = index + 1
+    }
+    return true
+}
+
+fun dropIsSelectionState(expr: ParserExpressionNode) r: Bool {
+    return expr.kind == "IfExpression" or expr.kind == "WhenExpression"
 }
 
 // A nullable `?:` whose every arm is fresh (`find(a) ?: find(b)`) is itself a
@@ -4618,6 +4836,9 @@ fun dropNullableElvisFreshState(ctx: CodegenLoweringContext,
 fun dropNullableElvisArmHandsOverState(ctx: CodegenLoweringContext,
     arm: ParserExpressionNode) r: Bool {
     if dropNullableElvisArmFreshState(ctx, arm) { return true }
+    if dropIsSelectionState(arm) {
+        return dropFreshNullableBoxState(ctx, arm, inferLoweredExpressionType(ctx, arm))
+    }
     let entry = dropOwnerEntryOfExprState(arm, getSharedCodegenState().varNames)
     if entry < 0 { return false }
     let ownerType = dropOwnerType(entry)
@@ -4652,8 +4873,9 @@ fun dropElvisOwnsFreshPayloadState(ctx: CodegenLoweringContext,
     if expr.kind != "Elvis" and expr.kind != "NullCoalesce" { return false }
     if expr.operands.length() != 2 { return false }
     let found = expr.operands[0]
-    if found.kind != "Call" and found.kind != "MethodCall" and
-        found.kind != "Elvis" and found.kind != "NullCoalesce" { return false }
+    if found.kind != "Elvis" and found.kind != "NullCoalesce" and
+        not dropIsSelectionState(found) and not castMakesTraitObjectState(ctx, found) and
+        not dropFreshProducerState(ctx, found) { return false }
     if dropNullableElvisResultState(ctx, expr) { return false }
     if not dropElvisMovesPayloadState(ctx, found, inferLoweredExpressionType(ctx, found)) {
         return false
@@ -4721,6 +4943,7 @@ fun dropElvisMovesPayloadState(ctx: CodegenLoweringContext,
     if dropOwnsNullableViewHeaderState(ctx, operand) { return false }
     let payload = operandType.substring(0, operandType.length() - 1)
     if not dropElvisPayloadIsOwnerState(payload) { return false }
+    if castMakesTraitObjectState(ctx, operand) { return true }
     if operand.kind == "Variable" or operand.kind == "VarExpr" {
         let entry = dropOwnerEntryOfExprState(operand, getSharedCodegenState().varNames)
         if entry < 0 { return false }
@@ -4729,8 +4952,8 @@ fun dropElvisMovesPayloadState(ctx: CodegenLoweringContext,
             dropNicheNullableClassType(ownerType) != ""
     }
     // `find(a) ?: find(b) ?: make(c)`: the inner `?:` is a fresh box too.
-    if operand.kind == "Call" or operand.kind == "MethodCall" or
-        operand.kind == "Elvis" or operand.kind == "NullCoalesce" {
+    if operand.kind == "Elvis" or operand.kind == "NullCoalesce" or
+        dropIsSelectionState(operand) or dropFreshProducerState(ctx, operand) {
         return dropFreshNullableBoxState(ctx, operand, operandType)
     }
     if operand.kind == "MemberAccess" {
@@ -4749,14 +4972,14 @@ fun dropElvisOwnsResultState(ctx: CodegenLoweringContext,
         inferLoweredExpressionType(ctx, expr.operands[0]))
 }
 
-// A `?:` payload an owning consumer takes over: a heap class or an Array.
-// A String is copied by its consumer (it keeps its own count) and scalars
+// A `?:` payload an owning consumer takes over: a heap class, an Array, a
+// collection, a trait object or a closure. A String is copied by its consumer (it keeps its own count) and scalars
 // own nothing.
 fun dropElvisPayloadIsOwnerState(payload: String) r: Bool {
     if payload == "" or payload == "String" { return false }
     if dropUsesMemberwiseCopyState(payload) or isInlineDataStructState(payload) { return false }
     let payloadKind = dropKindOfTypeState(payload)
-    return payloadKind == 1 or payloadKind == 2
+    return payloadKind != 0 and payloadKind != 4 and payloadKind != 9 and payloadKind != 10
 }
 
 // The found arm of an owning `?:` took the payload: the box keeps no value.
@@ -4773,6 +4996,8 @@ fun dropElvisPayloadMovedState(output: StringBuilder, boxWord: String) r: Void {
 fun dropBorrowedRequestReachesState(expr: ParserExpressionNode) r: Bool {
     return expr.kind == "MemberAccess" or expr.kind == "Cast" or
         expr.kind == "Elvis" or expr.kind == "NullCoalesce" or
+        expr.kind == "MethodCall" or
+        dropIsSelectionState(expr) or
         dropPayloadExtractionCallState(expr)
 }
 
@@ -4780,7 +5005,7 @@ fun dropBorrowedRequestReachesState(expr: ParserExpressionNode) r: Bool {
 // a `T?` (a consuming extraction is renamed intoSome by the checker).
 fun dropPayloadExtractionCallState(expr: ParserExpressionNode) r: Bool {
     return expr.kind == "MethodCall" and not expr.safeCall and not expr.safeLink and
-        (expr.callee == "unwrap" or expr.callee == "expect" or
+        (expr.callee == "unwrap" or expr.callee == "expect" or expr.callee == "unwrapErr" or
             (expr.callee == "unwrapOr" and expr.arguments.length() == 1)) and
         expr.operands.length() == 1
 }
@@ -4797,8 +5022,7 @@ fun dropExtractionBoxIsTemporaryState(ctx: CodegenLoweringContext,
     readsWithinStatement: Bool) r: Bool {
     if not dropFreshNullableBoxState(ctx, receiverExpr, receiverType) { return false }
     let payload = receiverType.substring(0, receiverType.length() - 1)
-    return readsWithinStatement or payload == "String" or
-        dropResultCannotBorrowState(payload)
+    return readsWithinStatement or dropPayloadIsCopiedState(payload)
 }
 
 // A field value that never refers into its object: a scalar is copied out
@@ -4902,6 +5126,7 @@ fun dropScalarWrapperResultState(resultType: String) r: Bool {
 // A scalar or Void result holds no reference into an argument or receiver.
 fun dropResultCannotBorrowState(resultType: String) r: Bool {
     return resultType == "" or resultType == "Void" or resultType == "Unit" or
+        resultType == "UInt" or resultType == "Byte" or
         resultType == "Int" or resultType == "Bool" or resultType == "Float" or
         resultType == "Char" or resultType == "Int64" or resultType == "Int32" or
         resultType == "UInt64" or resultType == "UInt32" or resultType == "UInt8" or
@@ -4987,7 +5212,10 @@ fun dropNoteCallArgumentState(ctx: CodegenLoweringContext,
     }
     if dropCalleeIsConstructorState(funcName) { return }
     if dropKindOfTypeState(argType) == 0 { return }
-    if dropInitializerShapeState(ctx, argExpr) != 1 {
+    // A header around a borrowed payload is released by its own protocol, and
+    // the lowering of `x as dyn T` parks or lends its box.
+    if ifBorrowedSelectionResultImpl(argReg) or castMakesTraitObjectState(ctx, argExpr) or
+        dropOwnsNullableViewHeaderState(ctx, argExpr) or dropInitializerShapeState(ctx, argExpr) != 1 {
         return
     }
     dropTempPush(argReg, argType)
@@ -5079,6 +5307,10 @@ fun dropAfterMethodCallOnState(ctx: CodegenLoweringContext,
     receiverExpr: ParserExpressionNode, tempMark: Int, terminated: Bool) r: Void {
 
     let methodName = expr.callee
+    if invokedFunctionTypeState(expr, getSharedCodegenState().varNames, getSharedCodegenState().varTypes) != "" {
+        dropFlushCallTempsState(getSharedCodegenState().output, tempMark, terminated)
+        return
+    }
     var receiverType: String = ""
     if receiverExpr.kind != "None" {
         let receiverName = dropExprVariableName(receiverExpr)
@@ -5475,15 +5707,14 @@ fun dropDiscardedStatementValueState(ctx: CodegenLoweringContext,
 
     if not dropGlueActive() or terminated { return }
     if expr.kind != "Call" and expr.kind != "MethodCall" and
-        expr.kind != "StructLiteral" and expr.kind != "ArrayLiteral" and
         not isSafeValueNodeState(expr) and
-        not dropIsOperatorCallState(ctx, expr) {
+        not dropFreshProducerState(ctx, expr) {
         return
     }
     if not valueReg.startsWith("%") { return }
     let valueType = inferLoweredExpressionType(ctx, expr)
     if dropKindOfTypeState(valueType) == 0 { return }
-    if dropInitializerShapeState(ctx, expr) != 1 {
+    if dropOwnsNullableViewHeaderState(ctx, expr) or dropInitializerShapeState(ctx, expr) != 1 {
         return
     }
     if dropOwnsInlineDataState(valueType) {
@@ -5829,6 +6060,9 @@ fun dropStringIsPlace(expr: ParserExpressionNode) r: Bool {
 fun dropStringMethodIsFresh(ctx: CodegenLoweringContext,
     expr: ParserExpressionNode) r: Bool {
 
+    if invokedFunctionTypeState(expr, getSharedCodegenState().varNames, getSharedCodegenState().varTypes) != "" {
+        return true
+    }
     if expr.operands.length() > 0 {
         return dropStringMethodReceiverIsFresh(ctx, expr, expr.operands[0])
     }
@@ -5906,18 +6140,22 @@ fun dropStringTypeIsEnum(typeName: String) r: Bool {
     }
     let enums = getFeatureEnumTypeNamesImpl()
     if enums == "" { return false }
-    return ("|" + enums + "|").contains("|" + typeName + "|")
+    // A generic body names its type argument with its module.
+    var name = typeName
+    let separator = name.lastIndexOf("::")
+    if separator >= 0 { name = name.substring(separator + 2, name.length()) }
+    return ("|" + enums + "|").contains("|" + name + "|")
 }
 
 // A class whose methods are compiled Seen code (and so return +1 Strings).
-fun dropStringClassHasSeenMethods(typeName: String) r: Bool {
-    if typeName == "" or typeName.contains("<") or typeName.contains("?") {
-        return false
-    }
+fun dropStringClassHasSeenMethods(spelling: String) r: Bool {
+    if spelling == "" or spelling.endsWith("?") { return false }
+    let typeName = dropGenericBase(spelling)
     if typeName == "StringBuilder" or typeName == "Vec" or
         typeName == "HashMap" or typeName == "BTreeMap" or
         typeName == "LinkedList" or typeName == "Option" or
         typeName == "Result" or typeName == "Map" or typeName == "String" or
+        typeName == "StringHashMap" or typeName == "Link" or typeName == "List" or
         typeName == "Array" {
         return false
     }
@@ -5957,8 +6195,9 @@ fun dropStringNoteProducedState(ctx: CodegenLoweringContext,
 fun dropStringAcquireBorrowedResultState(ctx: CodegenLoweringContext,
     expr: ParserExpressionNode, valueReg: String) r: String {
     if not dropStringSlotsReady() or not valueReg.startsWith("%") { return valueReg }
-    if expr.kind != "Call" { return valueReg }
+    if expr.kind != "Call" and expr.callee != "invoke" { return valueReg }
     let viaFunctionValue = dropFunctionValueReturnsBorrowState(expr, getSharedCodegenState().varNames, getSharedCodegenState().varTypes)
+    if not viaFunctionValue and expr.kind != "Call" { return valueReg }
     if not viaFunctionValue and
         not dropCalleeReturnsBorrowState(dropCallBaseName(expr.callee)) { return valueReg }
     if inferLoweredExpressionType(ctx, expr) != "String" { return valueReg }
@@ -5972,12 +6211,11 @@ fun dropStringAcquireBorrowedResultState(ctx: CodegenLoweringContext,
 // The result register of the last borrowed `if` place selection
 // (ir_conditional_expr_driver): it owns nothing, so producer hooks must not
 // park its members as statement temporaries.
-var g_dropBorrowedSelectionResult = ""
 fun dropNoteBorrowedSelectionResultState(valueReg: String) r: Void {
-    g_dropBorrowedSelectionResult = valueReg
+    dropNoteLentResult(valueReg)
 }
 fun ifBorrowedSelectionResultImpl(valueReg: String) r: Bool {
-    return valueReg != "" and valueReg == g_dropBorrowedSelectionResult
+    return dropResultIsLent(valueReg)
 }
 
 fun dropInlineOwnerNoteProducedState(ctx: CodegenLoweringContext,
@@ -5988,8 +6226,8 @@ fun dropInlineOwnerNoteProducedState(ctx: CodegenLoweringContext,
         expr.kind != "StructLiteral" and expr.kind != "TryPropagate" and
         expr.kind != "Await" and expr.kind != "WhenExpression" and
         expr.kind != "IfExpression" and not dropIsOperatorCallState(ctx, expr) { return }
-    // A borrowed `if` over two locals selected a place; it owns no members.
-    if expr.kind == "IfExpression" and ifBorrowedSelectionResultImpl(valueReg) { return }
+    // A selection lent to a reading consumer owns no members.
+    if ifBorrowedSelectionResultImpl(valueReg) { return }
     let typeName = inferLoweredExpressionType(ctx, expr)
     if not dropOwnsInlineDataState(typeName) { return }
     let shape = dropInitializerShapeState(ctx, expr)
@@ -6303,22 +6541,27 @@ fun dropStringStatementEndState(output: StringBuilder, mark: Int,
 }
 
 // ---- clone() on value and owned types (E6) --------------------------------
-// String is a value type: s.clone() is the same copy as "let t = s" (the
-// consumer retains). Array<T>.clone() of Copy or String elements is a real
-// copy. Every other clone() a class does not define is rejected at compile
-// time in plain words instead of failing to link or yielding a wrong value.
+// clone() of a value (text, a number, an enum, an immutable object, a data
+// struct) is the same copy as "let t = s". Array<T>.clone() of such elements
+// is a real copy. The checker rejects every other clone() a class does not
+// define (semanticCheckClone); the rejections here are its backstop.
 // Returns "" when the call is not handled here.
 
+// 1 plain bits, 2 String, 3 a counted immutable object, 0 anything else.
 fun cloneValueElementType(elementType: String) r: Int {
     if elementType == "String" { return 2 }
-    if elementType == "Int" or elementType == "Int64" or
-        elementType == "Int32" or elementType == "UInt" or
-        elementType == "UInt64" or elementType == "Float" or
-        elementType == "Float64" or elementType == "Bool" or
-        elementType == "Char" or elementType == "Byte" {
-        return 1
-    }
+    if "|Int|Int8|Int16|Int32|Int64|UInt|UInt8|UInt16|UInt32|UInt64|Float|Float32|Float64|Bool|Char|Byte|"
+        .contains("|" + elementType + "|") { return 1 }
+    if dropStringTypeIsEnum(elementType) { return 1 }
+    if isImmutableValueClassState(elementType) and dropUsesMemberwiseCopyState(elementType) { return 3 }
     return 0
+}
+
+// Does the type declare clone() itself, inherit it or have it as an extension?
+fun cloneIsDeclaredState(typeName: String) r: Bool {
+    if getMethodReturnTypeState(typeName, "clone") != "" { return true }
+    return getFunctionReturnTypeWithGlobalStateImpl(
+        resolveModuleFreeFunctionSymbolImpl(typeName + "_clone")) != ""
 }
 
 fun cloneReject(receiverText: String, reason: String, fix: String) r: Void {
@@ -6344,8 +6587,26 @@ fun tryLowerCloneOfState(ctx: CodegenLoweringContext, receiverExpr: ParserExpres
     var receiverText = receiverName
     if receiverText == "" { receiverText = "value" }
     let receiverType = inferLoweredExpressionType(ctx, receiverExpr)
-    if receiverType == "String" {
+    if receiverType == "String" or cloneValueElementType(receiverType) == 1 {
         return lowerExpression(ctx, receiverExpr)
+    }
+    if dropUsesMemberwiseCopyState(receiverType) and not cloneIsDeclaredState(receiverType) {
+        // The copy holds its own references, as a fresh result does.
+        let value = lowerExpression(ctx, receiverExpr)
+        if not value.startsWith("%") { return value }
+        let copy = getNextRegFn(getFeatureRegBoxImpl())
+        let llvmType = mapTypeState(receiverType)
+        var source = value
+        if isInlineDataStructState(receiverType) and receiverExpr.kind == "StructLiteral" {
+            source = getNextRegFn(getFeatureRegBoxImpl())
+            getSharedCodegenState().output.append("  " + source + " = load " + llvmType + ", ptr " + value + "\n")
+        }
+        getSharedCodegenState().output.append("  " + copy + " = select i1 true, " + llvmType + " " + source +
+            ", " + llvmType + " " + source + "\n")
+        if not dropEmitValueReferenceState(getSharedCodegenState().output, receiverType, copy, true, false) {
+            abort("error[E_VALUE_REFERENCE_TRACKING]: cannot copy a " + receiverType)
+        }
+        return copy
     }
     if receiverType.startsWith("Array<") and receiverType.endsWith(">") {
         let elementType = receiverType.substring(6,
@@ -6356,6 +6617,9 @@ fun tryLowerCloneOfState(ctx: CodegenLoweringContext, receiverExpr: ParserExpres
                     "Use consuming Array operations until typed copies are available.")
             }
             let array = lowerExpression(ctx, receiverExpr)
+            if dropFreshOwnerTemporaryState(ctx, receiverExpr, receiverType) {
+                dropParkTemporaryReceiverState(array, receiverType)
+            }
             dropEnsureValueFieldsState(elementType, true)
             let alignment = emitLlvmTypeAlignmentImpl(getSharedCodegenState().output, mapTypeState(elementType))
             let cloned = getNextRegFn(getFeatureRegBoxImpl())
@@ -6373,9 +6637,13 @@ fun tryLowerCloneOfState(ctx: CodegenLoweringContext, receiverExpr: ParserExpres
             return ""
         }
         let arrayReg = lowerExpression(ctx, receiverExpr)
+        if dropFreshOwnerTemporaryState(ctx, receiverExpr, receiverType) {
+            dropParkTemporaryReceiverState(arrayReg, receiverType)
+        }
         let resultReg = getNextRegFn(getFeatureRegBoxImpl())
         var stringFlag = "0"
         if elementKind == 2 { stringFlag = "1" }
+        if elementKind == 3 { stringFlag = "2" }
         getSharedCodegenState().output.append("  " + resultReg +
             " = call ptr @seen_arr_clone_value(ptr " + arrayReg + ", i32 " +
             stringFlag + ")\n")
@@ -6383,11 +6651,7 @@ fun tryLowerCloneOfState(ctx: CodegenLoweringContext, receiverExpr: ParserExpres
     }
     let classIdx = findStructReg(receiverType, getGlobalStructNamesImpl())
     if classIdx >= 0 and not receiverType.contains("<") {
-        let methodNames = getGlobalStructMethodNamesImpl()
-        if classIdx < methodNames.length() {
-            let names = "," + methodNames[classIdx] + ","
-            if names.contains(",clone,") { return "" }
-        }
+        if cloneIsDeclaredState(receiverType) { return "" }
         cloneReject(receiverText, "class " + receiverType +
             " has no clone() method, and a class instance is owned: it " +
             "never copies by itself",

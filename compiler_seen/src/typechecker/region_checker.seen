@@ -1,7 +1,7 @@
 import parser.real_parser.{parserClosureBlockId, takeParserClosureBlockAt, restoreParserClosureBlockAt}
 import parser.real_parser.{closureHasBlock, getClosureBlock, parserClosureCaptureNames, parserCaptureBlock}
 import typechecker.semantic_registry.{semanticFutureType, semanticFuturePayload}
-import typechecker.ownership_rules.{conventionForParameter, conventionForReceiver}
+import typechecker.ownership_rules.{nullableValueMember, conventionForParameter, conventionForReceiver}
 import typechecker.ownership_rules.{ownershipDeclarationOperation, ownershipOperationCallKind}
 // region_checker.seen - region escape analysis (FEL-3120, work item G).
 //
@@ -549,6 +549,7 @@ fun regionTypeDropReason(ctx: RegionCheckContext, registry: SemanticDeclarationR
 fun regionFieldType(ctx: RegionCheckContext, registry: SemanticDeclarationRegistry, program: ProgramNode, ownerType: String,
     fieldName: String) r: String {
 
+    if fieldName == nullableValueMember() { return regionStripTypeDecoration(ownerType) }
     let base = regionTypeBase(regionStripTypeDecoration(ownerType))
     if base == "" { return "" }
     let classItem = regionFindClassItem(ctx, program, base)
@@ -822,6 +823,18 @@ fun regionTypeOf(ctx: RegionCheckContext, registry: SemanticDeclarationRegistry,
     }
     if kind == "StructLiteral" {
         return regionStripTypeDecoration(expression.literalType)
+    }
+    if kind == "ArrayLiteral" {
+        // Known when every element has the same known type.
+        if expression.arguments.length() == 0 { return "" }
+        let element = regionTypeOf(ctx, registry, program, expression.arguments[0])
+        if element == "" or element == "Null" { return "" }
+        var i = 1
+        while i < expression.arguments.length() {
+            if regionTypeOf(ctx, registry, program, expression.arguments[i]) != element { return "" }
+            i = i + 1
+        }
+        return "Array<" + element + ">"
     }
     if kind == "Cast" { return regionStripTypeDecoration(expression.literalValue) }
     if kind == "IsExpression" { return "Bool" }

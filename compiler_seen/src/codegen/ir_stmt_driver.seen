@@ -1,3 +1,4 @@
+import codegen.ir_special_expr_driver.{lowerReadOnlySubjectState}
 import codegen.source_coverage_state.{coverSourceStatement}
 import codegen.debug_info_state.{debugInfoStatement}
 // ir_stmt_driver.seen - recursive statement lowering dispatch.
@@ -25,7 +26,7 @@ import codegen.ir_forin_statement_driver.{generateForInStatementState}
 import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, inferLoweredExpressionType, lowerCallExpression, prepareLoweredCallArgumentsWithDefaults, lowerEnumConstructor, resetLoweringGenerator, resetLoweringSharedModuleScratch, lowerProgramClasses, lowerProgramTopLevelFunctions, lowerPlainLargeClass, lowerClassNode, lowerFunctionNode, lowerClassMethodFromList, setLowerCurrentClassParentName, resetLoweringLocalCodegenState, collectLoweringVariableDeclarations, clearLoweringActiveBindings, lowerBlock, lowerStatement, isLoweringBlockTerminated, beginLoweringNestedScratch, restoreLoweringNestedScratch, currentLoweringFunctionOptions}
 import codegen.ir_optimization.{getNextRegFn, setSafetyLineImpl}
 import codegen.ir_return_statement_driver.{generateReturnStatementState}
-import codegen.ir_stmt_comptime.{classifyComptimeStatementKindImpl, shouldProcessComptimeLetImpl, shouldRegisterComptimeIntValueImpl, shouldRegisterComptimeStringValueImpl, shouldProcessComptimeAssignmentImpl, shouldApplyComptimeAssignmentUpdateImpl, shouldProcessComptimeWhileImpl, shouldContinueComptimeWhileImpl, shouldEmitRuntimeComptimeStatementImpl, resolveComptimeAssignmentTargetImpl, emitComptimeIntNoteImpl, emitComptimeStringNoteImpl, emitComptimeWhileUnrolledNoteImpl, resolveComptimeAssertMessageImpl, emitComptimeAssertFailureNoteImpl, emitComptimeAssertAbortImpl, emitComptimeAssertPassedNoteImpl, classifyComptimeAssertResultImpl, classifyComptimeIfBranchImpl, shouldGenerateComptimeIfThenImpl, shouldGenerateComptimeIfElseImpl, emitComptimeIfBranchNoteImpl, registerComptimeVarState, updateComptimeVarState, registerComptimeStrVarState, evaluateConstExprStrState, evaluateConstExprState}
+import codegen.ir_stmt_comptime.{constantConditionState}
 import codegen.ir_stmt_defer_driver.{generateDeferredStatement}
 import codegen.ir_stmt_dispatch_plan.{planStatementDispatchImpl}
 import typechecker.region_checker.{regionKeepsValuesMark}
@@ -181,7 +182,7 @@ fun generateExpressionStatementState(ctx: CodegenLoweringContext,
 fun lowerDiscardedStatementExpressionState(ctx: CodegenLoweringContext,
     discardedExpr: ParserExpressionNode) r: Void {
 
-    let discardedValueReg = lowerExpression(ctx, discardedExpr)
+    let discardedValueReg = lowerReadOnlySubjectState(ctx, discardedExpr)
     dropDiscardedStatementValueState(ctx, discardedExpr,
         discardedValueReg, isLoweringBlockTerminated(ctx))
 }
@@ -329,105 +330,23 @@ fun generateParallelForStatementState(ctx: CodegenLoweringContext,
         bodyFuncName, environmentReg)
 }
 
-fun processComptimeStatementsState(ctx: CodegenLoweringContext,
-    block: BlockNode) r: Void {
-
-    var ctIdx = 0
-    while ctIdx < block.statements.length() {
-        let ctStmt = block.statements[ctIdx]
-        let ctAction = classifyComptimeStatementKindImpl(ctStmt.kind)
-        if shouldProcessComptimeLetImpl(ctAction) {
-            let ctVal = evaluateConstExprState(ctStmt.initializer)
-            if shouldRegisterComptimeIntValueImpl(ctVal) {
-                registerComptimeVarState(ctStmt.variableName, ctVal)
-                emitComptimeIntNoteImpl(getSharedCodegenState().output, "let ",
-                    ctStmt.variableName, ctVal)
-            } else {
-                let ctStrVal = evaluateConstExprStrState(ctStmt.initializer)
-                if shouldRegisterComptimeStringValueImpl(ctStrVal) {
-                    registerComptimeStrVarState(ctStmt.variableName,
-                        ctStrVal)
-                    emitComptimeStringNoteImpl(getSharedCodegenState().output, "let ",
-                        ctStmt.variableName, ctStrVal)
-                }
-            }
-        }
-        if shouldProcessComptimeAssignmentImpl(ctAction,
-            ctStmt.expression.kind) {
-
-            let ctAssignName = resolveComptimeAssignmentTargetImpl(
-                ctStmt.expression)
-            if ctAssignName != "" {
-                let ctNewVal = evaluateConstExprState(
-                    ctStmt.expression.operands[0])
-                if shouldApplyComptimeAssignmentUpdateImpl(ctAssignName,
-                    ctNewVal) {
-                    updateComptimeVarState(ctAssignName, ctNewVal)
-                    emitComptimeIntNoteImpl(getSharedCodegenState().output, "", ctAssignName,
-                        ctNewVal)
-                }
-            }
-        }
-        if shouldProcessComptimeWhileImpl(ctAction) {
-            var ctWhileIter = 0
-            while ctWhileIter < 1000 {
-                let ctWhileCond = evaluateConstExprState(
-                    ctStmt.loopCondition)
-                if not shouldContinueComptimeWhileImpl(ctWhileCond) { break }
-                processComptimeStatementsState(ctx, ctStmt.loopBody)
-                ctWhileIter = ctWhileIter + 1
-            }
-            emitComptimeWhileUnrolledNoteImpl(getSharedCodegenState().output, ctWhileIter)
-        }
-        if shouldEmitRuntimeComptimeStatementImpl(ctAction) {
-            lowerStatement(ctx, ctStmt)
-        }
-        ctIdx = ctIdx + 1
+fun generateComptimeAssertState(stmt: StatementNode) r: Void {
+    if constantConditionState(stmt.expression, "comptime assert") { return }
+    var message: String = "compile-time assertion failed"
+    if stmt.condition.kind == "Literal" and stmt.condition.literalType == "String" {
+        message = message + ": " + stmt.condition.literalValue
     }
-}
-
-fun generateComptimeAssertState(output: StringBuilder,
-    stmt: StatementNode) r: Void {
-
-    let condVal = evaluateConstExprState(stmt.expression)
-    let assertAction = classifyComptimeAssertResultImpl(condVal)
-    if assertAction == 0 {
-        output.append("  ; ERROR: comptime assert condition was not evaluable\n")
-        output.append("  unreachable\n")
-        return
-    }
-    if assertAction == 1 {
-        let msg = resolveComptimeAssertMessageImpl(stmt.condition)
-        emitComptimeAssertFailureNoteImpl(output, msg)
-        let msgReg = getNextRegFn(getFeatureRegBoxImpl())
-        emitComptimeAssertAbortImpl(output, msgReg)
-    } else {
-        emitComptimeAssertPassedNoteImpl(output)
-    }
+    abort("error[E008]: " + message)
 }
 
 fun generateComptimeIfState(ctx: CodegenLoweringContext,
     stmt: StatementNode) r: Void {
 
-    let condVal = evaluateConstExprState(stmt.expression)
-    let branchAction = classifyComptimeIfBranchImpl(condVal,
-        stmt.elseBranch.statements.length())
-    if branchAction == 0 {
-        getSharedCodegenState().output.append("  ; ERROR: comptime if condition was not evaluable\n")
-        getSharedCodegenState().output.append("  unreachable\n")
-        return
-    }
-    if shouldGenerateComptimeIfThenImpl(branchAction) {
-        emitComptimeIfBranchNoteImpl(getSharedCodegenState().output, branchAction)
+    if constantConditionState(stmt.expression, "comptime if") {
         lowerBlock(ctx, stmt.thenBranch)
-        return
-    }
-    if shouldGenerateComptimeIfElseImpl(branchAction) {
-        emitComptimeIfBranchNoteImpl(getSharedCodegenState().output, branchAction)
+    } else {
         lowerBlock(ctx, stmt.elseBranch)
-        return
     }
-    emitComptimeIfBranchNoteImpl(getSharedCodegenState().output, branchAction)
 }
 
 fun generateUnsafeStatementState(ctx: CodegenLoweringContext,
@@ -582,11 +501,7 @@ fun generateStatementDispatchState(ctx: CodegenLoweringContext,
     if dispatchAction == 17 {
         generateParallelForStatementState(ctx, stmt)
     }
-    if dispatchAction == 18 {
-        getSharedCodegenState().output.append("  ; comptime block\n")
-        processComptimeStatementsState(ctx, stmt.thenBranch)
-    }
-    if dispatchAction == 19 { generateComptimeAssertState(getSharedCodegenState().output, stmt) }
+    if dispatchAction == 19 { generateComptimeAssertState(stmt) }
     if dispatchAction == 20 { generateComptimeIfState(ctx, stmt) }
     if dispatchAction == 21 { generateUiEffectStatementState(ctx, stmt) }
     if dispatchAction == 22 {

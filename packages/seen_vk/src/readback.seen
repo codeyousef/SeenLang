@@ -1,0 +1,310 @@
+import runtime.{allocBufferImageCopyRegion, fclose, fopen, seen_vk_allocate_memory, seen_vk_allocate_single_command_buffer, seen_vk_bind_buffer_memory, seen_vk_create_buffer, seen_vk_free_single_command_buffer, seen_vk_queue_submit_with_wait_stage, vkBeginCommandBuffer, vkDestroyBuffer, vkEndCommandBuffer, vkFreeMemory, vkMapMemory, vkUnmapMemory}
+import runtime_barriers.{vkCmdPipelineBarrier}
+import seen_mem.memory.{MemView, memViewAlloc, memViewAt, memViewFree, seen_mem_alloc, seen_mem_free, seen_mem_store_i32, seen_mem_store_i64}
+
+// Deterministic GPU image capture using direct Vulkan FFI (zero C shim).
+
+extern fun vkCmdCopyImageToBuffer(
+    commandBuffer: Int, srcImage: Int, srcImageLayout: Int,
+    dstBuffer: Int, regionCount: Int, pRegions: Int
+)
+extern fun vkQueueWaitIdle(queue: Int) r: Int32
+extern fun fwrite(ptr: Int, size: Int, count: Int, file: Int) r: Int
+
+pub let VK_READBACK_FORMAT_R8G8B8A8_UNORM = 37
+pub let VK_READBACK_FORMAT_R8G8B8A8_SRGB = 43
+pub let VK_READBACK_FORMAT_B8G8R8A8_UNORM = 44
+pub let VK_READBACK_FORMAT_B8G8R8A8_SRGB = 50
+pub let VK_READBACK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL = 6
+pub let VK_READBACK_BUFFER_USAGE_TRANSFER_DST_BIT = 2
+pub let VK_READBACK_MEMORY_HOST_VISIBLE_COHERENT = 6
+pub let VK_READBACK_STRUCTURE_TYPE_CMD_BEGIN_INFO = 42
+pub let VK_READBACK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER = 45
+pub let VK_READBACK_CMD_USAGE_ONE_TIME_SUBMIT = 1
+pub let VK_READBACK_PIPELINE_STAGE_TRANSFER = 4096
+pub let VK_READBACK_PIPELINE_STAGE_ALL_COMMANDS = 65536
+pub let VK_READBACK_ACCESS_TRANSFER_READ = 2048
+pub let VK_READBACK_ACCESS_MEMORY_RW = 98304
+pub let VK_READBACK_QUEUE_FAMILY_IGNORED = -1
+
+pub fun seen_vk_readback_dimensions_valid(width: Int, height: Int) r: Int {
+    if width <= 0 { return 0 }
+    if height <= 0 { return 0 }
+    if width > 536870911 / height { return 0 }
+    return 1
+}
+
+pub fun seen_vk_readback_format_supported(format: Int) r: Int {
+    if format == VK_READBACK_FORMAT_R8G8B8A8_UNORM { return 1 }
+    if format == VK_READBACK_FORMAT_R8G8B8A8_SRGB { return 1 }
+    if format == VK_READBACK_FORMAT_B8G8R8A8_UNORM { return 1 }
+    if format == VK_READBACK_FORMAT_B8G8R8A8_SRGB { return 1 }
+    return 0
+}
+
+pub fun seen_vk_ppm_header(width: Int, height: Int) r: String {
+    return "P6\n" + width.toString() + " " + height.toString() + "\n255\n"
+}
+
+pub unsafe fun seen_vk_readback_image_barrier(
+    cmdBuf: Int, image: Int,
+    oldLayout: Int, newLayout: Int,
+    srcAccess: Int, dstAccess: Int,
+    srcStage: Int, dstStage: Int
+) {
+    // VkImageMemoryBarrier layout on 64-bit: 72 bytes
+    let barrier = seen_mem_alloc(72)
+    if barrier == 0 { return }
+    seen_mem_store_i32(barrier, 0, VK_READBACK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER)
+    seen_mem_store_i64(barrier, 8, 0)
+    seen_mem_store_i32(barrier, 16, srcAccess)
+    seen_mem_store_i32(barrier, 20, dstAccess)
+    seen_mem_store_i32(barrier, 24, oldLayout)
+    seen_mem_store_i32(barrier, 28, newLayout)
+    seen_mem_store_i32(barrier, 32, VK_READBACK_QUEUE_FAMILY_IGNORED)
+    seen_mem_store_i32(barrier, 36, VK_READBACK_QUEUE_FAMILY_IGNORED)
+    seen_mem_store_i64(barrier, 40, image)
+    seen_mem_store_i32(barrier, 48, 1) // VK_IMAGE_ASPECT_COLOR_BIT
+    seen_mem_store_i32(barrier, 52, 0) // baseMipLevel
+    seen_mem_store_i32(barrier, 56, 1) // levelCount
+    seen_mem_store_i32(barrier, 60, 0) // baseArrayLayer
+    seen_mem_store_i32(barrier, 64, 1) // layerCount
+    vkCmdPipelineBarrier(cmdBuf, srcStage, dstStage, 0, 0, 0, 0, 0, 1, barrier)
+    seen_mem_free(barrier)
+}
+
+// Pure-Seen Vulkan image readback via staging buffer + vkCmdCopyImageToBuffer + vkQueueWaitIdle.
+pub fun seen_vk_read_image_rgba8_direct(
+    physicalDevice: Int, device: Int, queue: Int, commandPool: Int,
+    image: Int, currentLayout: Int, width: Int, height: Int,
+    format: Int, dest: MemView, flipY: Bool
+) r: Int {
+    if physicalDevice == 0 or device == 0 or queue == 0 or commandPool == 0 or image == 0 {
+        return 0
+    }
+    if seen_vk_readback_dimensions_valid(width, height) == 0 { return 0 }
+    if seen_vk_readback_format_supported(format) == 0 { return 0 }
+    let byteCount = width * height * 4
+    if dest.isNull() or dest.size < byteCount { return 0 }
+
+    let stagingBuf = seen_vk_create_buffer(device, byteCount, VK_READBACK_BUFFER_USAGE_TRANSFER_DST_BIT, 0)
+    if stagingBuf == 0 { return 0 }
+    let stagingMem = seen_vk_allocate_memory(device, physicalDevice, stagingBuf, VK_READBACK_MEMORY_HOST_VISIBLE_COHERENT)
+    if stagingMem == 0 {
+        unsafe { vkDestroyBuffer(device, stagingBuf, 0) }
+        return 0
+    }
+    if seen_vk_bind_buffer_memory(device, stagingBuf, stagingMem, 0) != 0 {
+        unsafe {
+            vkFreeMemory(device, stagingMem, 0)
+            vkDestroyBuffer(device, stagingBuf, 0)
+        }
+        return 0
+    }
+
+    unsafe {
+        if (vkQueueWaitIdle(queue) as Int) != 0 {
+            vkFreeMemory(device, stagingMem, 0)
+            vkDestroyBuffer(device, stagingBuf, 0)
+            return 0
+        }
+    }
+
+    let cmdBuf = seen_vk_allocate_single_command_buffer(device, commandPool)
+    if cmdBuf == 0 {
+        unsafe {
+            vkFreeMemory(device, stagingMem, 0)
+            vkDestroyBuffer(device, stagingBuf, 0)
+        }
+        return 0
+    }
+
+    var beginOk = false
+    unsafe {
+        // VkCommandBufferBeginInfo: 32 bytes
+        let beginInfo = seen_mem_alloc(32)
+        if beginInfo != 0 {
+            seen_mem_store_i32(beginInfo, 0, VK_READBACK_STRUCTURE_TYPE_CMD_BEGIN_INFO)
+            seen_mem_store_i64(beginInfo, 8, 0)
+            seen_mem_store_i32(beginInfo, 16, VK_READBACK_CMD_USAGE_ONE_TIME_SUBMIT)
+            seen_mem_store_i64(beginInfo, 24, 0)
+            beginOk = (vkBeginCommandBuffer(cmdBuf, beginInfo) as Int) == 0
+            seen_mem_free(beginInfo)
+        }
+    }
+    if not beginOk {
+        seen_vk_free_single_command_buffer(device, commandPool, cmdBuf)
+        unsafe {
+            vkFreeMemory(device, stagingMem, 0)
+            vkDestroyBuffer(device, stagingBuf, 0)
+        }
+        return 0
+    }
+
+    unsafe {
+        seen_vk_readback_image_barrier(
+            cmdBuf, image, currentLayout, VK_READBACK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+            VK_READBACK_ACCESS_MEMORY_RW, VK_READBACK_ACCESS_TRANSFER_READ,
+            VK_READBACK_PIPELINE_STAGE_ALL_COMMANDS, VK_READBACK_PIPELINE_STAGE_TRANSFER
+        )
+        let region = allocBufferImageCopyRegion(width, height)
+        if region != 0 {
+            vkCmdCopyImageToBuffer(cmdBuf, image, VK_READBACK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, stagingBuf, 1, region)
+            seen_mem_free(region)
+        }
+        seen_vk_readback_image_barrier(
+            cmdBuf, image, VK_READBACK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, currentLayout,
+            VK_READBACK_ACCESS_TRANSFER_READ, VK_READBACK_ACCESS_MEMORY_RW,
+            VK_READBACK_PIPELINE_STAGE_TRANSFER, VK_READBACK_PIPELINE_STAGE_ALL_COMMANDS
+        )
+        let _ = vkEndCommandBuffer(cmdBuf)
+    }
+
+    seen_vk_queue_submit_with_wait_stage(queue, cmdBuf, 0, 0, 0, 0)
+    unsafe { let _ = vkQueueWaitIdle(queue) }
+
+    var mapped = 0
+    var mapOk = false
+    unsafe {
+        let mappedOut = seen_mem_alloc(8)
+        if mappedOut != 0 {
+            if (vkMapMemory(device, stagingMem, 0, byteCount, 0, mappedOut) as Int) == 0 {
+                mapped = ptr_deref(mappedOut)
+                mapOk = mapped != 0
+            }
+            seen_mem_free(mappedOut)
+        }
+    }
+    var ok = 0
+    if mapOk {
+        let srcView = unsafe { memViewAt(mapped, byteCount) }
+        let isBgra = format == VK_READBACK_FORMAT_B8G8R8A8_UNORM or format == VK_READBACK_FORMAT_B8G8R8A8_SRGB
+        var dy = 0
+        while dy < height {
+            var sy = dy
+            if flipY { sy = height - 1 - dy }
+            let srcRow = sy * width * 4
+            let dstRow = dy * width * 4
+            var x = 0
+            while x < width {
+                let sOff = srcRow + x * 4
+                let dOff = dstRow + x * 4
+                let c0 = srcView.loadU8(sOff)
+                let c1 = srcView.loadU8(sOff + 1)
+                let c2 = srcView.loadU8(sOff + 2)
+                let c3 = srcView.loadU8(sOff + 3)
+                if isBgra {
+                    dest.storeU8(dOff, c2)
+                    dest.storeU8(dOff + 1, c1)
+                    dest.storeU8(dOff + 2, c0)
+                    dest.storeU8(dOff + 3, c3)
+                } else {
+                    dest.storeU8(dOff, c0)
+                    dest.storeU8(dOff + 1, c1)
+                    dest.storeU8(dOff + 2, c2)
+                    dest.storeU8(dOff + 3, c3)
+                }
+                x = x + 1
+            }
+            dy = dy + 1
+        }
+        unsafe { vkUnmapMemory(device, stagingMem) }
+        ok = 1
+    }
+
+    seen_vk_free_single_command_buffer(device, commandPool, cmdBuf)
+    unsafe {
+        vkFreeMemory(device, stagingMem, 0)
+        vkDestroyBuffer(device, stagingBuf, 0)
+    }
+    return ok
+}
+
+// rgba holds width * height RGBA8 texels; every read is bounds-checked.
+pub fun seen_vk_write_rgba8_ppm(path: String, rgba: MemView, width: Int, height: Int) r: Int {
+    if path == "" { return 0 }
+    if seen_vk_readback_dimensions_valid(width, height) == 0 { return 0 }
+    if rgba.isNull() { return 0 }
+
+    var file = 0
+    unsafe { file = fopen(path.toCString() as Int, "wb".toCString() as Int) }
+    if file == 0 { return 0 }
+
+    let header = seen_vk_ppm_header(width, height)
+    var headerWritten = 0
+    unsafe { headerWritten = fwrite(header.toCString() as Int, 1, header.length(), file) }
+    if headerWritten != header.length() {
+        unsafe { fclose(file) }
+        return 0
+    }
+
+    let rowBytes = width * 3
+    let row = memViewAlloc(rowBytes)
+    if row.isNull() {
+        unsafe { fclose(file) }
+        return 0
+    }
+
+    var y = 0
+    var success = 1
+    while y < height {
+        let sourceRow = y * width * 4
+        var x = 0
+        while x < width {
+            let source = sourceRow + x * 4
+            let destination = x * 3
+            row.storeU8(destination, rgba.loadU8(source))
+            row.storeU8(destination + 1, rgba.loadU8(source + 1))
+            row.storeU8(destination + 2, rgba.loadU8(source + 2))
+            x = x + 1
+        }
+        var rowWritten = 0
+        unsafe { rowWritten = fwrite(row.address, 1, rowBytes, file) }
+        if rowWritten != rowBytes {
+            success = 0
+            y = height
+        } else {
+            y = y + 1
+        }
+    }
+
+    unsafe {
+        memViewFree(row)
+        fclose(file)
+    }
+    return success
+}
+
+pub fun seen_vk_capture_image_ppm(
+    physicalDevice: Int, device: Int, queue: Int, commandPool: Int,
+    image: Int, currentLayout: Int, width: Int, height: Int,
+    format: Int, path: String, flipY: Bool
+) r: Int {
+    if seen_vk_readback_dimensions_valid(width, height) == 0 { return 0 }
+    let byteCount = width * height * 4
+    let rgba = memViewAlloc(byteCount)
+    if rgba.isNull() { return 0 }
+    let readOk = seen_vk_read_image_rgba8_direct(
+        physicalDevice, device, queue, commandPool,
+        image, currentLayout, width, height, format, rgba, flipY
+    )
+    if readOk == 0 {
+        unsafe { memViewFree(rgba) }
+        return 0
+    }
+    let written = seen_vk_write_rgba8_ppm(path, rgba, width, height)
+    unsafe { memViewFree(rgba) }
+    return written
+}
+
+// Reads an image into caller-owned RGBA8 memory (width * height * 4 bytes).
+pub fun seen_vk_read_image_rgba8_view(
+    physicalDevice: Int, device: Int, queue: Int, commandPool: Int,
+    image: Int, currentLayout: Int, width: Int, height: Int,
+    format: Int, dest: MemView, flipY: Bool
+) r: Int {
+    return seen_vk_read_image_rgba8_direct(
+        physicalDevice, device, queue, commandPool,
+        image, currentLayout, width, height, format, dest, flipY
+    )
+}

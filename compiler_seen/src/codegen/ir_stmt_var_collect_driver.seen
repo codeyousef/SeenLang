@@ -1,6 +1,10 @@
+import codegen.ir_codegen_feature_state.{getFeatureEnumTypeNamesImpl}
+import codegen.ir_type_mapping.{getFixedWidthScalarLlvmTypeImpl}
+import codegen.ir_optimization.{narrowWholeReadsMark}
+import codegen.ir_string_collect.{typeNameListContainsImpl}
 import codegen.ir_codegen_state.{CodegenState, getSharedCodegenState}
 import typechecker.semantic_registry.{semanticFuturePayload}
-import typechecker.ownership_rules.{nullableGuardInterrupted, nullableGuardNames, nullableGuardDeclare, nullableGuardCallables}
+import typechecker.ownership_rules.{nullableGuardInterrupted, nullableGuardMayChange, nullableGuardNames, nullableGuardDeclare, nullableGuardCallables}
 import codegen.ir_module_function_identity.{prepareModuleFunctionValueExpressionImpl}
 // ir_stmt_var_collect_driver.seen - pre-body declaration collection driver.
 
@@ -249,10 +253,27 @@ fun narrowScanPathTypeState(path: String, varNames: Array<String>,
     return current
 }
 
-// A data struct payload is copied into a slot of its own type; every other
-// payload uses the word or text slot.
+// Whether a narrowed local of this payload is copied when it is read: a
+// scalar, an enum, a String or a data struct. Every plain read is then the
+// payload. An owner (a class, an Array) keeps the rules of its box.
+fun narrowPayloadIsCopiedState(payload: String) r: Bool {
+    if payload == "Int" or payload == "Char" or payload == "Byte" or payload == "String" or
+        payload == "Bool" or payload == "Float" or payload == "UInt" or
+        getFixedWidthScalarLlvmTypeImpl(payload) != "" or isDataTypeState(payload) { return true }
+    return typeNameListContainsImpl(getFeatureEnumTypeNamesImpl() + "|", payload)
+}
+
+// Whether a narrowed payload has a slot: the handle word of a class or
+// another word type, or a slot of the payload's own LLVM type.
+fun narrowPayloadHasSlotState(payload: String) r: Bool {
+    return payload != "" and (isClassTypeState(payload) or mapTypeState(payload) == "i64" or
+        mapTypeState(payload) == "ptr" or narrowPayloadIsCopiedState(payload))
+}
+
+// A payload that is not a word is copied into a slot of its own type.
 fun narrowSlotTypeState(payload: String) r: String {
-    if isDataTypeState(payload) {
+    if not isClassTypeState(payload) and mapTypeState(payload) != "i64" and
+        not narrowTextPayloadImpl(payload) {
         registerNarrowDataPayloadImpl(payload, mapTypeState(payload))
         return payload
     }
@@ -276,8 +297,7 @@ fun reserveNarrowedSitesState(names: Array<String>, line: Int, column: Int,
         let name = names[i]
         let payload = narrowPayloadTypeImpl(narrowScanPathTypeState(name,
             varNames, varTypes))
-        var eligible = payload != "" and (isClassTypeState(payload) or mapTypeState(payload) == "i64" or
-            ((narrowTextPayloadImpl(payload) or isDataTypeState(payload)) and name.indexOf(".", 0) < 0))
+        var eligible = narrowPayloadHasSlotState(payload)
         // A data struct payload has no usable box form: a narrowed local's
         // whole value (`let v: Small = some`, `check(some)`) is the struct,
         // so it always gets its slot, migrated or not.
@@ -323,8 +343,7 @@ fun reserveShortCircuitNarrowingState(expr: ParserExpressionNode,
         while n < names.length() {
             let name = names[n]
             let payload = narrowPayloadTypeImpl(narrowScanPathTypeState(name, varNames, varTypes))
-            if payload != "" and (isClassTypeState(payload) or mapTypeState(payload) == "i64" or
-                ((narrowTextPayloadImpl(payload) or isDataTypeState(payload)) and name.indexOf(".", 0) < 0)) and
+            if narrowPayloadHasSlotState(payload) and
                 not nullableGuardInterrupted(right, name, callables) {
                 appendCollectedDeclarationWithGlobalStateImpl(narrowSlotNameImpl(name, 0, 0, tag),
                     narrowSlotTypeState(payload))
@@ -344,6 +363,10 @@ fun reserveShortCircuitNarrowingState(expr: ParserExpressionNode,
         }
         if sites != "" { expr.callee = tag + sites }
     }
+    if expr.kind == "IfExpression" and expr.operands.length() > 2 {
+        reserveIfArmNarrowingState(expr, true, varNames, varTypes, callables)
+        reserveIfArmNarrowingState(expr, false, varNames, varTypes, callables)
+    }
     if expr.kind == "WhenExpression" {
         reserveWhenArmNarrowingState(expr, varNames, varTypes, callables)
     }
@@ -359,16 +382,62 @@ fun reserveShortCircuitNarrowingState(expr: ParserExpressionNode,
     }
 }
 
+// Smart casts in one arm of an if expression, as in an if statement. The
+// statements before an arm's value are arguments: the then arm's up to the
+// sentinel, then the else arm's.
+fun reserveIfArmNarrowingState(expr: ParserExpressionNode, onTrue: Bool,
+    varNames: Array<String>, varTypes: Array<String>, callables: Array<String>) r: Void {
+
+    let names = nullableGuardNames(expr.operands[0], onTrue, callables)
+    if names.length() == 0 { return }
+    var first = 0
+    var last = expr.arguments.length()
+    var i = 0
+    while i < expr.arguments.length() {
+        if expr.arguments[i].kind == "Sentinel" {
+            if onTrue { last = i } else { first = i + 1 }
+            break
+        }
+        i = i + 1
+    }
+    var value = 2
+    if onTrue { value = 1 }
+    var sites: String = ""
+    let tag = "when" + getPreAllocatedVarsWithGlobalStateImpl().length().toString()
+    // A tested subfield before its nullable prefix (as for `and`).
+    var n = names.length() - 1
+    while n >= 0 {
+        let name: String = names[n]
+        let payload = whenNarrowablePayloadState(name, varNames, varTypes)
+        var kept = payload != "" and
+            not nullableGuardInterrupted(expr.operands[value], name, callables)
+        i = first
+        while i < last {
+            if nullableGuardMayChange(expr.arguments[i], name, callables) { kept = false }
+            i = i + 1
+        }
+        if kept {
+            reserveWhenNarrowedNameState(expr.operands[value], name, payload, tag)
+            i = first
+            while i < last {
+                narrowRewriteExprImpl(expr.arguments[i], name, narrowReceiverNameImpl(name),
+                    narrowPayloadMembersState(payload))
+                i = i + 1
+            }
+            sites = sites + "\t" + name
+        }
+        n = n - 1
+    }
+    if sites == "" { return }
+    if onTrue { expr.callee = tag + sites } else { expr.literalType = tag + sites }
+}
+
 // A narrowable `T?` local or field path: its payload, else "".
 fun whenNarrowablePayloadState(name: String, varNames: Array<String>,
     varTypes: Array<String>) r: String {
     if name == "" { return "" }
     let payload = narrowPayloadTypeImpl(narrowScanPathTypeState(name, varNames, varTypes))
-    if payload == "" { return "" }
-    if isClassTypeState(payload) or mapTypeState(payload) == "i64" or
-        ((narrowTextPayloadImpl(payload) or isDataTypeState(payload)) and name.indexOf(".", 0) < 0) {
-        return payload
-    }
+    if narrowPayloadHasSlotState(payload) { return payload }
     return ""
 }
 
@@ -497,6 +566,9 @@ fun reserveWhenArmNarrowingState(expr: ParserExpressionNode,
 // receiver they mean the class member.
 fun narrowPayloadMembersState(payload: String) r: Array<String> {
     let members = Array<String>()
+    if safetySmartCastModuleImpl() and narrowPayloadIsCopiedState(payload) {
+        members.push(narrowWholeReadsMark())
+    }
     let candidates = Array<String>()
     candidates.push("value")
     candidates.push("hasValue")

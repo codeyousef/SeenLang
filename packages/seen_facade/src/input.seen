@@ -1,0 +1,172 @@
+import seen_window.window.{EVENT_KEY_DOWN, EVENT_MOUSE_BUTTON_DOWN, EVENT_MOUSE_BUTTON_UP, EVENT_MOUSE_MOTION, EVENT_MOUSE_WHEEL, Event}
+
+// Facade keyboard/input constants and routing helpers.
+
+pub let FACADE_KEY_ESCAPE = 41
+pub let FACADE_KEY_RETURN = 40
+pub let FACADE_KEY_BACKSPACE = 42
+pub let FACADE_KEY_F5 = 62
+pub let FACADE_KEY_F6 = 63
+pub let FACADE_KEY_F7 = 64
+pub let FACADE_KEY_F8 = 65
+pub let FACADE_MOUSE_LEFT = 1
+
+pub class FacadeInputState {
+    var mouseX: Int
+    var mouseY: Int
+    var mouseDown: Int
+    var mousePressed: Int
+    var mouseReleased: Int
+    var wheelY: Float
+    var keyPressed: Int
+    var keyChar: Int
+    var backspacePressed: Int
+    var returnPressed: Int
+    var consumed: Int
+
+    static fun new() r: FacadeInputState {
+        return FacadeInputState {
+            mouseX: 0,
+            mouseY: 0,
+            mouseDown: 0,
+            mousePressed: 0,
+            mouseReleased: 0,
+            wheelY: 0.0,
+            keyPressed: 0,
+            keyChar: 0,
+            backspacePressed: 0,
+            returnPressed: 0,
+            consumed: 0
+        }
+    }
+
+    fun beginFrame() {
+        this.mousePressed = 0
+        this.mouseReleased = 0
+        this.wheelY = 0.0
+        this.keyPressed = 0
+        this.keyChar = 0
+        this.backspacePressed = 0
+        this.returnPressed = 0
+        this.consumed = 0
+    }
+
+    fun handleEvent(event: Event) {
+        this.handleRawEvent(
+            event.eventType,
+            event.mouseEvent.x,
+            event.mouseEvent.y,
+            event.mouseEvent.button,
+            event.wheelEvent.deltaY,
+            event.keyEvent.scancode
+        )
+    }
+
+    fun handleRawEvent(eventType: Int, mouseX: Int, mouseY: Int, mouseButton: Int, wheelDeltaY: Float, scancode: Int) {
+        if eventType == EVENT_MOUSE_MOTION {
+            this.mouseX = mouseX
+            this.mouseY = mouseY
+        }
+
+        if eventType == EVENT_MOUSE_BUTTON_DOWN {
+            this.mouseX = mouseX
+            this.mouseY = mouseY
+            if mouseButton == FACADE_MOUSE_LEFT {
+                this.mouseDown = 1
+                this.mousePressed = 1
+            }
+        }
+
+        if eventType == EVENT_MOUSE_BUTTON_UP {
+            this.mouseX = mouseX
+            this.mouseY = mouseY
+            if mouseButton == FACADE_MOUSE_LEFT {
+                this.mouseDown = 0
+                this.mouseReleased = 1
+            }
+        }
+
+        if eventType == EVENT_MOUSE_WHEEL {
+            this.wheelY = wheelDeltaY
+        }
+
+        if eventType == EVENT_KEY_DOWN {
+            this.keyPressed = scancode
+            this.keyChar = facadeScancodeToAscii(scancode)
+            if scancode == FACADE_KEY_BACKSPACE {
+                this.backspacePressed = 1
+            }
+            if scancode == FACADE_KEY_RETURN {
+                this.returnPressed = 1
+            }
+        }
+    }
+}
+
+pub class FacadeInputDecision {
+    var consumed: Int
+    var wantsPlay: Int
+    var wantsPause: Int
+    var wantsStop: Int
+    var wantsCaptureToggle: Int
+
+    static fun none() r: FacadeInputDecision {
+        return FacadeInputDecision {
+            consumed: 0,
+            wantsPlay: 0,
+            wantsPause: 0,
+            wantsStop: 0,
+            wantsCaptureToggle: 0
+        }
+    }
+}
+
+pub fun facadeScancodeToAscii(scancode: Int) r: Int {
+    if scancode >= 4 { if scancode <= 29 {
+        return 97 + (scancode - 4)
+    } }
+    if scancode >= 30 { if scancode <= 38 {
+        return 49 + (scancode - 30)
+    } }
+    if scancode == 39 { return 48 }
+    if scancode == 44 { return 32 }
+    if scancode == 45 { return 45 }
+    if scancode == 46 { return 61 }
+    if scancode == 47 { return 91 }
+    if scancode == 48 { return 93 }
+    if scancode == 49 { return 92 }
+    if scancode == 51 { return 59 }
+    if scancode == 52 { return 39 }
+    if scancode == 53 { return 96 }
+    if scancode == 54 { return 44 }
+    if scancode == 55 { return 46 }
+    if scancode == 56 { return 47 }
+    return 0
+}
+
+pub fun facadeInputDecisionForKey(scancode: Int, previewCaptured: Int) r: FacadeInputDecision {
+    var decision = FacadeInputDecision.none()
+    if scancode == FACADE_KEY_F5 {
+        decision.consumed = 1
+        decision.wantsPlay = 1
+    }
+    if scancode == FACADE_KEY_F6 {
+        decision.consumed = 1
+        decision.wantsPause = 1
+    }
+    if scancode == FACADE_KEY_F7 {
+        decision.consumed = 1
+        decision.wantsStop = 1
+    }
+    if scancode == FACADE_KEY_F8 {
+        decision.consumed = 1
+        decision.wantsCaptureToggle = 1
+    }
+    if scancode == FACADE_KEY_ESCAPE {
+        if previewCaptured == 1 {
+            decision.consumed = 1
+            decision.wantsCaptureToggle = 1
+        }
+    }
+    return decision
+}

@@ -1,5 +1,20 @@
+import codegen.ir_drop_glue.{dropNicheOfPayload}
+import codegen.ir_autofree_state.{dropFreshOwnerTemporaryState}
+import codegen.ir_autofree_state.{dropFreshProducerState}
+import codegen.ir_autofree_state.{dropIsSelectionState}
+import codegen.ir_autofree_state.{dropReceiverEndsWithStatementState}
+import codegen.ir_autofree_state.{dropReceiverHoldsPayloadState}
+import codegen.ir_when_arm_gen.{setBorrowedPlaceSelection}
+import typechecker.ownership_rules.{disjointCopyExpression}
+import codegen.ir_call_low_level_driver.{generateFunctionValueCallState}
+import codegen.ir_optimization.{getNextRegFn}
+import codegen.ir_expr_type_driver.{invokedFunctionTypeState}
+import codegen.ir_call_runtime.{emitResultRuntimeBuiltinCallImpl}
+import codegen.ir_optimization.{paramSeenTypeImpl}
+import codegen.ir_codegen_feature_state.{setDefaultFillArgImpl}
+import codegen.ir_generic_type_specialize.{specializeGenericTypeImpl}
+import codegen.ir_virtual_dispatch.{setVirtualCallIsDirect}
 import codegen.ir_codegen_state.{getSharedCodegenState, setBorrowedExpressionRequest, borrowedMethodCallNodeIs}
-import codegen.ir_conditional_expr_driver.{ifExpressionSelectsLocalsImpl, setIfBorrowedPlaceSelectionImpl}
 import codegen.ir_trait_registry.{implMethodSymbolBoundImpl}
 import codegen.ir_type_mapping.{isTopLevelNullableTypeImpl}
 import codegen.ir_generic_aggregate.{genericAggregateOwnedOptionPayloadImpl, genericAggregateIsTrustedResultImpl, genericAggregateNativeReceiverSpellingImpl}
@@ -17,7 +32,7 @@ import codegen.ir_codegen_global_state.{getBoundedActiveVarCountWithGlobalStateI
 import codegen.ir_codegen_module_state.{findModuleConstantWithModuleStateImpl, getModuleConstantTypeWithModuleStateImpl, moduleConstantInvariantLoadSuffixWithModuleStateImpl}
 import codegen.ir_codegen_type_state.{mapTypeState, isInlineDataStructState, isDataTypeState, getDataTypeSizeState}
 import typechecker.ownership_rules.{ownershipIsMapDefaultCall}
-import codegen.ir_autofree_state.{dropOwnUnwrapOrDefaultState, dropFreshNullableBoxState, dropResultCannotBorrowState, dropTemporaryFieldMovePlanState, dropBorrowedRequestReachesState, dropMethodMayConsumeReceiverState, dropTemporaryReceiverDropsState, dropParkTemporaryReceiverState, dropTryExplicitArrayFieldFreeState, dropUsesMemberwiseCopyState, dropMarkCallArgumentsPreparedState, dropOwnsNullableViewHeaderState, dropInitializerShapeState, dropExprIsOwnerFieldPathState, dropMoveOutOfExprCtxState, dropFunctionValueTypeState, dropTakeDefaultOwnerPolicyState, dropIsOperatorCallState, dropExtractionBoxIsTemporaryState, dropPayloadExtractionCallState}
+import codegen.ir_autofree_state.{dropOwnUnwrapOrDefaultState, dropFreshNullableBoxState, dropResultCannotBorrowState, dropTemporaryFieldMovePlanState, dropBorrowedRequestReachesState, dropMethodMayConsumeReceiverState, dropParkTemporaryReceiverState, dropTryExplicitArrayFieldFreeState, dropUsesMemberwiseCopyState, dropMarkCallArgumentsPreparedState, dropOwnsNullableViewHeaderState, dropInitializerShapeState, dropExprIsOwnerFieldPathState, dropMoveOutOfExprCtxState, dropFunctionValueTypeState, dropTakeDefaultOwnerPolicyState, dropIsOperatorCallState, dropExtractionBoxIsTemporaryState, dropPayloadExtractionCallState}
 import codegen.ir_lowering_context_bridge.{loweringNodeIdentity}
 import codegen.ir_assignment_coerce.{prepareValueReferenceCoreImpl,
     parkOwnedValueArgumentCoreImpl, commitOwnedValueArgumentCoreImpl}
@@ -56,7 +71,7 @@ fun prepareMethodCallArgRegsAndTypesState(ctx: CodegenLoweringContext,
     argRegs: Array<String>, argTypes: Array<String>, receiverType: String,
     methodName: String) r: Void {
 
-    if receiverType.startsWith("dyn ") {
+    if receiverType.startsWith("dyn ") and not receiverType.endsWith("?") {
         var traitName = receiverType.substring(4, receiverType.length())
         let traitIndex = findStructReg(traitName, getGlobalStructNamesImpl())
         if traitIndex >= 0 { traitName = getGlobalStructNamesImpl()[traitIndex] }
@@ -196,7 +211,7 @@ fun tryGenerateOwnedOptionExtractionState(ctx: CodegenLoweringContext,
                 // A function value, like a Link, is stored as its direct
                 // word in the Source Option's `T?` field, with no header.
                 boxedPayload, isLinkTypeName(payloadType) or dropFunctionValueTypeState(payloadType) or
-                    dropNicheNullableClassType(payloadType + "?") != "",
+                    dropNicheOfPayload(payloadType) != "",
                 isTopLevelNullableTypeImpl(payloadType))
         }
         return emitOptionIntoSomeImpl(getSharedCodegenState().output,
@@ -215,8 +230,61 @@ fun methodCallReceiverSpellingState(spelling: String) r: String {
         moduleMethodReceiverAliasImpl(spelling), g_moduleFunctionOwner)
 }
 
+// A method of a generic class takes a `T` as one word, whatever T is here:
+// `box.set(1.5)` passes the bits of the Float.
+fun eraseGenericMethodArgumentsState(funcName: String, receiverType: String) r: Void {
+    let open = receiverType.indexOf("<")
+    if open < 0 { return }
+    let base = receiverType.substring(0, open)
+    let offset = if hasConventionMarkImpl("typedrecv!" + funcName) { 1 } else { 0 }
+    var i = 0
+    while i < getDefaultFillArgRegsImpl().length() and i < getDefaultFillArgTypeStrsImpl().length() {
+        let passed: String = getDefaultFillArgTypeStrsImpl()[i]
+        if passed == "double" or passed == "float" or passed == "i1" or passed == "i8" or
+            passed == "i16" or passed == "i32" {
+            let declared = paramSeenTypeImpl(funcName, i + offset)
+            if declared != "" and mapTypeState(declared) == "i64" and
+                specializeGenericTypeImpl(receiverType, base, declared) != declared {
+                let register: String = getDefaultFillArgRegsImpl()[i]
+                let word = emitResultRuntimeBuiltinCallImpl(getSharedCodegenState().output,
+                    getFeatureRegBoxImpl(), "Ok", register, passed)
+                if word != "" { setDefaultFillArgImpl(i, word, "i64") }
+            }
+        }
+        i = i + 1
+    }
+}
+
+// `f.invoke(args)`: a call through the function value f. A fresh receiver
+// (`make()(1)`) owns its closure environment until the statement ends.
+fun generateInvokeState(ctx: CodegenLoweringContext,
+    expr: ParserExpressionNode, signature: String) r: String {
+    let receiver = if expr.operands.length() > 0 { disjointCopyExpression(expr.operands[0]) }
+        else { buildChainedPathExprImpl(expr.literalValue) }
+    let receiverType = inferLoweredExpressionType(ctx, receiver)
+    // A selected closure is called, not moved: `(if c { f } else { mk() })(1)`,
+    // and so is the one a fresh container holds: `find(k)!!(1)`.
+    let savedBorrow = setBorrowedExpressionRequest(dropGlueActive() and dropBorrowedRequestReachesState(receiver))
+    let value = lowerExpression(ctx, receiver)
+    setBorrowedExpressionRequest(savedBorrow)
+    var target = value
+    if target == "0" { target = "null" }
+    if mapTypeState(receiverType) != "ptr" and value.startsWith("%") {
+        target = getNextRegFn(getFeatureRegBoxImpl())
+        getSharedCodegenState().output.append("  " + target + " = inttoptr i64 " + value + " to ptr\n")
+    }
+    if dropGlueActive() and target.startsWith("%") and dropFunctionValueTypeState(signature) and
+        dropFreshProducerState(ctx, receiver) {
+        dropParkTemporaryReceiverState(target, signature)
+    }
+    return generateFunctionValueCallState(ctx, expr, target, signature)
+}
+
 fun generateMethodCallState(ctx: CodegenLoweringContext,
     expr: ParserExpressionNode) r: String {
+
+    let invoked = invokedFunctionTypeState(expr, getSharedCodegenState().varNames, getSharedCodegenState().varTypes)
+    if invoked != "" { return generateInvokeState(ctx, expr, invoked) }
 
     // The consumer reads this call's result only within the statement.
     let borrowedResult = borrowedMethodCallNodeIs(loweringNodeIdentity(expr))
@@ -299,15 +367,12 @@ fun generateMethodCallState(ctx: CodegenLoweringContext,
 
     if receiverPhasePlan.shouldUseExplicitReceiver {
         receiverType = methodCallReceiverSpellingState(inferLoweredExpressionType(ctx, expr.operands[0]))
-        // `(if c { a } else { b }).get()` borrows the selected local, as a
-        // borrowing argument does; only a consuming method moves it.
-        var restoreSelection = false
-        var previousSelection = false
-        if dropGlueActive() and ifExpressionSelectsLocalsImpl(expr.operands[0]) and
-            not dropMethodMayConsumeReceiverState(receiverType, methodName) {
-            previousSelection = setIfBorrowedPlaceSelectionImpl(true)
-            restoreSelection = true
-        }
+        // `(if c { a } else { mk() }).get()` reads the selected value; only
+        // a consuming method takes it.
+        let selectedReceiver = dropIsSelectionState(expr.operands[0])
+        let lendsSelection = dropGlueActive() and selectedReceiver and
+            ((dropReceiverHoldsPayloadState(receiverType) and dropPayloadExtractionCallState(expr)) or
+                not dropMethodMayConsumeReceiverState(receiverType, methodName))
         // A field read off a fresh temporary (`make(k).items.length()`):
         // a consuming method takes the field out of the temporary; a scalar
         // result only reads it within the statement. Either way the
@@ -330,41 +395,26 @@ fun generateMethodCallState(ctx: CodegenLoweringContext,
                 let callResultType = inferLoweredExpressionType(ctx, expr)
                 readsReceiverOnly = callResultType != "" and
                     dropResultCannotBorrowState(callResultType)
+                if selectedReceiver {
+                    readsReceiverOnly = lendsSelection and
+                        dropReceiverEndsWithStatementState(ctx, expr, receiverType, borrowedResult)
+                } else if not readsReceiverOnly {
+                    // `find(k)!!.copy()`: the box ends with the statement too.
+                    readsReceiverOnly = dropReceiverEndsWithStatementState(ctx, expr, receiverType, borrowedResult)
+                }
             }
             let savedBorrow = setBorrowedExpressionRequest(readsReceiverOnly)
+            let savedSelection = setBorrowedPlaceSelection(lendsSelection)
             receiverReg = lowerExpression(ctx, expr.operands[0])
+            setBorrowedPlaceSelection(savedSelection)
             setBorrowedExpressionRequest(savedBorrow)
         }
-        if restoreSelection { setIfBorrowedPlaceSelectionImpl(previousSelection) }
-        if dropGlueActive() and
-            (methodName == "isErr" or methodName == "isOk" or methodName == "isOkay") and
-            genericAggregateIsTrustedResultImpl(receiverType, g_moduleFunctionOwner) and
-            dropInitializerShapeState(ctx, expr.operands[0]) == 1 {
-            dropParkTemporaryReceiverState(receiverReg, receiverType)
-        } else if dropGlueActive() and
-            (methodName == "isSome" or methodName == "isNone") and
-            dropFreshNullableBoxState(ctx, expr.operands[0], receiverType) {
-            // `find(k).isSome()` only tests the fresh value.
-            dropParkTemporaryReceiverState(receiverReg, receiverType)
-        } else if dropGlueActive() and
-            (expr.operands[0].kind == "Call" or expr.operands[0].kind == "MethodCall" or
-                expr.operands[0].kind == "StructLiteral" or
-                dropIsOperatorCallState(ctx, expr.operands[0])) and
-            // A link dereference (`__seen_link_deref`) and other internal
-            // calls yield a borrowed view of an existing owner. A method
-            // call's fresh result (`maker.list(k).length()`, through a class
-            // or a dyn receiver) is a temporary like a free call's.
-            not expr.operands[0].callee.startsWith("__") and
-            dropInitializerShapeState(ctx, expr.operands[0]) == 1 and
-            dropTemporaryReceiverDropsState(receiverType, methodName,
-                inferLoweredExpressionType(ctx, expr)) {
-            dropParkTemporaryReceiverState(receiverReg, receiverType)
-        } else if dropGlueActive() and dropPayloadExtractionCallState(expr) and
-            dropExtractionBoxIsTemporaryState(ctx, expr.operands[0], receiverType,
-                borrowedResult) {
-            // `find(k).unwrap().length()`: the payload is read within the
-            // statement; the fresh box (and the payload it owns) is
-            // released when the statement ends.
+        // A fresh receiver nothing keeps (`make().count()`, `find(k).isSome()`,
+        // `parse(s).unwrapOr(0)`, `(await load()).name()`) is dropped when the
+        // statement ends, with the payload it still holds. A method call's
+        // fresh result is a temporary like a free call's.
+        if dropFreshOwnerTemporaryState(ctx, expr.operands[0], receiverType) and
+            dropReceiverEndsWithStatementState(ctx, expr, receiverType, borrowedResult) {
             dropParkTemporaryReceiverState(receiverReg, receiverType)
         }
         let simdRedResult = emitSimdReductionImpl(getSharedCodegenState().output, getFeatureRegBoxImpl(),
@@ -658,6 +708,8 @@ fun generateMethodCallState(ctx: CodegenLoweringContext,
 
     if postResolutionPhase.shouldTryLowering and
         lowerPlan.shouldTryPrimitiveConversion {
+        setVirtualCallIsDirect(expr.operands.length() > 0 and expr.operands[0].kind == "Cast" and
+            expr.operands[0].operator == "super")
         let conversionResult = tryEmitMethodPrimitiveConversionDriver(getSharedCodegenState().output,
             methodName, receiverReg, receiverType, lowerPlan)
         if conversionResult != "" {
@@ -741,6 +793,7 @@ fun generateMethodCallState(ctx: CodegenLoweringContext,
     if not shouldUseScalarFallback {
         prepareCallArgumentsWithDefaultsState(ctx, funcName,
             expr.arguments, true, true, false, "method-call")
+        eraseGenericMethodArgumentsState(funcName, receiverType)
     }
     var registeredMethodReturnType: String = ""
     var inferredMethodReturnType: String = ""
@@ -754,6 +807,8 @@ fun generateMethodCallState(ctx: CodegenLoweringContext,
 
         inferredMethodReturnType = inferLoweredExpressionType(ctx, expr)
     }
+    setVirtualCallIsDirect(expr.operands.length() > 0 and expr.operands[0].kind == "Cast" and
+        expr.operands[0].operator == "super")
     return emitPreparedFinalMethodCallDriverState(getSharedCodegenState().output, methodName,
         receiverReg, receiverType, instanceTypeName, funcName,
         postResolutionPhase.shouldTryFinalDispatch, lowerPlan,

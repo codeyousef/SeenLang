@@ -1,3 +1,16 @@
+import codegen.ir_assignment_coerce.{coerceBorrowedNullableTargetCoreImpl}
+import codegen.ir_autofree_state.{dropBorrowedRequestReachesState}
+import codegen.ir_autofree_state.{dropFreshOwnerTemporaryState}
+import codegen.ir_drop_glue.{dropGlueActive}
+import codegen.ir_autofree_state.{dropIsSelectionState}
+import codegen.ir_autofree_state.{dropKindOfTypeState}
+import codegen.ir_autofree_state.{dropParkTemporaryReceiverState}
+import codegen.ir_module_function_identity.{moduleSourceOptionIdentityImpl}
+import typechecker.ownership_rules.{ownershipNullableHeaderTypeFor}
+import typechecker.ownership_rules.{ownershipSourceNullableHeaderTypeFor}
+import codegen.ir_assignment_coerce.{prepareBorrowedNullablePayloadCoreImpl}
+import codegen.ir_codegen_state.{setBorrowedExpressionRequest}
+import codegen.ir_value_coercion.{reifyErasedWordImpl}
 import codegen.ir_codegen_state.{getSharedCodegenState}
 import codegen.source_coverage_state.{coverSourceBranch}
 ///
@@ -9,10 +22,20 @@ import str.string.{StringBuilder}
 import codegen.ir_lowering_context.{CodegenLoweringContext}
 import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl}
 import codegen.ir_autofree_state.{dropStringTakeValueState, dropUsesMemberwiseCopyState, dropMoveOutOfExprCtxState}
-import codegen.ir_assignment_coerce.{prepareValueReferenceCoreImpl}
+import codegen.ir_assignment_coerce.{prepareValueReferenceCoreImpl, coerceOptionStoreValueCoreImpl}
+import codegen.ir_autofree_state.{conditionalBoxesArmState, conditionalTypeIsNullableState, dropInitializerShapeState, dropElvisPayloadIsOwnerState}
+import codegen.ir_lowering_context.{lowerExpression, lowerOwningExpression, inferLoweredExpressionType}
+import codegen.ir_expr_type_driver.{conditionalArmPayloadTypeState}
+import codegen.ir_type_mapping.{isTopLevelNullableTypeImpl}
+import codegen.ir_codegen_global_state.{narrowPayloadTypeImpl, getBlockTerminatedWithGlobalStateImpl}
+import codegen.ir_codegen_feature_state.{getFeatureBlockBoxImpl}
+import codegen.ir_codegen_type_state.{isDataTypeState}
+import codegen.ir_drop_glue.{dropNullableDirectWordType, dropNicheNullableClassType}
+import codegen.ir_link_gen.{isLinkTypeName}
+import typechecker.ownership_rules.{initializerArmAt, nullableGuardNullLiteral}
 import codegen.ir_value_coercion.{releaseTypedLiteralStorageImpl}
 import parser.real_parser.{ParserExpressionNode}
-import codegen.ir_optimization.{getNextRegFn}
+import codegen.ir_optimization.{getNextRegFn, getNextBlockFn}
 import codegen.ir_codegen_type_state.{mapTypeState, isInlineDataStructState, getDataTypeSizeState}
 import codegen.ir_enum_ctor_gen.{lookupEnumFieldTypeStateImpl}
 import codegen.ir_variable_gen.{findActiveVariableIndexImpl}
@@ -136,4 +159,220 @@ fun prepareBranchResultValueState(ctx: CodegenLoweringContext,
         dropMoveOutOfExprCtxState(ctx, expression)
     }
     return value
+}
+
+fun emitOptionPayloadState(output: StringBuilder, boxReg: String) r: String {
+    let valueReg = getNextRegFn(getFeatureRegBoxImpl())
+    output.append("  " + valueReg + " = call i64 @__seen_opt_val(i64 " +
+        boxReg + ")\n")
+    return valueReg
+}
+
+// The payload of a present `T?` Option box as a value of T's own LLVM type:
+// a String is the two-word SeenString stored in the box ({ i1, %SeenString },
+// as narrowTextPayloadImpl reads it), an Array is the box's word as a
+// pointer, any other payload the word itself. The box keeps ownership.
+fun emitOptionTypedPayloadState(output: StringBuilder, boxReg: String,
+    payloadType: String) r: String {
+    let payloadLlvm = mapTypeState(payloadType)
+    if payloadLlvm == "%SeenString" {
+        let boxPtr = getNextRegFn(getFeatureRegBoxImpl())
+        output.append("  " + boxPtr + " = inttoptr i64 " + boxReg + " to ptr\n")
+        let textPtr = getNextRegFn(getFeatureRegBoxImpl())
+        output.append("  " + textPtr + " = getelementptr inbounds { i1, %SeenString }, ptr " +
+            boxPtr + ", i32 0, i32 1\n")
+        let textReg = getNextRegFn(getFeatureRegBoxImpl())
+        output.append("  " + textReg + " = load %SeenString, ptr " + textPtr + "\n")
+        return textReg
+    }
+    if payloadLlvm == "i1" or payloadLlvm == "double" {
+        // Bool and Float payloads are stored in their own type ({ i1, i1 },
+        // { i1, double }), not in the erased word.
+        let boxPtr = getNextRegFn(getFeatureRegBoxImpl())
+        output.append("  " + boxPtr + " = inttoptr i64 " + boxReg + " to ptr\n")
+        let slot = getNextRegFn(getFeatureRegBoxImpl())
+        output.append("  " + slot + " = getelementptr inbounds { i1, " + payloadLlvm +
+            " }, ptr " + boxPtr + ", i32 0, i32 1\n")
+        let value = getNextRegFn(getFeatureRegBoxImpl())
+        output.append("  " + value + " = load " + payloadLlvm + ", ptr " + slot + "\n")
+        return value
+    }
+    let word = emitOptionPayloadState(output, boxReg)
+    if isDataTypeState(payloadType) {
+        // The box holds the address of the struct.
+        let place = getNextRegFn(getFeatureRegBoxImpl())
+        output.append("  " + place + " = inttoptr i64 " + word + " to ptr\n")
+        let whole = getNextRegFn(getFeatureRegBoxImpl())
+        output.append("  " + whole + " = load " + payloadLlvm + ", ptr " + place + "\n")
+        return whole
+    }
+    return reifyErasedWordImpl(output, payloadLlvm, word)
+}
+
+// A nullable arm another owner keeps (a field, an element), as a nullable
+// value of its own.
+fun copyNullableArmState(ctx: CodegenLoweringContext, arm: ParserExpressionNode,
+    boxReg: String, armType: String, payload: String) r: String {
+
+    let hasReg = getNextRegFn(getFeatureRegBoxImpl())
+    getSharedCodegenState().output.append("  " + hasReg + " = call i1 @__seen_opt_has(i64 " +
+        boxReg + ")\n")
+    let entryLabel = getNextBlockFn(getFeatureBlockBoxImpl())
+    let copyLabel = getNextBlockFn(getFeatureBlockBoxImpl())
+    let joinLabel = getNextBlockFn(getFeatureBlockBoxImpl())
+    getSharedCodegenState().output.append("  br label %" + entryLabel + "\n" + entryLabel + ":\n")
+    getSharedCodegenState().output.append("  br i1 " + hasReg + ", label %" + copyLabel +
+        ", label %" + joinLabel + "\n" + copyLabel + ":\n")
+    let value = emitOptionTypedPayloadState(getSharedCodegenState().output, boxReg, payload)
+    let copied = boxConditionalArmState(ctx, arm, value, payload, armType)
+    let copiedLabel = getNextBlockFn(getFeatureBlockBoxImpl())
+    getSharedCodegenState().output.append("  br label %" + copiedLabel + "\n" + copiedLabel + ":\n")
+    getSharedCodegenState().output.append("  br label %" + joinLabel + "\n" + joinLabel + ":\n")
+    let merged = getNextRegFn(getFeatureRegBoxImpl())
+    getSharedCodegenState().output.append("  " + merged + " = phi i64 [ 0, %" + entryLabel +
+        " ], [ " + copied + ", %" + copiedLabel + " ]\n")
+    return merged
+}
+
+// A plain arm value stored as the nullable result, as `let x: T? = value`
+// stores it.
+fun boxConditionalArmState(ctx: CodegenLoweringContext, arm: ParserExpressionNode,
+    valueReg: String, armType: String, resultType: String) r: String {
+
+    var value = valueReg
+    if armType == "String" {
+        value = dropStringTakeValueState(getSharedCodegenState().output, arm, value)
+    }
+    // A constant 0 is a value here, never null.
+    var kind: String = arm.kind
+    if value == "0" { kind = "Literal" }
+    return coerceOptionStoreValueCoreImpl(getSharedCodegenState().output, resultType,
+        armType, value, kind)
+}
+
+// The value of one arm of an if or when expression in the type of the whole
+// expression: a place its test proves present gives its payload, and a plain
+// arm of a nullable result is boxed.
+fun lowerConditionalArmState(ctx: CodegenLoweringContext,
+    expr: ParserExpressionNode, index: Int, resultType: String, owning: Bool) r: String {
+
+    let nullableResult = isTopLevelNullableTypeImpl(resultType)
+    let arm = initializerArmAt(expr, index)
+    if nullableResult and nullableGuardNullLiteral(arm) {
+        if mapTypeState(resultType) == "ptr" { return "null" }
+        return "0"
+    }
+    var value: String = ""
+    if owning { value = lowerOwningExpression(ctx, arm) }
+    else { value = lowerExpression(ctx, arm) }
+    if getBlockTerminatedWithGlobalStateImpl() { return value }
+    var armType: String = inferLoweredExpressionType(ctx, arm)
+    if narrowPayloadTypeImpl(armType) != "" {
+        let payload = conditionalArmPayloadTypeState(expr, index, armType,
+            getSharedCodegenState().varNames, getSharedCodegenState().varTypes)
+        if payload != "" {
+            if not dropNullableDirectWordType(armType) and not isLinkTypeName(armType) and
+                dropNicheNullableClassType(armType) == "" {
+                value = emitOptionTypedPayloadState(getSharedCodegenState().output, value, payload)
+            }
+            armType = payload
+        }
+    }
+    if nullableResult and armType != "" and armType != "Unknown" and
+        not conditionalTypeIsNullableState(armType) {
+        let boxed = boxConditionalArmState(ctx, arm, value, armType, resultType)
+        if owning and armType != "String" and not dropUsesMemberwiseCopyState(armType) {
+            dropMoveOutOfExprCtxState(ctx, arm)
+        }
+        return boxed
+    }
+    let payload = narrowPayloadTypeImpl(armType)
+    if nullableResult and payload != "" and conditionalBoxesArmState(ctx, expr, resultType) and
+        dropInitializerShapeState(ctx, arm) == 0 and not dropElvisPayloadIsOwnerState(payload) and
+        not ifExpressionArmIsLocalImpl(arm) {
+        return copyNullableArmState(ctx, arm, value, armType, payload)
+    }
+    return prepareBranchResultValueState(ctx, arm, value, armType, owning)
+}
+
+// Whether a selection of this type lends its arms to a consumer that only
+// reads the result: a type with one owner. A String or a Value result takes
+// a count of its own, and a number owns nothing.
+fun conditionalLendsArmsState(resultType: String) r: Bool {
+    if not dropGlueActive() or resultType == "String" or
+        dropUsesMemberwiseCopyState(resultType) { return false }
+    return dropKindOfTypeState(resultType) != 0
+}
+
+// An arm of a selection whose consumer only reads the result: a named arm
+// stays with its owner, and a fresh one (or the `T?` made for a plain arm)
+// is a statement temporary on its own edge. `parks` false keeps a fresh arm
+// alive, for a consumer whose own result may still refer to it.
+fun lowerLentConditionalArmState(ctx: CodegenLoweringContext,
+    expr: ParserExpressionNode, index: Int, resultType: String, parks: Bool) r: String {
+
+    let nullableResult = isTopLevelNullableTypeImpl(resultType)
+    let arm = initializerArmAt(expr, index)
+    if nullableResult and nullableGuardNullLiteral(arm) {
+        if mapTypeState(resultType) == "ptr" { return "null" }
+        return "0"
+    }
+    let savedBorrow = setBorrowedExpressionRequest(parks and dropBorrowedRequestReachesState(arm))
+    let savedSelection = setBorrowedPlaceSelection(dropIsSelectionState(arm))
+    var value = lowerExpression(ctx, arm)
+    setBorrowedPlaceSelection(savedSelection)
+    setBorrowedExpressionRequest(savedBorrow)
+    if getBlockTerminatedWithGlobalStateImpl() { return value }
+    var armType: String = inferLoweredExpressionType(ctx, arm)
+    let plainArm = not conditionalTypeIsNullableState(armType)
+    // Boxed below, a fresh owner belongs to its box.
+    let boxes = nullableResult and plainArm and armType != "" and armType != "Unknown"
+    let viewed = boxes and dropElvisPayloadIsOwnerState(armType)
+    if parks and (not boxes or viewed) and dropFreshOwnerTemporaryState(ctx, arm, armType) {
+        dropParkTemporaryReceiverState(value, armType)
+    }
+    if narrowPayloadTypeImpl(armType) != "" {
+        let payload = conditionalArmPayloadTypeState(expr, index, armType,
+            getSharedCodegenState().varNames, getSharedCodegenState().varTypes)
+        if payload != "" and not nullableResult {
+            if not dropNullableDirectWordType(armType) and not isLinkTypeName(armType) and
+                dropNicheNullableClassType(armType) == "" {
+                value = emitOptionTypedPayloadState(getSharedCodegenState().output, value, payload)
+            }
+            armType = payload
+        }
+    }
+    if viewed {
+        // A header around the arm, which keeps its owner.
+        let view = prepareBorrowedNullablePayloadCoreImpl(getSharedCodegenState().output,
+            armType, value, arm.kind == "StructLiteral")
+        let header = coerceBorrowedNullableTargetCoreImpl(getSharedCodegenState().output,
+            resultType, armType, view)
+        var descriptor = ownershipNullableHeaderTypeFor(armType)
+        if moduleSourceOptionIdentityImpl(resultType) != "" {
+            descriptor = ownershipSourceNullableHeaderTypeFor(armType)
+        }
+        if dropKindOfTypeState(descriptor) != 0 { dropParkTemporaryReceiverState(header, descriptor) }
+        return header
+    }
+    if boxes {
+        let boxed = boxConditionalArmState(ctx, arm, value, armType, resultType)
+        if boxed.startsWith("%") { dropParkTemporaryReceiverState(boxed, resultType) }
+        return boxed
+    }
+    return prepareBranchResultValueState(ctx, arm, value, armType, false)
+}
+
+// Set by a consumer that reads a selection but whose own result may refer
+// to it (`(if c { a } else { b }).child`): the arms are lent, and a fresh
+// one stays alive. Taken by the selection it is set for.
+var g_borrowedPlaceSelection: Bool = false
+fun setBorrowedPlaceSelection(selecting: Bool) r: Bool {
+    let previous = g_borrowedPlaceSelection
+    g_borrowedPlaceSelection = selecting
+    return previous
+}
+
+fun ifExpressionArmIsLocalImpl(arm: ParserExpressionNode) r: Bool {
+    return (arm.kind == "VarExpr" or arm.kind == "Variable") and arm.variableName != ""
 }

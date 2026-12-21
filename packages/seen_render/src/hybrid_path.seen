@@ -1,0 +1,123 @@
+// Reusable hybrid render path helpers shared by engine renderers and tests.
+
+pub let SEEN_RENDER_HYBRID_PATH_NEAR_MESH = 1
+pub let SEEN_RENDER_HYBRID_PATH_MID_FIELD = 2
+pub let SEEN_RENDER_HYBRID_PATH_FAR_FIELD = 4
+pub let SEEN_RENDER_HYBRID_PATH_CASCADE = 8
+pub let SEEN_RENDER_HYBRID_PATH_DISABLE_FOG = 16
+pub let SEEN_RENDER_HYBRID_PATH_STRICT_STATS = 32
+pub let SEEN_RENDER_HYBRID_RT_DEBUG_BASE = 16
+
+pub fun seen_render_hybrid_normalize_toggle(value: Int) r: Int {
+    if value == 0 {
+        return 0
+    }
+    return 1
+}
+
+pub fun seen_render_hybrid_path_mask(nearMesh: Int, midField: Int, farField: Int, cascade: Int) r: Int {
+    var mask = 0
+    if seen_render_hybrid_normalize_toggle(nearMesh) == 1 {
+        mask = mask + SEEN_RENDER_HYBRID_PATH_NEAR_MESH
+    }
+    if seen_render_hybrid_normalize_toggle(midField) == 1 {
+        mask = mask + SEEN_RENDER_HYBRID_PATH_MID_FIELD
+    }
+    if seen_render_hybrid_normalize_toggle(farField) == 1 {
+        mask = mask + SEEN_RENDER_HYBRID_PATH_FAR_FIELD
+    }
+    if seen_render_hybrid_normalize_toggle(cascade) == 1 {
+        mask = mask + SEEN_RENDER_HYBRID_PATH_CASCADE
+    }
+    return mask
+}
+
+pub fun seen_render_hybrid_path_mask_for_state(nearMesh: Int, midField: Int, farField: Int, cascade: Int, strictVoxelDistance: Int, fogDisabled: Int) r: Int {
+    var effectiveMidField = midField
+    if strictVoxelDistance != 0 {
+        effectiveMidField = 0
+    }
+    var mask = seen_render_hybrid_path_mask(nearMesh, effectiveMidField, farField, cascade)
+    if fogDisabled != 0 {
+        mask = mask + SEEN_RENDER_HYBRID_PATH_DISABLE_FOG
+    }
+    return mask
+}
+
+pub fun seen_render_hybrid_path_has(mask: Int, path: Int) r: Int {
+    if path <= 0 {
+        return 0
+    }
+    let shifted = mask / path
+    let bit = shifted - (shifted / 2) * 2
+    if bit == 0 {
+        return 0
+    }
+    return 1
+}
+
+pub fun seen_render_hybrid_path_mask_with_strict_stats(mask: Int, enabled: Int) r: Int {
+    if enabled == 0 {
+        return mask
+    }
+    if seen_render_hybrid_path_has(mask, SEEN_RENDER_HYBRID_PATH_STRICT_STATS) == 1 {
+        return mask
+    }
+    return mask + SEEN_RENDER_HYBRID_PATH_STRICT_STATS
+}
+
+pub fun seen_render_hybrid_deferred_required(mask: Int) r: Int {
+    if seen_render_hybrid_path_has(mask, SEEN_RENDER_HYBRID_PATH_MID_FIELD) == 1 {
+        return 1
+    }
+    if seen_render_hybrid_path_has(mask, SEEN_RENDER_HYBRID_PATH_FAR_FIELD) == 1 {
+        return 1
+    }
+    if seen_render_hybrid_path_has(mask, SEEN_RENDER_HYBRID_PATH_CASCADE) == 1 {
+        return 1
+    }
+    return 0
+}
+
+pub fun seen_render_hybrid_streaming_required(mask: Int) r: Int {
+    if seen_render_hybrid_path_has(mask, SEEN_RENDER_HYBRID_PATH_MID_FIELD) == 1 {
+        return 1
+    }
+    if seen_render_hybrid_path_has(mask, SEEN_RENDER_HYBRID_PATH_FAR_FIELD) == 1 {
+        return 1
+    }
+    if seen_render_hybrid_path_has(mask, SEEN_RENDER_HYBRID_PATH_CASCADE) == 1 {
+        return 1
+    }
+    return 0
+}
+
+pub fun seen_render_hybrid_pack_debug_flags(debugMode: Int, mask: Int) r: Int {
+    var clampedDebug = debugMode
+    if clampedDebug < 0 {
+        clampedDebug = 0
+    }
+    if clampedDebug >= SEEN_RENDER_HYBRID_RT_DEBUG_BASE {
+        clampedDebug = SEEN_RENDER_HYBRID_RT_DEBUG_BASE - 1
+    }
+    var clampedMask = mask
+    if clampedMask < 0 {
+        clampedMask = 0
+    }
+    return clampedMask * SEEN_RENDER_HYBRID_RT_DEBUG_BASE + clampedDebug
+}
+
+pub fun seen_render_hybrid_unpack_debug(packed: Int) r: Int {
+    var debug = packed - (packed / SEEN_RENDER_HYBRID_RT_DEBUG_BASE) * SEEN_RENDER_HYBRID_RT_DEBUG_BASE
+    if debug < 0 {
+        debug = debug + SEEN_RENDER_HYBRID_RT_DEBUG_BASE
+    }
+    return debug
+}
+
+pub fun seen_render_hybrid_unpack_mask(packed: Int) r: Int {
+    if packed < 0 {
+        return 0
+    }
+    return packed / SEEN_RENDER_HYBRID_RT_DEBUG_BASE
+}

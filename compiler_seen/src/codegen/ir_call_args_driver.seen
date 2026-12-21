@@ -1,5 +1,8 @@
+import codegen.ir_autofree_state.{castMakesTraitObjectState}
+import codegen.ir_autofree_state.{dropIsSelectionState}
+import typechecker.ownership_rules.{nullableGuardNullLiteral}
+import codegen.ir_autofree_state.{dropOwnsNullableViewHeaderState}
 import codegen.ir_codegen_state.{getSharedCodegenState, setBorrowedExpressionRequest}
-import codegen.ir_conditional_expr_driver.{ifExpressionSelectsLocalsImpl, setIfBorrowedPlaceSelectionImpl}
 import codegen.ir_module_function_identity.{allowCapturingClosureArgumentImpl, g_moduleFunctionBindingRegistry, g_moduleFunctionBindingsActive, moduleFunctionBindingRegistryImpl, moduleFunctionLookupCallableIndexImpl}
 import codegen.ir_drop_glue.{dropValueAliasGroupTemp, dropValueClaimGroupTemp, dropNicheNullableClassType}
 import codegen.ir_value_coercion.{releaseTypedLiteralStorageImpl}
@@ -405,7 +408,7 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
                     getSharedCodegenState().varTypes, argExpr)
             }
         }
-        // A borrowed `if` over two locals selects a place; it owns nothing.
+        // A selection lent to the parameter owns nothing.
         var borrowedPlaceSelection = false
         if argReg == "" {
             argType = inferLoweredExpressionType(ctx, argExpr)
@@ -421,7 +424,8 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
                 argType, g_moduleFunctionOwner) != "" and not isLinkTypeName(argType)
             let implicitOwningBox = paramIsOption and not sourceIsOption and
                 paramSeenType != argType and (not readOnlyNullableParameter or
-                dropInitializerShapeState(ctx, argExpr) == 1)
+                (not dropIsSelectionState(argExpr) and
+                    dropInitializerShapeState(ctx, argExpr) == 1))
             let foreignClosure = argExpr.kind == "Closure" and callArgumentCalleeIsExternImpl(funcName)
             if (dropCalleeOwnsArgumentState(funcName, argIdx) or
                 dropCalleeIsConstructorState(funcName) or implicitOwningBox) and not foreignClosure {
@@ -436,19 +440,19 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
                 let closureArgument = argExpr.kind == "Closure" and
                     not callArgumentCalleeIsExternImpl(funcName)
                 let previousAllowed = allowCapturingClosureArgumentImpl(closureArgument)
-                borrowedPlaceSelection = ifExpressionSelectsLocalsImpl(argExpr)
-                let previousSelection = setIfBorrowedPlaceSelectionImpl(borrowedPlaceSelection)
                 // A borrowing parameter reads a field of a fresh temporary
                 // (`count(make(k).items)`) within the statement; the checker
                 // rejects a result that would outlive it (E_BORROW_ESCAPES).
                 // An implicit `T?` box may take the value instead. A
-                // nullable `?:` with one fresh arm parks that arm.
+                // nullable `?:` with one fresh arm parks that arm, and a
+                // selection lends its named arms and parks its fresh ones.
                 let previousBorrow = setBorrowedExpressionRequest(
-                    (dropBorrowedRequestReachesState(argExpr) and not paramIsOption) or
+                    (dropBorrowedRequestReachesState(argExpr) and
+                        (not paramIsOption or dropIsSelectionState(argExpr))) or
                     dropNullableElvisMixedState(ctx, argExpr))
                 argReg = lowerExpression(ctx, argExpr)
                 setBorrowedExpressionRequest(previousBorrow)
-                setIfBorrowedPlaceSelectionImpl(previousSelection)
+                borrowedPlaceSelection = ifBorrowedSelectionResultImpl(argReg)
                 allowCapturingClosureArgumentImpl(previousAllowed)
             }
         }
@@ -495,7 +499,8 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
             argType, g_moduleFunctionOwner) != "" and not isLinkTypeName(argType)
         if paramIsOption and (argIsNullLiteral or
             ((not sourceHasNullableHeader or nullableArgumentIsPayloadImpl(argType, parameterPayload)) and argType != "" and argType != "Unknown" and argType != nullableParameterIdentity)) {
-            let payloadShape = dropInitializerShapeState(ctx, argExpr)
+            var payloadShape = 0
+            if not borrowedPlaceSelection { payloadShape = dropInitializerShapeState(ctx, argExpr) }
             let borrowPayload = readOnlyNullableParameter and payloadShape != 1 and
                 not argIsNullLiteral and argType != "Any" and (mapTypeState(argType) == "i64" or
                 mapTypeState(argType) == "ptr" or argType == "String" or
@@ -602,7 +607,10 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
                     dropKindOfTypeState(argType) > 0 and
                     (actualArgumentOwns or
                         implicitOption or
-                        (not ifBorrowedSelectionResultImpl(argReg) and
+                        (not borrowedPlaceSelection and
+                            // Its own lowering parks or lends it.
+                            not castMakesTraitObjectState(ctx, argExpr) and
+                            not dropOwnsNullableViewHeaderState(ctx, argExpr) and
                             dropInitializerShapeState(ctx, argExpr) == 1)) {
                     if argExpr.kind == "StructLiteral" and isInlineDataStructState(argType) {
                         // A fresh data-struct literal is built in inline
@@ -661,7 +669,7 @@ fun prepareCallArgumentsState(ctx: CodegenLoweringContext,
         var viewTraitName: String = ""
         // A value already a trait object, spelled `dyn T` or by an alias of
         // it (`type View = dyn T`), is passed as is: never boxed again.
-        let argIsDynValue = argType.startsWith("dyn ") or
+        let argIsDynValue = argType.startsWith("dyn ") or nullableGuardNullLiteral(argExpr) or
             (enableDynBoxing and
                 lookupDynParamTraitImpl(funcName, argIdx, getFeatureDynParamFuncsImpl()) != "" and
                 dynBoxTargetTypeImpl(argType) != "")

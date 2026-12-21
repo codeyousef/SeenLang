@@ -1,0 +1,621 @@
+///
+The methods of `@derive(...)`, `@reflect`, `@binary` and `@packet`, written as
+Seen source.
+
+main_compiler parses the text and adds the methods to the class, so each field
+is read, copied, compared and dropped by its own type, like any other code. The
+helpers it calls are core/derive_support.seen, which the parser imports for a
+module with a derived class.
+
+In the text, `^` and `~` stand for braces until the last step: a brace in a
+string here would start an interpolation.
+///
+
+import str.string.{StringBuilder}
+
+// Fields of one class, parents first, and what is known of their types.
+class DerivedClass {
+    var name: String          // as written after `class`, type parameters included
+    var line: Int
+    var fieldNames: Array<String>
+    var fieldTypes: Array<String>     // with `?` for a nullable field
+    var fixedFields: Array<String>    // the fields declared with `let`
+    var ownMethods: Array<String>     // methods the class writes itself
+    var typeRows: Array<String>       // "Name\tenum\tRed,Green", "Name\talias\tTarget", "T\tparam\tT"
+    var problems: Array<String>       // fields a derive cannot handle
+    var names: Int
+    var order: String                 // "Big" while writing big-endian bytes
+    var inBinary: Bool                // nested values use serialize/deserialize
+}
+
+fun derivedTraitNames() r: String {
+    return "|Clone|Hash|Eq|Equatable|Debug|Json|Serialize|Deserialize|Reflect|"
+}
+
+// The source of a class with the methods of the named traits, in one line at
+// the class's own line: what a check reports in them points at the class.
+fun derivedMethodsSource(c: DerivedClass, traits: Array<String>) r: String {
+    let out = StringBuilder.new()
+    var line = 1
+    while line < c.line {
+        out.append("\n")
+        line = line + 1
+    }
+    out.append("class " + c.name + " ^ ")
+    if derivesTrait(traits, "Clone") and not c.ownMethods.contains("clone") { derivedClone(c, out) }
+    if derivesTrait(traits, "Eq") or derivesTrait(traits, "Equatable") { derivedEq(c, out) }
+    if derivesTrait(traits, "Hash") and not c.ownMethods.contains("hash") { derivedHash(c, out) }
+    if derivesTrait(traits, "Debug") and not c.ownMethods.contains("debug") { derivedDebug(c, out) }
+    if derivesTrait(traits, "Json") {
+        if not c.ownMethods.contains("toJson") { derivedToJson(c, out) }
+        if not c.ownMethods.contains("fromJson") { derivedFromJson(c, out) }
+    }
+    if derivesTrait(traits, "Serialize") and not c.ownMethods.contains("toBytes") {
+        derivedToBytes(c, out, "toBytes", "Serialize", "", "")
+    }
+    if derivesTrait(traits, "Deserialize") and not c.ownMethods.contains("fromBytes") {
+        derivedFromBytes(c, out, "fromBytes", "Deserialize", "let at = [0]; ")
+    }
+    var t = 0
+    while t < traits.length() {
+        if traits[t].startsWith("Binary") { derivedBinary(c, out, traits[t]) }
+        if traits[t].startsWith("Packet ") { derivedPacket(c, out, derivedArgument(traits[t].substring(7, traits[t].length()))) }
+        t = t + 1
+    }
+    if derivesTrait(traits, "Reflect") { derivedReflect(c, out) }
+    out.append("~\n")
+    return out.toString().replace("^", "{").replace("~", "}")
+}
+
+fun derivesTrait(traits: Array<String>, name: String) r: Bool {
+    return traits.contains(name)
+}
+
+// ---- Types ----
+
+fun derivedTypeRow(c: DerivedClass, type: String, kind: String) r: String {
+    var i = 0
+    while i < c.typeRows.length() {
+        let start = type + "\t" + kind + "\t"
+        if c.typeRows[i].startsWith(start) {
+            return c.typeRows[i].substring(start.length(), c.typeRows[i].length())
+        }
+        i = i + 1
+    }
+    return ""
+}
+
+// A type as written, or the target of an alias.
+fun derivedType(c: DerivedClass, type: String) r: String {
+    var current = type.trim()
+    var depth = 0
+    while depth < 32 {
+        let target = derivedTypeRow(c, current, "alias")
+        if target == "" { return current }
+        current = target.trim()
+        depth = depth + 1
+    }
+    return current
+}
+
+fun derivedElement(type: String) r: String {
+    if (type.startsWith("Array<") or type.startsWith("List<")) and type.endsWith(">") {
+        return type.substring(type.indexOf("<", 0) + 1, type.length() - 1)
+    }
+    return ""
+}
+
+// "int", "unsigned", "float", "bool", "char", "text", "enum", "nullable",
+// "array", "link", "param" (a type parameter), "opaque" (nothing can be
+// derived for it) or "value" (a class or struct, asked for the same method).
+fun derivedKind(c: DerivedClass, written: String) r: String {
+    let type = derivedType(c, written)
+    if type.endsWith("?") { return "nullable" }
+    if "|Int|Int8|Int16|Int32|Int64|UInt8|UInt16|UInt32|Byte|".contains("|" + type + "|") { return "int" }
+    if type == "UInt64" or type == "UInt" { return "unsigned" }
+    if type == "Float" or type == "Float64" or type == "Float32" { return "float" }
+    if type == "Bool" { return "bool" }
+    if type == "Char" { return "char" }
+    if type == "String" { return "text" }
+    if type.startsWith("(") or type.startsWith("*") or type.startsWith("dyn ") or type == "Any" { return "opaque" }
+    if type.startsWith("Link<") { return "link" }
+    if derivedElement(type) != "" { return "array" }
+    if derivedTypeRow(c, type, "enum") != "" { return "enum" }
+    if derivedTypeRow(c, type, "param") != "" { return "param" }
+    return "value"
+}
+
+fun derivedPayload(c: DerivedClass, written: String) r: String {
+    let type = derivedType(c, written)
+    return type.substring(0, type.length() - 1)
+}
+
+fun derivedIsScalar(kind: String) r: Bool {
+    return kind == "int" or kind == "unsigned" or kind == "float" or kind == "bool" or
+        kind == "char" or kind == "enum"
+}
+
+fun derivedFresh(c: DerivedClass, stem: String) r: String {
+    c.names = c.names + 1
+    return stem + "_" + c.names.toString()
+}
+
+fun derivedProblem(c: DerivedClass, field: Int, trait: String) r: Void {
+    var asked = "@derive(" + trait + ")"
+    if trait.startsWith("@") { asked = trait }
+    c.problems.push(asked + " cannot handle the field '" + c.fieldNames[field] + "' of type '" +
+        c.fieldTypes[field] + "'; write the method in the class instead")
+}
+
+// Whether the trait can do nothing with a value of the type. Copying and
+// comparing work for a link and for a value of any type argument.
+fun derivedRejects(c: DerivedClass, written: String, links: Bool) r: Bool {
+    let kind = derivedKind(c, written)
+    if kind == "opaque" { return true }
+    if kind == "link" or kind == "param" { return not links }
+    if kind == "nullable" { return derivedRejects(c, derivedPayload(c, written), links) }
+    if kind == "array" { return derivedRejects(c, derivedElement(derivedType(c, written)), links) }
+    return false
+}
+
+// ---- Clone ----
+
+fun derivedClone(c: DerivedClass, out: StringBuilder) r: Void {
+    out.append("fun clone() r: " + c.name + " ^ ")
+    let values = Array<String>()
+    var i = 0
+    while i < c.fieldNames.length() {
+        if derivedRejects(c, c.fieldTypes[i], true) { derivedProblem(c, i, "Clone") }
+        else { values.push(derivedCloneOf(c, out, c.fieldTypes[i], "this." + c.fieldNames[i])) }
+        i = i + 1
+    }
+    derivedConstruct(c, out, values)
+}
+
+// `return C{a: <value>, ...}` and the end of the method.
+fun derivedConstruct(c: DerivedClass, out: StringBuilder, values: Array<String>) r: Void {
+    out.append("return " + c.name + "^")
+    var i = 0
+    while i < values.length() and i < c.fieldNames.length() {
+        if i > 0 { out.append(", ") }
+        out.append(c.fieldNames[i] + ": " + values[i])
+        i = i + 1
+    }
+    out.append("~ ~\n")
+}
+
+// Writes what the copy needs first and returns the copy.
+fun derivedCloneOf(c: DerivedClass, out: StringBuilder, type: String, value: String) r: String {
+    let kind = derivedKind(c, type)
+    if derivedIsScalar(kind) or kind == "text" or kind == "link" { return value }
+    if kind == "nullable" {
+        let payload = derivedPayload(c, type)
+        let inner = derivedKind(c, payload)
+        if derivedIsScalar(inner) or inner == "text" or inner == "link" { return value }
+        let copy = derivedFresh(c, "copy")
+        out.append("var " + copy + ": " + type + " = null; if " + value + " != null ^ ")
+        let held = derivedCloneOf(c, out, payload, value + "!!")
+        out.append(copy + " = " + held + " ~; ")
+        return copy
+    }
+    if kind == "array" {
+        let element = derivedElement(derivedType(c, type))
+        let inner = derivedKind(c, element)
+        if derivedIsScalar(inner) or inner == "text" { return value + ".clone()" }
+        let copy = derivedFresh(c, "copy")
+        let index = derivedFresh(c, "at")
+        out.append("let " + copy + " = Array<" + element + ">(); var " + index + " = 0; while " + index + " < " +
+            value + ".length() ^ ")
+        let item = derivedCloneOf(c, out, element, value + "[" + index + "]")
+        out.append(copy + ".push(" + item + "); " + index + " = " + index + " + 1 ~; ")
+        return copy
+    }
+    return value + ".clone()"
+}
+
+// ---- Eq ----
+
+fun derivedEq(c: DerivedClass, out: StringBuilder) r: Void {
+    if not c.ownMethods.contains("operator_eq") {
+        out.append("fun operator==(other: " + c.name + ") r: Bool ^ ")
+        var i = 0
+        while i < c.fieldNames.length() {
+            if derivedRejects(c, c.fieldTypes[i], true) { derivedProblem(c, i, "Eq") }
+            else { derivedEqOf(c, out, c.fieldTypes[i], "this." + c.fieldNames[i], "other." + c.fieldNames[i]) }
+            i = i + 1
+        }
+        out.append("return true ~\n")
+    }
+    if not c.ownMethods.contains("eq") {
+        out.append("fun eq(other: " + c.name + ") r: Bool ^ return this == other ~\n")
+    }
+}
+
+fun derivedEqOf(c: DerivedClass, out: StringBuilder, type: String, left: String, right: String) r: Void {
+    let kind = derivedKind(c, type)
+    if kind == "nullable" and derivedKind(c, derivedPayload(c, type)) == "array" {
+        out.append("if (" + left + " == null) != (" + right + " == null) ^ return false ~; if " + left +
+            " != null and " + right + " != null ^ ")
+        let payloadType = derivedPayload(c, type)
+        derivedEqOf(c, out, payloadType, left + "!!", right + "!!")
+        out.append("~; ")
+        return
+    }
+    if kind == "array" {
+        let index = derivedFresh(c, "at")
+        out.append("if " + left + ".length() != " + right + ".length() ^ return false ~; var " + index +
+            " = 0; while " + index + " < " + left + ".length() ^ ")
+        let innerType = derivedElement(derivedType(c, type))
+        derivedEqOf(c, out, innerType, left + "[" + index + "]", right + "[" + index + "]")
+        out.append(index + " = " + index + " + 1 ~; ")
+        return
+    }
+    out.append("if " + left + " != " + right + " ^ return false ~; ")
+}
+
+// ---- Hash ----
+
+fun derivedHash(c: DerivedClass, out: StringBuilder) r: Void {
+    out.append("fun hash() r: Int ^ var hash = -3750763034362895579; ")
+    var i = 0
+    while i < c.fieldNames.length() {
+        if derivedRejects(c, c.fieldTypes[i], false) { derivedProblem(c, i, "Hash") }
+        else { derivedHashOf(c, out, c.fieldTypes[i], "this." + c.fieldNames[i]) }
+        i = i + 1
+    }
+    out.append("return hash ~\n")
+}
+
+fun derivedHashOf(c: DerivedClass, out: StringBuilder, type: String, value: String) r: Void {
+    let kind = derivedKind(c, type)
+    if kind == "nullable" {
+        out.append("if " + value + " == null ^ hash = derivedHashInt(hash, 0) ~ else ^ ")
+        let payloadType = derivedPayload(c, type)
+        derivedHashOf(c, out, payloadType, value + "!!")
+        out.append("~; ")
+    } else if kind == "array" {
+        let index = derivedFresh(c, "at")
+        out.append("hash = derivedHashInt(hash, " + value + ".length()); var " + index + " = 0; while " + index +
+            " < " + value + ".length() ^ ")
+        let innerType = derivedElement(derivedType(c, type))
+        derivedHashOf(c, out, innerType, value + "[" + index + "]")
+        out.append(index + " = " + index + " + 1 ~; ")
+    } else if kind == "float" { out.append("hash = derivedHashFloat(hash, " + value + " as Float); ") }
+    else if kind == "text" { out.append("hash = derivedHashText(hash, " + value + "); ") }
+    else if derivedIsScalar(kind) { out.append("hash = derivedHashInt(hash, " + value + " as Int); ") }
+    else { out.append("hash = derivedHashInt(hash, " + value + ".hash()); ") }
+}
+
+// ---- Debug and toJson: the text of a value ----
+
+fun derivedDebug(c: DerivedClass, out: StringBuilder) r: Void {
+    out.append("fun debug() r: String ^ var text = \"" + derivedPlainName(c.name) + " ^^ \"; ")
+    var i = 0
+    while i < c.fieldNames.length() {
+        var lead = c.fieldNames[i] + ": "
+        if i > 0 { lead = ", " + lead }
+        out.append("text = text + \"" + lead + "\"; ")
+        if derivedRejects(c, c.fieldTypes[i], false) { derivedProblem(c, i, "Debug") }
+        else { derivedTextOf(c, out, c.fieldTypes[i], "this." + c.fieldNames[i], false) }
+        i = i + 1
+    }
+    out.append("return text + \" ~~\" ~\n")
+}
+
+// The text after `class`: the declaration's parameters keep no bounds, which
+// the class itself already states.
+fun derivedPlainName(name: String) r: String {
+    let open = name.indexOf("<", 0)
+    if open < 0 { return name }
+    return name.substring(0, open)
+}
+
+fun derivedToJson(c: DerivedClass, out: StringBuilder) r: Void {
+    out.append("fun toJson() r: String ^ var text = \"^^\"; ")
+    var i = 0
+    while i < c.fieldNames.length() {
+        var lead = "\\\"" + c.fieldNames[i] + "\\\": "
+        if i > 0 { lead = ", " + lead }
+        out.append("text = text + \"" + lead + "\"; ")
+        if derivedRejects(c, c.fieldTypes[i], false) { derivedProblem(c, i, "Json") }
+        else { derivedTextOf(c, out, c.fieldTypes[i], "this." + c.fieldNames[i], true) }
+        i = i + 1
+    }
+    out.append("return text + \"~~\" ~\n")
+}
+
+// Appends the value to `text`.
+fun derivedTextOf(c: DerivedClass, out: StringBuilder, type: String, value: String, json: Bool) r: Void {
+    let kind = derivedKind(c, type)
+    if kind == "nullable" {
+        out.append("if " + value + " == null ^ text = text + \"null\" ~ else ^ ")
+        let payloadType = derivedPayload(c, type)
+        derivedTextOf(c, out, payloadType, value + "!!", json)
+        out.append("~; ")
+        return
+    }
+    if kind == "array" {
+        let index = derivedFresh(c, "at")
+        out.append("text = text + \"[\"; var " + index + " = 0; while " + index + " < " + value +
+            ".length() ^ if " + index + " > 0 ^ text = text + \", \" ~; ")
+        let innerType = derivedElement(derivedType(c, type))
+        derivedTextOf(c, out, innerType, value + "[" + index + "]", json)
+        out.append(index + " = " + index + " + 1 ~; text = text + \"]\"; ")
+        return
+    }
+    if kind == "enum" {
+        // The variant's name, quoted in JSON.
+        let quote = if json { "\\\"" } else { "" }
+        let variants = derivedTypeRow(c, derivedType(c, type), "enum").split(",")
+        var i = 0
+        while i < variants.length() {
+            out.append("if " + value + " == " + derivedType(c, type) + "." + variants[i] + " ^ text = text + \"" + quote +
+                variants[i] + quote + "\" ~; ")
+            i = i + 1
+        }
+        return
+    }
+    var shown = value + ".toString()"
+    if kind == "text" { shown = "derivedJsonString(" + value + ")" }
+    if kind == "value" { shown = value + (if json { ".toJson()" } else { ".debug()" }) }
+    if json and kind == "char" { shown = "(" + value + " as Int).toString()" }
+    if json and kind == "float" { shown = "derivedJsonFloat(" + value + " as Float)" }
+    out.append("text = text + " + shown + "; ")
+}
+
+// ---- fromJson ----
+
+fun derivedFromJson(c: DerivedClass, out: StringBuilder) r: Void {
+    out.append("static fun fromJson(json: String) r: " + c.name + " ^ ")
+    let values = Array<String>()
+    var i = 0
+    while i < c.fieldNames.length() {
+        if not derivedRejects(c, c.fieldTypes[i], false) {
+            let raw = derivedFresh(c, "raw")
+            out.append("let " + raw + " = derivedJsonMember(json, \"" + c.fieldNames[i] + "\"); ")
+            values.push(derivedReadJson(c, out, c.fieldTypes[i], raw))
+        }
+        i = i + 1
+    }
+    derivedConstruct(c, out, values)
+}
+
+fun derivedCast(c: DerivedClass, type: String, value: String, from: String) r: String {
+    if derivedType(c, type) == from and type == from { return value }
+    return "(" + value + " as " + type + ")"
+}
+
+fun derivedReadJson(c: DerivedClass, out: StringBuilder, type: String, raw: String) r: String {
+    let kind = derivedKind(c, type)
+    if kind == "int" { return derivedCast(c, type, "derivedJsonInt(" + raw + ")", "Int") }
+    if kind == "char" { return "(derivedJsonInt(" + raw + ") as Char)" }
+    if kind == "unsigned" { return derivedCast(c, type, "derivedJsonUInt(" + raw + ")", "UInt64") }
+    if kind == "float" { return derivedCast(c, type, "derivedJsonFloatValue(" + raw + ")", "Float") }
+    if kind == "bool" { return derivedCast(c, type, "derivedJsonBool(" + raw + ")", "Bool") }
+    if kind == "text" { return derivedCast(c, type, "derivedJsonText(" + raw + ")", "String") }
+    if kind == "enum" {
+        let name = derivedFresh(c, "name")
+        out.append("let " + name + " = derivedJsonText(" + raw + "); ")
+        return derivedReadEnum(c, out, type, name, true)
+    }
+    if kind == "nullable" {
+        let found = derivedFresh(c, "found")
+        out.append("var " + found + ": " + type + " = null; if not derivedJsonIsNull(" + raw + ") ^ ")
+        let payloadType = derivedPayload(c, type)
+        let value = derivedReadJson(c, out, payloadType, raw)
+        out.append(found + " = " + value + " ~; ")
+        return found
+    }
+    if kind == "array" {
+        let element = derivedElement(derivedType(c, type))
+        let found = derivedFresh(c, "found")
+        let parts = derivedFresh(c, "parts")
+        let index = derivedFresh(c, "at")
+        let part = derivedFresh(c, "raw")
+        out.append("let " + found + " = Array<" + element + ">(); let " + parts + " = derivedJsonItems(" + raw +
+            "); var " + index + " = 0; while " + index + " < " + parts + ".length() ^ let " + part + " = " + parts +
+            "[" + index + "]; ")
+        let value = derivedReadJson(c, out, element, part)
+        out.append(found + ".push(" + value + "); " + index + " = " + index + " + 1 ~; ")
+        return found
+    }
+    return derivedType(c, type) + ".fromJson(" + raw + ")"
+}
+
+// The variant `value` names, by its name or its number; the first one when
+// there is no such variant.
+fun derivedReadEnum(c: DerivedClass, out: StringBuilder, type: String, value: String, byName: Bool) r: String {
+    let owner = derivedType(c, type)
+    let variants = derivedTypeRow(c, owner, "enum").split(",")
+    let found = derivedFresh(c, "found")
+    out.append("var " + found + " = " + owner + "." + variants[0] + "; ")
+    var i = 1
+    while i < variants.length() {
+        var wanted = "(" + owner + "." + variants[i] + " as Int)"
+        if byName { wanted = "\"" + variants[i] + "\"" }
+        out.append("if " + value + " == " + wanted + " ^ " + found + " = " + owner + "." + variants[i] + " ~; ")
+        i = i + 1
+    }
+    return found
+}
+
+// ---- Serialize and Deserialize ----
+
+// `@binary`, `@binary(big)`, `@binary(big, 2)`: serialize() and
+// deserialize(data); a given version number is the first value written.
+fun derivedBinary(c: DerivedClass, out: StringBuilder, form: String) r: Void {
+    c.inBinary = true
+    var version = ""
+    let words = form.split(" ")
+    var i = 1
+    while i < words.length() {
+        let word = derivedArgument(words[i])
+        if word == "big" or word == "be" { c.order = "Big" }
+        else if word != "little" and word != "le" and word != "" { version = word }
+        i = i + 1
+    }
+    var first = ""
+    var start = "let at = [0]; "
+    if version != "" {
+        first = "derivedPutInt" + c.order + "(bytes, " + version + "); "
+        start = start + "if derivedTakeInt" + c.order + "(data, at) != " + version + " ^ abort(\"these bytes are not version " +
+            version + " of " + derivedPlainName(c.name) + "\") ~; "
+    }
+    if not c.ownMethods.contains("serialize") { derivedToBytes(c, out, "serialize", "@binary", first, "") }
+    if not c.ownMethods.contains("deserialize") { derivedFromBytes(c, out, "deserialize", "@binary", start) }
+    c.order = ""
+    c.inBinary = false
+}
+
+// `@packet(id)`: the packet number and the length of the rest, four bytes
+// each, then the fields.
+fun derivedPacket(c: DerivedClass, out: StringBuilder, id: String) r: Void {
+    if not c.ownMethods.contains("writePacket") {
+        derivedToBytes(c, out, "writePacket", "@packet", "derivedPutInt(bytes, " + id + "); ",
+            "derivedSetInt32(bytes, 4, bytes.length() - 8); ")
+    }
+    if not c.ownMethods.contains("readPacket") {
+        derivedFromBytes(c, out, "readPacket", "@packet", "let at = [8]; if derivedInt32At(data, 0) != " + id +
+            " ^ abort(\"this packet is not a " + derivedPlainName(c.name) + "\") ~; ")
+    }
+}
+
+// A decorator argument without the name it was given by (`id: 7`).
+fun derivedArgument(text: String) r: String {
+    let mark = text.indexOf(":", 0)
+    return text.substring(mark + 1, text.length()).trim()
+}
+
+fun derivedToBytes(c: DerivedClass, out: StringBuilder, method: String, trait: String, first: String,
+    last: String) r: Void {
+    out.append("fun " + method + "() r: Array<UInt8> ^ let bytes = Array<UInt8>(); " + first)
+    var i = 0
+    while i < c.fieldNames.length() {
+        if derivedRejects(c, c.fieldTypes[i], false) { derivedProblem(c, i, trait) }
+        else { derivedPut(c, out, c.fieldTypes[i], "this." + c.fieldNames[i]) }
+        i = i + 1
+    }
+    out.append(last + "return bytes ~\n")
+}
+
+fun derivedPut(c: DerivedClass, out: StringBuilder, type: String, value: String) r: Void {
+    let kind = derivedKind(c, type)
+    if kind == "nullable" {
+        out.append("if " + value + " == null ^ derivedPutByte(bytes, 0) ~ else ^ derivedPutByte(bytes, 1); ")
+        let payloadType = derivedPayload(c, type)
+        derivedPut(c, out, payloadType, value + "!!")
+        out.append("~; ")
+    } else if kind == "array" {
+        let index = derivedFresh(c, "at")
+        out.append("derivedPutInt" + c.order + "(bytes, " + value + ".length()); var " + index + " = 0; while " + index + " < " +
+            value + ".length() ^ ")
+        let innerType = derivedElement(derivedType(c, type))
+        derivedPut(c, out, innerType, value + "[" + index + "]")
+        out.append(index + " = " + index + " + 1 ~; ")
+    } else if kind == "bool" { out.append("derivedPutByte(bytes, " + value + " as Int); ") }
+    else if kind == "float" { out.append("derivedPutInt" + c.order + "(bytes, derivedFloatBits(" + value + " as Float)); ") }
+    else if kind == "text" {
+        out.append("derivedPutInt" + c.order + "(bytes, " + value + ".length()); derivedPutText(bytes, " + value + "); ")
+    }
+    else if derivedIsScalar(kind) { out.append("derivedPutInt" + c.order + "(bytes, " + value + " as Int); ") }
+    else {
+        let part = derivedFresh(c, "part")
+        let method = if c.inBinary { ".serialize()" } else { ".toBytes()" }
+        out.append("let " + part + " = " + value + method + "; derivedPutInt" + c.order + "(bytes, " + part +
+            ".length()); derivedPutBytes(bytes, " + part + "); ")
+    }
+}
+
+fun derivedFromBytes(c: DerivedClass, out: StringBuilder, method: String, trait: String, start: String) r: Void {
+    out.append("static fun " + method + "(data: Array<UInt8>) r: " + c.name + " ^ " + start)
+    let values = Array<String>()
+    var i = 0
+    while i < c.fieldNames.length() {
+        if derivedRejects(c, c.fieldTypes[i], false) { derivedProblem(c, i, trait) }
+        else { values.push(derivedTake(c, out, c.fieldTypes[i])) }
+        i = i + 1
+    }
+    derivedConstruct(c, out, values)
+}
+
+// Fields are read in order, each into a variable of its own.
+fun derivedTake(c: DerivedClass, out: StringBuilder, type: String) r: String {
+    let kind = derivedKind(c, type)
+    let found = derivedFresh(c, "found")
+    if kind == "enum" {
+        out.append("let " + found + " = derivedTakeInt" + c.order + "(data, at); ")
+        return derivedReadEnum(c, out, type, found, false)
+    }
+    if kind == "nullable" {
+        out.append("var " + found + ": " + type + " = null; if derivedTakeByte(data, at) != 0 ^ ")
+        let payloadType = derivedPayload(c, type)
+        let value = derivedTake(c, out, payloadType)
+        out.append(found + " = " + value + " ~; ")
+        return found
+    }
+    if kind == "array" {
+        let element = derivedElement(derivedType(c, type))
+        let count = derivedFresh(c, "count")
+        let index = derivedFresh(c, "at")
+        out.append("let " + found + " = Array<" + element + ">(); let " + count + " = derivedTakeInt" + c.order + "(data, at); var " +
+            index + " = 0; while " + index + " < " + count + " ^ ")
+        let value = derivedTake(c, out, element)
+        out.append(found + ".push(" + value + "); " + index + " = " + index + " + 1 ~; ")
+        return found
+    }
+    let number = "derivedTakeInt" + c.order + "(data, at)"
+    if kind == "text" or kind == "value" {
+        // The length, then that many bytes.
+        let count = derivedFresh(c, "count")
+        out.append("let " + count + " = " + number + "; ")
+        var taken = derivedCast(c, type, "derivedTakeText(data, at, " + count + ")", "String")
+        if kind == "value" {
+            let method = if c.inBinary { ".deserialize(" } else { ".fromBytes(" }
+            taken = derivedType(c, type) + method + "derivedTakeBytes(data, at, " + count + "))"
+        }
+        out.append("let " + found + " = " + taken + "; ")
+        return found
+    }
+    var read = number + " as " + type
+    if type == "Int" { read = number }
+    if kind == "bool" { read = "derivedTakeByte(data, at) != 0" }
+    if kind == "float" { read = derivedCast(c, type, "derivedFloatOfBits(" + number + ")", "Float") }
+    out.append("let " + found + " = " + read + "; ")
+    return found
+}
+
+// ---- Reflect ----
+
+fun derivedReflect(c: DerivedClass, out: StringBuilder) r: Void {
+    out.append("fun getTypeName() r: String ^ return \"" + derivedPlainName(c.name) + "\" ~\n")
+    out.append("fun getFieldCount() r: Int ^ return " + c.fieldNames.length().toString() + " ~\n")
+    out.append("fun getFieldNames() r: Array<String> ^ let names = Array<String>(); ")
+    var i = 0
+    while i < c.fieldNames.length() {
+        out.append("names.push(\"" + c.fieldNames[i] + "\"); ")
+        i = i + 1
+    }
+    out.append("return names ~\n")
+    // Number, Bool, Char and enum fields by position; others have no number.
+    let reads = StringBuilder.new()
+    let writes = StringBuilder.new()
+    i = 0
+    while i < c.fieldNames.length() {
+        let kind = derivedKind(c, c.fieldTypes[i])
+        let field = "this." + c.fieldNames[i]
+        if kind == "int" or kind == "unsigned" or kind == "bool" or kind == "char" or kind == "enum" or
+            kind == "float" {
+            reads.append("if index == " + i.toString() + " ^ return " + field + " as Int ~; ")
+            if not c.fixedFields.contains(c.fieldNames[i]) {
+                let stored = if kind == "bool" { "value != 0" } else { "value as " + c.fieldTypes[i] }
+                writes.append("if index == " + i.toString() + " ^ " + field + " = " + stored + "; return ~; ")
+            }
+        }
+        i = i + 1
+    }
+    let start = "abort(\"" + derivedPlainName(c.name) + " has no number "
+    out.append("fun getFieldValue(index: Int) r: Int ^ " + reads.toString() + start +
+        "in field \" + index.toString()); return 0 ~\n")
+    out.append("fun setFieldValue(index: Int, value: Int) r: Void ^ " + writes.toString() + start +
+        "to set in field \" + index.toString()) ~\n")
+}

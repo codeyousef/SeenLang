@@ -15,7 +15,17 @@ class Entity {
 
 The `@reflect` decorator generates metadata that can be queried at runtime.
 
-## API
+## Generated methods
+
+| Method | Return | Description |
+|--------|--------|-------------|
+| `getTypeName()` | `String` | Name of the class |
+| `getFieldCount()` | `Int` | Number of fields |
+| `getFieldNames()` | `Array<String>` | Field names in declaration order |
+| `getFieldValue(index: Int)` | `Int` | Value of a whole-number field |
+| `setFieldValue(index: Int, value: Int)` | `Void` | Store a whole-number field |
+
+## Helpers
 
 ```seen
 import core.reflect
@@ -40,7 +50,7 @@ fun main() {
     let player = Player { name: "Alice", score: 100, level: 5 }
 
     // Get field names
-    let fields = player.fieldNames()
+    let fields = player.getFieldNames()
     for field in fields {
         println("Field: {field}")
     }
@@ -74,7 +84,7 @@ fun main() {
     let config = Config { name: "app", port: 8080, debug: true }
 
     // Reflection
-    let fields = config.fieldNames()
+    let fields = config.getFieldNames()
     println("Fields: {fields.length()}")
 
     // Debug (from @derive(Debug))

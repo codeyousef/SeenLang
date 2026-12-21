@@ -1,3 +1,5 @@
+import typechecker.type_ref.{typeRefWithNull}
+import codegen.ir_when_arm_gen.{emitOptionTypedPayloadState}
 import codegen.ir_codegen_state.{getSharedCodegenState}
 import codegen.source_coverage_state.{sourceCoverageActive, coverSourceBranch}
 // ir_if_statement_driver.seen - if/if-let statement lowering.
@@ -5,7 +7,7 @@ import codegen.source_coverage_state.{sourceCoverageActive, coverSourceBranch}
 import parser.real_parser.{StatementNode}
 import str.string.{StringBuilder}
 import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl, getFeatureBlockBoxImpl}
-import codegen.ir_codegen_global_state.{getBoundedActiveVarCountWithGlobalStateImpl, setActiveVarCountWithGlobalStateImpl, getBlockTerminatedWithGlobalStateImpl, setBlockTerminatedWithGlobalStateImpl, bindNarrowedNamesWithGlobalStateImpl, resolveNarrowSlotWithGlobalStateImpl, getPreAllocatedVarsWithGlobalStateImpl, getPreAllocatedTypesWithGlobalStateImpl, narrowPayloadTypeImpl}
+import codegen.ir_codegen_global_state.{getBoundedActiveVarCountWithGlobalStateImpl, setActiveVarCountWithGlobalStateImpl, getBlockTerminatedWithGlobalStateImpl, setBlockTerminatedWithGlobalStateImpl, resolveNarrowSlotWithGlobalStateImpl, getPreAllocatedVarsWithGlobalStateImpl, getPreAllocatedTypesWithGlobalStateImpl, narrowPayloadTypeImpl}
 import codegen.ir_codegen_type_state.{mapTypeState}
 import codegen.ir_type_ops_comparison.{isBoxedOptionSeenTypeImpl}
 import codegen.ir_function_body.{planFunctionBodyConstantIfImpl, emitFunctionBodyConstantIfNoteImpl, emitFunctionBodyPairedSelectStoreImpl, emitFunctionBodySingleArmSelectStoreImpl, emitFunctionBodyIfBranchingImpl}
@@ -186,9 +188,7 @@ fun generateIfStatementState(ctx: CodegenLoweringContext,
     let beforeMovedNames = getCurrentFunctionEmissionStateImpl().movedVarNames
     let beforeMovedCount = getCurrentFunctionEmissionStateImpl().movedVarCount
     let savedNarrowCount = getBoundedActiveVarCountWithGlobalStateImpl(getSharedCodegenState().varNames)
-    let _ = bindNarrowedNamesWithGlobalStateImpl(getSharedCodegenState().output, getFeatureRegBoxImpl(),
-        getSharedCodegenState().varNames, getSharedCodegenState().varRegs, getSharedCodegenState().varTypes, narrowTrue, stmt.line, stmt.column, "t")
-    bindNarrowedPathsState(ctx, narrowTrue, stmt.line, stmt.column, "t")
+    bindNarrowedSitesState(ctx, narrowTrue, stmt.line, stmt.column, "t")
     lowerBlock(ctx, stmt.thenBranch)
     setActiveVarCountWithGlobalStateImpl(savedNarrowCount)
     let thenTerminated = getBlockTerminatedWithGlobalStateImpl()
@@ -200,10 +200,7 @@ fun generateIfStatementState(ctx: CodegenLoweringContext,
     setBlockTerminatedWithGlobalStateImpl(false)
     restoreMovedVariablesImpl(getCurrentFunctionEmissionStateImpl(), beforeMovedNames, beforeMovedCount)
     if hasElseBranch {
-        let _ = bindNarrowedNamesWithGlobalStateImpl(getSharedCodegenState().output,
-            getFeatureRegBoxImpl(), getSharedCodegenState().varNames, getSharedCodegenState().varRegs, getSharedCodegenState().varTypes, narrowFalse,
-            stmt.line, stmt.column, "e")
-        bindNarrowedPathsState(ctx, narrowFalse, stmt.line, stmt.column, "e")
+        bindNarrowedSitesState(ctx, narrowFalse, stmt.line, stmt.column, "e")
         lowerBlock(ctx, stmt.elseBranch)
         setActiveVarCountWithGlobalStateImpl(savedNarrowCount)
     }
@@ -229,10 +226,7 @@ fun generateIfStatementState(ctx: CodegenLoweringContext,
         getSharedCodegenState().output.append(branching.endLabel + ":\n")
         // `if x == null { return }` narrows x for the rest of the block.
         let afterNames = narrowNamesAfterIfImpl(stmt, narrowTrue, narrowFalse)
-        let _ = bindNarrowedNamesWithGlobalStateImpl(getSharedCodegenState().output,
-            getFeatureRegBoxImpl(), getSharedCodegenState().varNames, getSharedCodegenState().varRegs, getSharedCodegenState().varTypes, afterNames,
-            stmt.line, stmt.column, "a")
-        bindNarrowedPathsState(ctx, afterNames, stmt.line, stmt.column, "a")
+        bindNarrowedSitesState(ctx, afterNames, stmt.line, stmt.column, "a")
     }
     setBlockTerminatedWithGlobalStateImpl(allBranchesTerminated)
     return IfStatementDriverResult.new(branchesEliminated)
@@ -385,6 +379,56 @@ fun generateIfLetStatementState(ctx: CodegenLoweringContext,
     setBlockTerminatedWithGlobalStateImpl(allBranchesTerminated)
 }
 
+// Bind every name a null test proved present at one site: the locals first,
+// then the field paths, which may read through them.
+fun bindNarrowedSitesState(ctx: CodegenLoweringContext, names: Array<String>,
+    line: Int, column: Int, tag: String) r: Void {
+
+    var i = 0
+    while i < names.length() {
+        let name = names[i]
+        let slotReg = resolveNarrowSlotWithGlobalStateImpl(
+            narrowSlotNameImpl(name, line, column, tag))
+        let activeCount = getBoundedActiveVarCountWithGlobalStateImpl(
+            getSharedCodegenState().varNames)
+        var idx = -1
+        if slotReg != "" {
+            idx = findActiveVariableIndexImpl(getSharedCodegenState().varNames, activeCount, name)
+        }
+        if idx >= 0 {
+            let nullableType: String = getSharedCodegenState().varTypes[idx]
+            let payload = narrowPayloadTypeImpl(nullableType)
+            if payload != "" {
+                let boxReg = getNextRegFn(getFeatureRegBoxImpl())
+                getSharedCodegenState().output.append("  " + boxReg + " = load i64, ptr " +
+                    getSharedCodegenState().varRegs[idx] + "\n")
+                storeNarrowedPayloadState(boxReg, nullableType, payload, slotReg)
+                setActiveVarCountWithGlobalStateImpl(
+                    storeActiveVariableBindingImpl(getSharedCodegenState().varNames,
+                        getSharedCodegenState().varRegs, getSharedCodegenState().varTypes,
+                        activeCount, narrowReceiverNameImpl(name), slotReg, payload))
+            }
+        }
+        i = i + 1
+    }
+    bindNarrowedPathsState(ctx, names, line, column, tag)
+}
+
+// Copy the payload of a present `T?` into its slot, in the slot's own type:
+// a borrowed view, the box keeps ownership.
+fun storeNarrowedPayloadState(boxReg: String, nullableType: String,
+    payload: String, slotReg: String) r: Void {
+
+    var valueReg = boxReg
+    var storedLlvm = mapTypeState(payload)
+    // A niche `C?` (0.24 WP-7) already is the handle, a word.
+    if dropNicheNullableClassType(nullableType) == "" {
+        valueReg = emitOptionTypedPayloadState(getSharedCodegenState().output, boxReg, payload)
+    } else { storedLlvm = "i64" }
+    getSharedCodegenState().output.append("  store " + storedLlvm + " " + valueReg +
+        ", ptr " + slotReg + "\n")
+}
+
 // FEL-3121: bind narrowed field paths (`if this.tail != null`). The path is
 // evaluated once on entry and its unwrapped handle kept in the reserved slot;
 // the pre-scan renamed the path's receivers in the region to that binding.
@@ -425,17 +469,7 @@ fun bindNarrowedPathsState(ctx: CodegenLoweringContext, names: Array<String>, li
                     earlier = earlier + 1
                 }
                 let boxReg = lowerExpression(ctx, narrowPathExprImpl(place))
-                let valueReg = getNextRegFn(getFeatureRegBoxImpl())
-                if payload != "" and dropNicheNullableClassType(payload + "?") != "" {
-                    // A niche `C?` field (0.24 WP-7) already is the handle.
-                    getSharedCodegenState().output.append("  " + valueReg +
-                        " = add i64 " + boxReg + ", 0\n")
-                } else {
-                    getSharedCodegenState().output.append("  " + valueReg +
-                        " = call i64 @__seen_opt_val(i64 " + boxReg + ")\n")
-                }
-                getSharedCodegenState().output.append("  store i64 " + valueReg + ", ptr " + slotReg +
-                    "\n")
+                if payload != "" { storeNarrowedPayloadState(boxReg, typeRefWithNull(payload), payload, slotReg) }
                 let activeCount = getBoundedActiveVarCountWithGlobalStateImpl(
                     getSharedCodegenState().varNames)
                 setActiveVarCountWithGlobalStateImpl(

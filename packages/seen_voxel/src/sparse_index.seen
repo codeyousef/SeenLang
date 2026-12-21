@@ -1,0 +1,546 @@
+// Reusable sparse world directory primitives for chunked voxel engines.
+
+pub let SEEN_VOXEL_SPARSE_SUPERCHUNK_AXIS = 16
+pub let SEEN_VOXEL_SPARSE_MORTON_BITS = 20
+pub let SEEN_VOXEL_SPARSE_COORD_BIAS = 524288
+pub let SEEN_VOXEL_SPARSE_KIND_UNKNOWN = 0
+pub let SEEN_VOXEL_SPARSE_KIND_ACTIVE = 1
+pub let SEEN_VOXEL_SPARSE_KIND_COMPRESSED = 2
+pub let SEEN_VOXEL_SPARSE_KIND_SVDAG = 3
+pub let SEEN_VOXEL_SPARSE_KIND_BRICK = 4
+pub let SEEN_VOXEL_SPARSE_KIND_PREGEN = 5
+// Smallest slot table of the chunk lookup index; it doubles past half full.
+pub let SEEN_VOXEL_SPARSE_INDEX_MIN_SLOTS = 1024
+
+// Lookup-index hash of a chunk coordinate (any sign, any range: entries are
+// confirmed against the stored coordinates).
+pub fun seen_voxel_sparse_chunk_hash(cx: Int, cy: Int, cz: Int, mask: Int) r: Int {
+    let h = (cx * 73856093) ^ (cy * 19349663) ^ (cz * 83492791)
+    return (h ^ (h >> 17)) & mask
+}
+
+pub fun seen_voxel_sparse_floor_div(value: Int, divisor: Int) r: Int {
+    if value >= 0 {
+        return value / divisor
+    }
+    return -((((0 - value) - 1) / divisor) + 1)
+}
+
+pub fun seen_voxel_sparse_abs(value: Int) r: Int {
+    if value < 0 { return 0 - value }
+    return value
+}
+
+pub fun seen_voxel_sparse_max3(a: Int, b: Int, c: Int) r: Int {
+    var m = a
+    if b > m { m = b }
+    if c > m { m = c }
+    return m
+}
+
+pub fun seen_voxel_sparse_coord_supported(coord: Int) r: Bool {
+    let biased = coord + SEEN_VOXEL_SPARSE_COORD_BIAS
+    if biased < 0 { return false }
+    if biased >= 1048576 { return false }
+    return true
+}
+
+pub fun seen_voxel_sparse_morton3_limited(x: Int, y: Int, z: Int, bits: Int) r: Int {
+    var key = 0
+    var scale = 1
+    var xi = x
+    var yi = y
+    var zi = z
+    var i = 0
+    while i < bits {
+        let xb = xi - (xi / 2) * 2
+        let yb = yi - (yi / 2) * 2
+        let zb = zi - (zi / 2) * 2
+        key = key + xb * scale + yb * scale * 2 + zb * scale * 4
+        xi = xi / 2
+        yi = yi / 2
+        zi = zi / 2
+        scale = scale * 8
+        i = i + 1
+    }
+    return key
+}
+
+pub fun seen_voxel_sparse_super_coord(chunkCoord: Int) r: Int {
+    return seen_voxel_sparse_floor_div(chunkCoord, SEEN_VOXEL_SPARSE_SUPERCHUNK_AXIS)
+}
+
+pub fun seen_voxel_sparse_local_coord(chunkCoord: Int) r: Int {
+    let sc = seen_voxel_sparse_super_coord(chunkCoord)
+    return chunkCoord - sc * SEEN_VOXEL_SPARSE_SUPERCHUNK_AXIS
+}
+
+pub fun seen_voxel_sparse_super_key(sx: Int, sy: Int, sz: Int) r: Int {
+    if seen_voxel_sparse_coord_supported(sx) == false { return -1 }
+    if seen_voxel_sparse_coord_supported(sy) == false { return -1 }
+    if seen_voxel_sparse_coord_supported(sz) == false { return -1 }
+    return seen_voxel_sparse_morton3_limited(sx + SEEN_VOXEL_SPARSE_COORD_BIAS, sy + SEEN_VOXEL_SPARSE_COORD_BIAS, sz + SEEN_VOXEL_SPARSE_COORD_BIAS, SEEN_VOXEL_SPARSE_MORTON_BITS)
+}
+
+pub fun seen_voxel_sparse_chunk_local_key(cx: Int, cy: Int, cz: Int) r: Int {
+    let lx = seen_voxel_sparse_local_coord(cx)
+    let ly = seen_voxel_sparse_local_coord(cy)
+    let lz = seen_voxel_sparse_local_coord(cz)
+    return seen_voxel_sparse_morton3_limited(lx, ly, lz, 4)
+}
+
+pub fun seen_voxel_sparse_chunk_ring_distance(cx: Int, cy: Int, cz: Int, centerCX: Int, centerCY: Int, centerCZ: Int) r: Int {
+    let dx = seen_voxel_sparse_abs(cx - centerCX)
+    let dy = seen_voxel_sparse_abs(cy - centerCY)
+    let dz = seen_voxel_sparse_abs(cz - centerCZ)
+    return seen_voxel_sparse_max3(dx, dy, dz)
+}
+
+pub fun seen_voxel_sparse_positive_span(minValue: Int, maxValue: Int) r: Int {
+    if maxValue < minValue { return 0 }
+    return maxValue - minValue + 1
+}
+
+pub fun seen_voxel_sparse_super_span_for_chunk_range(minCoord: Int, maxCoord: Int) r: Int {
+    if maxCoord < minCoord { return 0 }
+    let minSuper = seen_voxel_sparse_super_coord(minCoord)
+    let maxSuper = seen_voxel_sparse_super_coord(maxCoord)
+    return seen_voxel_sparse_positive_span(minSuper, maxSuper)
+}
+
+pub fun seen_voxel_sparse_lod_for_ring(distance: Int, nearRadius: Int, midRadius: Int, farRadius: Int) r: Int {
+    if distance <= nearRadius { return 0 }
+    if distance <= midRadius { return 1 }
+    if distance <= farRadius { return 2 }
+    return 3
+}
+
+pub class VoxelSparseSelection {
+    var indices: Array<Int>
+    var lods: Array<Int>
+
+    static fun new() r: VoxelSparseSelection {
+        return VoxelSparseSelection {
+            indices: Array<Int>(),
+            lods: Array<Int>()
+        }
+    }
+
+    fun count() r: Int {
+        return this.indices.length()
+    }
+
+    fun add(index: Int, lod: Int) {
+        this.indices.push(index)
+        this.lods.push(lod)
+    }
+}
+
+pub class VoxelSparseWorldDirectory {
+    var superKeys: Array<Int>
+    var superStarts: Array<Int>
+    var superCounts: Array<Int>
+    var chunkSuperKeys: Array<Int>
+    var chunkLocalKeys: Array<Int>
+    var chunkX: Array<Int>
+    var chunkY: Array<Int>
+    var chunkZ: Array<Int>
+    var kinds: Array<Int>
+    var payloads: Array<Int>
+    // Open-addressed chunk lookup index: each slot holds a record index or
+    // -1. Records move (swap-remove, sorting), and every move updates it.
+    var indexSlots: Array<Int>
+    var indexMask: Int
+    var finalized: Int
+    var generatedExtentEnabled: Int
+    var generatedMinCX: Int
+    var generatedMaxCX: Int
+    var generatedMinCY: Int
+    var generatedMaxCY: Int
+    var generatedMinCZ: Int
+    var generatedMaxCZ: Int
+
+    static fun new() r: VoxelSparseWorldDirectory {
+        return VoxelSparseWorldDirectory {
+            superKeys: Array<Int>(),
+            superStarts: Array<Int>(),
+            superCounts: Array<Int>(),
+            chunkSuperKeys: Array<Int>(),
+            chunkLocalKeys: Array<Int>(),
+            chunkX: Array<Int>(),
+            chunkY: Array<Int>(),
+            chunkZ: Array<Int>(),
+            kinds: Array<Int>(),
+            payloads: Array<Int>(),
+            indexSlots: seen_voxel_sparse_empty_slots(SEEN_VOXEL_SPARSE_INDEX_MIN_SLOTS),
+            indexMask: SEEN_VOXEL_SPARSE_INDEX_MIN_SLOTS - 1,
+            finalized: 1,
+            generatedExtentEnabled: 0,
+            generatedMinCX: 0,
+            generatedMaxCX: -1,
+            generatedMinCY: 0,
+            generatedMaxCY: -1,
+            generatedMinCZ: 0,
+            generatedMaxCZ: -1
+        }
+    }
+
+    fun clear() {
+        this.superKeys = Array<Int>()
+        this.superStarts = Array<Int>()
+        this.superCounts = Array<Int>()
+        this.chunkSuperKeys = Array<Int>()
+        this.chunkLocalKeys = Array<Int>()
+        this.chunkX = Array<Int>()
+        this.chunkY = Array<Int>()
+        this.chunkZ = Array<Int>()
+        this.kinds = Array<Int>()
+        this.payloads = Array<Int>()
+        this.indexSlots = seen_voxel_sparse_empty_slots(SEEN_VOXEL_SPARSE_INDEX_MIN_SLOTS)
+        this.indexMask = SEEN_VOXEL_SPARSE_INDEX_MIN_SLOTS - 1
+        this.finalized = 1
+        this.clearGeneratedExtent()
+    }
+
+    fun chunkCount() r: Int {
+        return this.chunkX.length()
+    }
+
+    fun superchunkCount() r: Int {
+        this.ensureFinalized()
+        return this.superKeys.length()
+    }
+
+    fun setGeneratedExtent(minCX: Int, maxCX: Int, minCY: Int, maxCY: Int, minCZ: Int, maxCZ: Int) {
+        if maxCX < minCX or maxCY < minCY or maxCZ < minCZ {
+            this.clearGeneratedExtent()
+            return
+        }
+        this.generatedExtentEnabled = 1
+        this.generatedMinCX = minCX
+        this.generatedMaxCX = maxCX
+        this.generatedMinCY = minCY
+        this.generatedMaxCY = maxCY
+        this.generatedMinCZ = minCZ
+        this.generatedMaxCZ = maxCZ
+    }
+
+    fun clearGeneratedExtent() {
+        this.generatedExtentEnabled = 0
+        this.generatedMinCX = 0
+        this.generatedMaxCX = -1
+        this.generatedMinCY = 0
+        this.generatedMaxCY = -1
+        this.generatedMinCZ = 0
+        this.generatedMaxCZ = -1
+    }
+
+    fun generatedExtentChunkCount() r: Int {
+        if this.generatedExtentEnabled == 0 { return 0 }
+        let spanX = seen_voxel_sparse_positive_span(this.generatedMinCX, this.generatedMaxCX)
+        let spanY = seen_voxel_sparse_positive_span(this.generatedMinCY, this.generatedMaxCY)
+        let spanZ = seen_voxel_sparse_positive_span(this.generatedMinCZ, this.generatedMaxCZ)
+        return spanX * spanY * spanZ
+    }
+
+    fun generatedExtentSuperchunkCount() r: Int {
+        if this.generatedExtentEnabled == 0 { return 0 }
+        let spanX = seen_voxel_sparse_super_span_for_chunk_range(this.generatedMinCX, this.generatedMaxCX)
+        let spanY = seen_voxel_sparse_super_span_for_chunk_range(this.generatedMinCY, this.generatedMaxCY)
+        let spanZ = seen_voxel_sparse_super_span_for_chunk_range(this.generatedMinCZ, this.generatedMaxCZ)
+        return spanX * spanY * spanZ
+    }
+
+    fun logicalAddressableChunkCount() r: Int {
+        let generated = this.generatedExtentChunkCount()
+        let resident = this.chunkCount()
+        if generated > resident { return generated }
+        return resident
+    }
+
+    fun logicalSuperchunkCount() r: Int {
+        let generated = this.generatedExtentSuperchunkCount()
+        let resident = this.superchunkCount()
+        if generated > resident { return generated }
+        return resident
+    }
+
+    fun recordAt(record: Int, cx: Int, cy: Int, cz: Int) r: Bool {
+        if this.chunkX.get(record) != cx { return false }
+        if this.chunkY.get(record) != cy { return false }
+        return this.chunkZ.get(record) == cz
+    }
+
+    // Slot holding (cx, cy, cz), or the empty slot where it would go.
+    fun indexSlotOf(cx: Int, cy: Int, cz: Int) r: Int {
+        var slot = seen_voxel_sparse_chunk_hash(cx, cy, cz, this.indexMask)
+        while true {
+            let record = this.indexSlots.get(slot)
+            if record < 0 { return slot }
+            if this.recordAt(record, cx, cy, cz) { return slot }
+            slot = (slot + 1) & this.indexMask
+        }
+        return slot
+    }
+
+    fun indexOfChunk(cx: Int, cy: Int, cz: Int) r: Int {
+        return this.indexSlots.get(this.indexSlotOf(cx, cy, cz))
+    }
+
+    // Points the index entry of record's chunk at newRecord.
+    fun indexRepoint(record: Int, newRecord: Int) {
+        let slot = this.indexSlotOf(this.chunkX.get(record), this.chunkY.get(record), this.chunkZ.get(record))
+        this.indexSlots.set(slot, newRecord)
+    }
+
+    // Empties a slot, shifting later entries of its probe run back so every
+    // lookup still finds its entry without passing an empty slot.
+    fun indexEraseSlot(slotIn: Int) {
+        var hole = slotIn
+        this.indexSlots.set(hole, -1)
+        var slot = (hole + 1) & this.indexMask
+        while this.indexSlots.get(slot) >= 0 {
+            let record = this.indexSlots.get(slot)
+            let home = seen_voxel_sparse_chunk_hash(this.chunkX.get(record), this.chunkY.get(record), this.chunkZ.get(record), this.indexMask)
+            // The entry may move into the hole when its home is not in the
+            // cyclic range (hole, slot].
+            let distSlot = (slot - home) & this.indexMask
+            let distHole = (hole - home) & this.indexMask
+            if distHole < distSlot {
+                this.indexSlots.set(hole, record)
+                this.indexSlots.set(slot, -1)
+                hole = slot
+            }
+            slot = (slot + 1) & this.indexMask
+        }
+    }
+
+    // Rebuilds the index from the records, growing it to stay under half full.
+    fun rebuildIndex() {
+        var slots = SEEN_VOXEL_SPARSE_INDEX_MIN_SLOTS
+        while slots < this.chunkX.length() * 2 + 2 {
+            slots = slots * 2
+        }
+        this.indexSlots = seen_voxel_sparse_empty_slots(slots)
+        this.indexMask = slots - 1
+        var i = 0
+        while i < this.chunkX.length() {
+            let slot = this.indexSlotOf(this.chunkX.get(i), this.chunkY.get(i), this.chunkZ.get(i))
+            this.indexSlots.set(slot, i)
+            i = i + 1
+        }
+    }
+
+    fun putChunk(cx: Int, cy: Int, cz: Int, kind: Int, payload: Int) r: Int {
+        let sx = seen_voxel_sparse_super_coord(cx)
+        let sy = seen_voxel_sparse_super_coord(cy)
+        let sz = seen_voxel_sparse_super_coord(cz)
+        let superKey = seen_voxel_sparse_super_key(sx, sy, sz)
+        if superKey < 0 { return -1 }
+        let localKey = seen_voxel_sparse_chunk_local_key(cx, cy, cz)
+        let slot = this.indexSlotOf(cx, cy, cz)
+        let existing = this.indexSlots.get(slot)
+        if existing >= 0 {
+            this.chunkSuperKeys.set(existing, superKey)
+            this.chunkLocalKeys.set(existing, localKey)
+            this.kinds.set(existing, kind)
+            this.payloads.set(existing, payload)
+            this.finalized = 0
+            return existing
+        }
+
+        this.chunkSuperKeys.push(superKey)
+        this.chunkLocalKeys.push(localKey)
+        this.chunkX.push(cx)
+        this.chunkY.push(cy)
+        this.chunkZ.push(cz)
+        this.kinds.push(kind)
+        this.payloads.push(payload)
+        this.finalized = 0
+        let record = this.chunkX.length() - 1
+        this.indexSlots.set(slot, record)
+        if this.chunkX.length() * 2 > this.indexMask + 1 {
+            this.rebuildIndex()
+        }
+        return record
+    }
+
+    fun removeChunk(cx: Int, cy: Int, cz: Int) r: Int {
+        let slot = this.indexSlotOf(cx, cy, cz)
+        let idx = this.indexSlots.get(slot)
+        if idx < 0 { return 0 }
+        this.indexEraseSlot(slot)
+        let lastIdx = this.chunkX.length() - 1
+        if idx < lastIdx {
+            this.indexRepoint(lastIdx, idx)
+            this.chunkSuperKeys.set(idx, this.chunkSuperKeys.get(lastIdx))
+            this.chunkLocalKeys.set(idx, this.chunkLocalKeys.get(lastIdx))
+            this.chunkX.set(idx, this.chunkX.get(lastIdx))
+            this.chunkY.set(idx, this.chunkY.get(lastIdx))
+            this.chunkZ.set(idx, this.chunkZ.get(lastIdx))
+            this.kinds.set(idx, this.kinds.get(lastIdx))
+            this.payloads.set(idx, this.payloads.get(lastIdx))
+        }
+        this.chunkSuperKeys.pop()
+        this.chunkLocalKeys.pop()
+        this.chunkX.pop()
+        this.chunkY.pop()
+        this.chunkZ.pop()
+        this.kinds.pop()
+        this.payloads.pop()
+        this.finalized = 0
+        return 1
+    }
+
+    fun removeChunkKind(cx: Int, cy: Int, cz: Int, kind: Int) r: Int {
+        let idx = this.indexOfChunk(cx, cy, cz)
+        if idx < 0 { return 0 }
+        if this.kinds.get(idx) != kind { return 0 }
+        return this.removeChunk(cx, cy, cz)
+    }
+
+    fun lessAt(a: Int, b: Int) r: Bool {
+        let aSuper = this.chunkSuperKeys.get(a)
+        let bSuper = this.chunkSuperKeys.get(b)
+        if aSuper < bSuper { return true }
+        if aSuper > bSuper { return false }
+        let aLocal = this.chunkLocalKeys.get(a)
+        let bLocal = this.chunkLocalKeys.get(b)
+        if aLocal < bLocal { return true }
+        return false
+    }
+
+    // Orders records by (super key, local key) with a bottom-up merge sort
+    // of record indices. Keys are unique per chunk, so the order is total.
+    fun sortRecords() {
+        let n = this.chunkX.length()
+        if n < 2 { return }
+        var order = Array<Int>()
+        var scratch = Array<Int>()
+        var i = 0
+        while i < n {
+            order.push(i)
+            scratch.push(0)
+            i = i + 1
+        }
+        var width = 1
+        while width < n {
+            var lo = 0
+            while lo < n {
+                var mid = lo + width
+                if mid > n { mid = n }
+                var hi = lo + width * 2
+                if hi > n { hi = n }
+                var a = lo
+                var b = mid
+                var k = lo
+                while k < hi {
+                    if a < mid and (b >= hi or this.lessAt(order.get(b), order.get(a)) == false) {
+                        scratch.set(k, order.get(a))
+                        a = a + 1
+                    } else {
+                        scratch.set(k, order.get(b))
+                        b = b + 1
+                    }
+                    k = k + 1
+                }
+                lo = hi
+            }
+            let tmp = order
+            order = scratch
+            scratch = tmp
+            width = width * 2
+        }
+        this.chunkSuperKeys = seen_voxel_sparse_permute(this.chunkSuperKeys, order)
+        this.chunkLocalKeys = seen_voxel_sparse_permute(this.chunkLocalKeys, order)
+        this.chunkX = seen_voxel_sparse_permute(this.chunkX, order)
+        this.chunkY = seen_voxel_sparse_permute(this.chunkY, order)
+        this.chunkZ = seen_voxel_sparse_permute(this.chunkZ, order)
+        this.kinds = seen_voxel_sparse_permute(this.kinds, order)
+        this.payloads = seen_voxel_sparse_permute(this.payloads, order)
+        this.rebuildIndex()
+    }
+
+    fun rebuildSuperIndex() {
+        this.superKeys = Array<Int>()
+        this.superStarts = Array<Int>()
+        this.superCounts = Array<Int>()
+        var i = 0
+        var currentKey = -1
+        var currentStart = 0
+        while i < this.chunkSuperKeys.length() {
+            let key = this.chunkSuperKeys.get(i)
+            if i == 0 or key != currentKey {
+                if i > 0 {
+                    this.superCounts.push(i - currentStart)
+                }
+                this.superKeys.push(key)
+                this.superStarts.push(i)
+                currentKey = key
+                currentStart = i
+            }
+            i = i + 1
+        }
+        if this.chunkSuperKeys.length() > 0 {
+            this.superCounts.push(this.chunkSuperKeys.length() - currentStart)
+        }
+    }
+
+    fun finalize() {
+        this.sortRecords()
+        this.rebuildSuperIndex()
+        this.finalized = 1
+    }
+
+    fun ensureFinalized() {
+        if this.finalized == 0 {
+            this.finalize()
+        }
+    }
+
+    fun findChunk(cx: Int, cy: Int, cz: Int) r: Int {
+        this.ensureFinalized()
+        return this.indexOfChunk(cx, cy, cz)
+    }
+
+    fun chunksInSuper(superIndex: Int) r: Int {
+        this.ensureFinalized()
+        if superIndex < 0 or superIndex >= this.superCounts.length() { return 0 }
+        return this.superCounts.get(superIndex)
+    }
+
+    fun selectChunkRing(centerCX: Int, centerCY: Int, centerCZ: Int, minRing: Int, maxRing: Int, nearRadius: Int, midRadius: Int, farRadius: Int) r: VoxelSparseSelection {
+        this.ensureFinalized()
+        var selection = VoxelSparseSelection.new()
+        var i = 0
+        while i < this.chunkX.length() {
+            let dist = seen_voxel_sparse_chunk_ring_distance(this.chunkX.get(i), this.chunkY.get(i), this.chunkZ.get(i), centerCX, centerCY, centerCZ)
+            if dist >= minRing and dist <= maxRing {
+                selection.add(i, seen_voxel_sparse_lod_for_ring(dist, nearRadius, midRadius, farRadius))
+            }
+            i = i + 1
+        }
+        return selection
+    }
+}
+
+pub fun seen_voxel_sparse_empty_slots(count: Int) r: Array<Int> {
+    var slots = Array<Int>()
+    var i = 0
+    while i < count {
+        slots.push(-1)
+        i = i + 1
+    }
+    return slots
+}
+
+// values reordered so that result[i] = values[order[i]].
+pub fun seen_voxel_sparse_permute(values: Array<Int>, order: Array<Int>) r: Array<Int> {
+    var result = Array<Int>()
+    var i = 0
+    while i < order.length() {
+        result.push(values.get(order.get(i)))
+        i = i + 1
+    }
+    return result
+}

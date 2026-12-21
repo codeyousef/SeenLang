@@ -1,5 +1,6 @@
 // ir_codegen_type_state.seen - state-aware type mapping helpers for LLVM IR.
 
+import codegen.ir_module_function_identity.{moduleTransparentAliasImpl}
 import codegen.ir_drop_glue.{dropSplitList, dropCanonicalType, dropGlueActive}
 import codegen.ir_string_collect.{typeNameListContainsImpl, getBaseTypeNameImpl}
 import codegen.ir_type_mapping.{mapTypeImpl, isDataTypeImpl,
@@ -17,6 +18,10 @@ fun mapTypeState(seenType: String) r: String {
     }
     if seenType.startsWith("*") {
         return "i64"
+    }
+    // A function value is one word whatever types its signature names.
+    if seenType.startsWith("(") and seenType.contains("->") and seenType.contains("::") {
+        return mapTypeState("() -> Int")
     }
     let reprCClassNames = getFeatureReprCClassNamesImpl()
     if reprCClassNames != "" {
@@ -64,18 +69,25 @@ fun isReprCDataTypeState(seenType: String) r: Bool {
     return false
 }
 
+// An alias of a function type (`type Step = (Int) -> Int`) is one function
+// word, never a class handle.
+fun aliasNamesFunctionState(seenType: String) r: Bool {
+    return moduleTransparentAliasImpl(seenType).startsWith("(")
+}
+
 fun isClassTypeState(seenType: String) r: Bool {
     if isReprCDataTypeState(seenType) { return false }
-    return isClassTypeReg(seenType, getGlobalStructNamesImpl())
+    return isClassTypeReg(seenType, getGlobalStructNamesImpl()) and not aliasNamesFunctionState(seenType)
 }
 
 fun isClassHandleLikeTypeState(seenType: String) r: Bool {
     if isReprCDataTypeState(seenType) { return false }
-    return isClassHandleLikeTypeImpl(seenType, getGlobalStructNamesImpl()) == 1
+    return isClassHandleLikeTypeImpl(seenType, getGlobalStructNamesImpl()) == 1 and
+        not aliasNamesFunctionState(seenType)
 }
 
 fun isDataTypeState(seenType: String) r: Bool {
-    if isTopLevelNullableTypeImpl(seenType) { return false }
+    if isTopLevelNullableTypeImpl(seenType) or seenType.startsWith("(") { return false }
     if isDataTypeImpl(seenType) == 1 { return true }
     if isReprCDataTypeState(seenType) { return true }
     // A plain data alias (`type EmptyAlias = EmptyMark`) is its target.

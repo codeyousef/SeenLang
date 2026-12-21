@@ -1,3 +1,4 @@
+import bootstrap.derived_methods.{DerivedClass, derivedMethodsSource, derivedTraitNames}
 import typechecker.ownership_rules.{conventionRequiresConcreteBoundBodies}
 import codegen.debug_info_state.{beginDebugInfoModule}
 import codegen.source_coverage_state.{beginSourceCoverageModule, setBoundsSiteDebugAssertEnabled,
@@ -239,11 +240,20 @@ import typechecker.convention_inference.{solveConventions,
     explainConventionsOfModule, writeConventionsIntoSource,
     conventionDriftText, inferredSnapshotText}
 import typechecker.safety_mode.{moduleOnUnmigratedList}
-import typechecker.local_types.{LocalTypeTable, localIsNumericIdentity, resolveLocalTypes, resolveLocalTypesWithConsumingExtractions, localModuleNeedsNativeMapAllocation, normalizeImportedReceiverCalls}
+import typechecker.local_types.{LocalTypeTable, localIsNumericIdentity, resolveLocalTypes, resolveLocalTypesWithConsumingExtractions, localModuleNeedsNativeMapAllocation, normalizeImportedReceiverCalls, localBuiltinStringMethodKnown}
 import typechecker.ownership_rules.{conventionTableClear,
     conventionTableText, conventionTableLoad, conventionTableSize}
 import typechecker.region_checker.{regionsKeepingValues, markRegionValues, checkRegionsModule as _seedCheckRegionsModule}
 import codegen.ir_drop_glue.{dropGlueActive as _seedDropGlueActive}
+import codegen.ir_virtual_dispatch.{virtualDescriptorFieldCount as _seedVirtualDescriptorFieldCount}
+import codegen.debug_info_metadata.{beginDebugMetadata as _seedBeginDebugMetadata}
+import codegen.debug_info_types.{dbgStringType as _seedDbgStringType}
+import codegen.debug_info_emit.{finishDebugInfoModule as _seedFinishDebugInfoModule}
+import parser.type_parameter_names.{separateShadowedTypeParameters as _seedSeparateShadowedTypeParameters}
+import codegen.ir_nest_version.{nestCounterRow as _seedNestCounterRow}
+import codegen.ir_reduction_swap.{swapHas as _seedSwapHas}
+import codegen.ir_string_layout.{stringInlineFormTargetImpl as _seedStringInlineFormTargetImpl}
+import codegen.native_symbol_names.{nativeSymbolNameIsTakenImpl as _seedNativeSymbolNameIsTakenImpl}
 import codegen.ir_link_gen.{isLinkTypeName as _seedIsLinkTypeName}
 import release.compatibility.{CompatibilityManifest as _seedCompatibilityManifest,
     CompatibilityCompiler, CompatibilityComponents, CompatibilityTarget, CompatibilityPlatforms,
@@ -258,7 +268,7 @@ import seen_compiler.release.build_instrumentation.{BuildInstrumentationPolicy,
     renderBuildInstrumentationEvidence}
 import seen_compiler.release.release_optimization.{ReleaseOptimizationPolicy,
     releaseOptimizationValidateChecked}
-import seen_compiler.imports.graph.{resolveRecursiveImportGraphBootstrap}
+import seen_compiler.imports.graph.{resolveRecursiveImportGraphBootstrap, modulePathIndex}
 import codegen.ir_decl_runtime.{emitCoreRuntimeDecls}
 import codegen.ir_decl_runtime_lsp_json.{emitLspJsonRuntimeDecls}
 import codegen.ir_decl_runtime_primitives.{emitPrimitiveRuntimeDecls}
@@ -269,14 +279,13 @@ import codegen.ir_decl_macro_lsp.{emitMacroAndLspDecls}
 import codegen.ir_decl_typechecker.{emitTypecheckerDeclsImpl}
 import codegen.ir_decl_parser.{emitParserDecls}
 import codegen.ir_decl_feature_runtime.{emitFeatureDecls}
-import codegen.ir_decl_features.{generateHotReloadMethodsImpl, generateDeriveSerializeImpl, generateDeriveDeserializeImpl, generateDeriveCloneImpl, generateDeriveHashImpl, generateDeriveEqImpl, generateDeriveDebugImpl, generateReflectImpl}
-import codegen.ir_decl_feature_serialization.{generateBinarySerializerImpl}
+import codegen.ir_decl_features.{generateHotReloadMethodsImpl}
 ///
 Seed newer helper modules through direct imports so older bootstrap
 compilers discover them from the main-file import scan before falling back
 to their embedded compiler-module list.
 ///
-import bootstrap.dead_code.{collectDeadCodeWarnings as _seedCollectDeadCodeWarnings}
+import bootstrap.dead_code.{collectDeadCodeWarnings as _seedCollectDeadCodeWarnings, deadProgramReferencesName}
 import codegen.ir_decl_late_declares.{pipeContainsValueCoreImpl}
 import codegen.ir_decl_scan.{pipeContainsValueImpl}
 import codegen.ir_egraph_rules.{egraphLookup, egraphLookupFloat, egraphSelfComparison}
@@ -293,7 +302,6 @@ import codegen.ir_codegen_feature_state.{getEnabledFeaturesStateImpl, g_panicOnO
 import codegen.ir_codegen_type_state.{mapTypeState, isClassTypeState, isDataTypeState, mapTypeForParameterState}
 import codegen.ir_method_builtin_type_infer.{tryInferBuiltinReceiverMethodCallTypeState}
 import codegen.ir_value_coercion.{coerceValueForLlvmTargetImpl}
-import codegen.ir_string_concat_emit.{coerceStringConcatPieceRegImpl}
 import codegen.ir_struct_layout_state.{registerStructLayoutState}
 import codegen.ir_autofree_state.{emitAutoFreeLocalsState}
 import codegen.ir_field_lookup_state.{getFieldInfoState, getFieldTypeState, getMethodReturnTypeState}
@@ -339,7 +347,7 @@ import codegen.ir_async_registry.{registerAsyncFunctionImpl}
 import codegen.ir_async_await.{emitAwaitPollLoopImpl, emitAwaitResultValueImpl}
 import codegen.ir_await_driver.{generateAwaitExpressionState}
 import codegen.ir_async_return.{prepareAsyncReturnValuePlanImpl, emitAsyncReturnValueBranchImpl, emitAsyncReturnVoidBranchImpl}
-import codegen.ir_module_emit.{mapGlobalVarLlvmTypeImpl, emitTBAAMetadataImpl}
+import codegen.ir_module_emit.{arrayContainsString, mapGlobalVarLlvmTypeImpl, emitTBAAMetadataImpl}
 import codegen.ir_module_header_driver.{emitModulePrologueState}
 import codegen.ir_module_entry_driver.{emitMultipleModuleEntryState}
 import codegen.ir_module_program_driver.{emitProgramClassTypesState}
@@ -357,7 +365,7 @@ import codegen.ir_string_interp_gen.{generateStringInterpolationFromPartsImpl}
 import codegen.ir_string_interp_infer.{inferStringInterpolationExprTypeStateImpl}
 import codegen.ir_string_emit.{escapeStringImpl}
 import codegen.ir_nullish_gen.{emitNullishCheckComparisonImpl}
-import codegen.ir_conditional_expr_driver.{generateIfExpressionState, generateElvisState, generateSafeNavigationState}
+import codegen.ir_conditional_expr_driver.{generateIfExpressionState, generateElvisState}
 import codegen.ir_enum_ctor_gen.{lookupEnumVariantTagStateImpl, lookupEnumParentStateImpl, lookupEnumFieldTypeStateImpl, lookupEnumFieldCountStateImpl, isEnumVariantStateImpl, planEnumConstructorImpl, shouldCollectEnumConstructorFieldImpl, allocateEnumConstructorObjectImpl, emitEnumConstructorFieldStoresImpl, generateEnumConstructorState}
 import codegen.ir_when_arm_gen.{emitWhenArmGuardImpl}
 import codegen.ir_when_pattern_gen.{emitWhenPatternBranchImpl, emitWhenPatternBranchState}
@@ -377,7 +385,7 @@ import codegen.ir_linked_list_dispatch.{emitLinkedListMethodImpl}
 import codegen.ir_collection_dispatch.{dispatchCollectionMethodImpl}
 import codegen.ir_type_mapping.{isClassTypeImpl}
 import codegen.ir_comptime_target.{setComptimeTargetName}
-import codegen.ir_comptime_eval.{lookupComptimeStrVarImpl}
+import codegen.ir_comptime_eval.{ConstantScope, ConstantStage, constantUnknown, constantLate, judgeConstantStage}
 import codegen.ir_simd_type_helpers.{isSimdVectorTypeImpl, isSimdValueTypeImpl}
 import codegen.ir_struct_field_resolution.{resolveKnownStructFieldImpl}
 import codegen.ir_type_ops_comparison.{emitComparisonBinaryOpImpl}
@@ -405,21 +413,24 @@ import codegen.ir_call_implicit_this_emit.{emitPreparedMisplacedParserImplicitTh
 import codegen.ir_call_implicit_this_driver.{tryGenerateImplicitThisCallState}
 import codegen.ir_call_regular_plan.{shouldPromoteRegularCallFloatArgsImpl, resolveRegularCallLlvmReturnTypeImpl, regularCallTailFlagImpl}
 import codegen.ir_call_regular_emit.{promoteRegularCallFloatArgsIfNeededState, recordRegularLateDeclareIfNeededState, emitPreparedRegularFunctionCallState, emitRegularFunctionCallTailState}
-import codegen.ir_call_meta.{resolveSizeofBuiltinValueImpl}
+import codegen.ir_call_meta.{emitSizeofState}
 import codegen.ir_call_meta_driver.{tryGenerateNonTransmuteMetaBuiltinCallState}
 import codegen.ir_call_low_level.{isPtrBuiltinCallImpl, isSimdBuiltinCallImpl, emitPreparedLowLevelBuiltinActionImpl}
 import codegen.ir_call_low_level_driver.{emitPreparedSimpleLowLevelBuiltinCallState, tryGenerateLowLevelBuiltinCallState}
 import codegen.ir_call_builtin_plan.{planMetaBuiltinCallImpl, planLowLevelBuiltinCallImpl, planLowLevelBuiltinArgumentReadsImpl, shouldClearLowLevelDebugAssertCseImpl}
-import codegen.ir_call_comptime_param.{applyComptimeParamSpecializationState}
 import codegen.ir_call_dispatch.{emitUserFunctionCallImpl}
 import codegen.ir_call_driver.{generateCallState}
+import codegen.ir_call_comptime_param.{comptimeParamLoweringNote}
+import codegen.ir_string_concat_emit.{isStringConcatTypePairImpl, exprHasStringConcatMarkerImpl}
+import codegen.ir_class_gen_support.{hasHotReloadMarkerMethodImpl, canUseLargePlainClassPathImpl, isTraitClassNodeImpl, isRuntimeBackedStringBuilderMethodImpl, isRuntimeBackedVecMethodImpl}
+import codegen.ir_stmt_comptime.{foldTypeQueriesState, evaluateConstantState, constantConditionState, constantLaneState}
 import codegen.ir_call_fixups.{isStandaloneParserWorkaroundImpl}
 import codegen.ir_constructor_call_plan.{planArrayConstructorCallImpl, shouldEmitSmallVecConstructorImpl, isReprCConstructorTypeImpl}
 import codegen.ir_constructor_call_driver.{tryGenerateArrayConstructorCallState, tryGenerateSmallVecConstructorCallState, tryGenerateCollectionConstructorCallState}
 import codegen.ir_expr_leaf_driver.{getExprVariableName, isExprBool, isReprCConstructorType, inferLiteralExprTypeLocal}
 import codegen.ir_expr_type_driver.{resolveChainedPathTypeState, resolveLiteralMethodReceiverTypeState, inferExpressionTypeState}
-import codegen.ir_constructor_field_plan.{planNextConstructorFieldTypeImpl, planConstructorFieldStoreImpl}
-import codegen.ir_constructor_field_emit.{emitPreparedReprCConstructorImpl, emitPreparedClassConstructorFieldStoreImpl}
+import codegen.ir_constructor_field_plan.{planNextConstructorFieldTypeImpl}
+import codegen.ir_constructor_field_emit.{emitPreparedReprCConstructorImpl}
 import codegen.ir_btree_helper_dispatch.{emitBTreeMapHelperMethodImpl}
 import codegen.ir_method_finalize.{normalizeInstanceMethodTypeNameImpl, emitPreparedFinalMethodDispatchState}
 import codegen.ir_option_aggregate.{emitOptionAggregateConstructorImpl}
@@ -484,13 +495,11 @@ import codegen.ir_struct_layout_build.{StructLayoutBuildState}
 import codegen.ir_class_type_layout.{countRealClassTypeFieldsImpl}
 import codegen.ir_class_type_decorators.{ClassTypeDecoratorState}
 import codegen.ir_class_type_special.{tryEmitSpecialClassTypeDecoratorImpl}
-import codegen.ir_class_gen_support.{scanGeneratedClassDecoratorsImpl}
 import codegen.ir_class_driver.{generateClassState}
 import codegen.ir_class_type_alias_state.{emitTraitVtableTypeState, tryHandleTypeAliasClassState}
 import codegen.ir_trait_registry.{appendDynTraitNameImpl}
 import codegen.ir_class_type_guard_driver.{hasGeneratedClassType, tryReuseHeaderLoadedClassType}
 import codegen.ir_class_type_driver.{emitClassTypeState}
-import codegen.ir_class_generated_features.{emitGeneratedClassDecoratorMethodsImpl}
 import codegen.ir_field_registry.{resolveFieldIndexImpl, findCachedIrgenFieldIndexImpl, cacheIrgenFieldIndexImpl, findCachedChainedPathTypeRecordImpl, cacheChainedPathTypeImpl, resetFieldLookupCacheStateImpl}
 import codegen.ir_assignment_coerce.{coerceAssignmentStoreValueCoreImpl}
 import codegen.ir_assignment_gen.{emitFieldStoreImpl, emitPreparedIndexAssignmentStoreImpl}
@@ -534,7 +543,6 @@ import codegen.ir_if_statement_driver.{generateIfStatementState, generateIfLetSt
 import codegen.ir_stmt_driver.{generateStatementState}
 import codegen.ir_stmt_dispatch_plan.{planStatementDispatchImpl}
 import codegen.ir_stmt_dead_code.{scanBlockDeadStorePatternsSnapshotImpl, emitTrailingDeadCodeNoticeSnapshotImpl, shouldSkipDeadLiteralInitializerImpl}
-import codegen.ir_stmt_comptime.{ComptimeRegistryStateSnapshot, classifyComptimeStatementKindImpl, shouldProcessComptimeLetImpl, shouldContinueComptimeWhileImpl, classifyComptimeAssertResultImpl, registerComptimeVarSnapshotImpl, updateComptimeVarSnapshotImpl, registerComptimeStrVarSnapshotImpl, registerComptimeVarState, updateComptimeVarState, registerComptimeStrVarState, evaluateConstExprStrState, evaluateConstExprState, lookupComptimeVarState, parseSimpleIntState}
 import codegen.ir_stmt_return.{emitErrdeferTempReturnLoadImpl, emitProfileExitOnReturnImpl, emitReturnRegionAndProfileCleanupImpl, emitFinalReturnStatementValueImpl}
 import codegen.ir_return_statement_driver.{generateReturnStatementState}
 import codegen.ir_stmt_scope.{recordDeferredStatementSnapshotImpl, beginTryCatchStatementSnapshotImpl}
@@ -1498,7 +1506,8 @@ fun printCompileProgress(phase: String, action: String, count: Int,
 fun mainCompilerEmptyProgramNode() r: ProgramNode {
     return ProgramNode{ items: Array<ItemNode>(),
         importedImplTraits: Array<String>(),
-        importedImplTargets: Array<String>() }
+        importedImplTargets: Array<String>(),
+        implBlocks: Array<String>() }
 }
 
 fun mainCompilerEmptyClassNode() r: ClassNode {
@@ -1617,6 +1626,7 @@ fun moduleAliasPrefixHasBoundary(name: String, pos: Int) r: Bool {
 }
 
 fun stripModuleAliasPrefixes(name: String, aliases: Array<String>) r: String {
+    if g_bindingOwnMembers { return name }
     var result = name
     var aliasIdx = 0
     while aliasIdx < aliases.length() {
@@ -1707,6 +1717,16 @@ fun normalizeExpressionModuleAliases(expr: ParserExpressionNode,
     }
     while shadows.length() > scopeStart { shadows.pop() }
 
+    if g_bindingOwnMembers {
+        if expr.kind == "Call" and expr.operands.length() == 0 and
+            programHasModuleAliasName(aliases, expr.callee) and
+            not programHasModuleAliasName(shadows, expr.callee) {
+            expr.kind = "MethodCall"
+            expr.literalValue = "this"
+            expr.variableName = expr.callee
+        }
+        return
+    }
     if expr.kind == "MethodCall" {
         if expr.operands.length() == 0 and
             programHasModuleAliasName(aliases, expr.literalValue) and
@@ -1901,10 +1921,605 @@ fun parseModuleSource(source: String, path: String, lang: String) r: FrontendRes
         moduleSourceLanguage(path, lang))
     if frontend.success {
         normalizeProgramModuleAliases(frontend.program)
+        warnUnusedModuleImports(frontend, path, lang)
         removeCfgExcludedFunctions(frontend.program)
+        addDerivedMethods(frontend, path, lang, false)
         adoptImportedTraitDefaults(frontend, path, lang)
+        bindOwnMemberCalls(frontend.program, path, lang)
     }
     return frontend
+}
+
+// `import a.b` is used when the module names anything a.b declares.
+fun warnUnusedModuleImports(frontend: FrontendResult, path: String, lang: String) r: Void {
+    let sourceDir = getSourceDir(path)
+    var i = 0
+    while i < frontend.program.items.length() {
+        let item = frontend.program.items[i]
+        if item.itemType == "Import" and item.visibility != "public" and item.visibility != "prelude" and
+            item.importSymbols.length() == 0 and item.importPath.length() > 0 {
+            let name: String = item.importPath[item.importPath.length() - 1]
+            let line = item.line
+            let column = item.column
+            let target = resolveAstImportItemPath(item, sourceDir)
+            if target != "" and exists(target) and not name.startsWith("_") and
+                not deadProgramReferencesName(frontend.program, name, i) {
+                let declared = Array<String>()
+                let known = moduleDeclaredNames(traitDefaultModuleIndex(target, lang), declared)
+                var used = not known
+                var n = 0
+                while n < declared.length() and not used {
+                    used = deadProgramReferencesName(frontend.program, declared[n], i)
+                    n = n + 1
+                }
+                if not used {
+                    frontend.addDiagnostic(mainCompilerDiagnostic(path, line, column, "warning",
+                        encodeDiagMessage("unused module import `" + name + "`", "W006", "", "",
+                            column + name.length())))
+                }
+            }
+        }
+        i = i + 1
+    }
+}
+
+// The names a module declares. False when that does not tell whether an
+// importer uses it: it extends other types, re-exports or declares nothing.
+fun moduleDeclaredNames(module: Int, names: Array<String>) r: Bool {
+    var i = 0
+    while i < g_traitDefaultModulePrograms[module].items.length() {
+        let item = g_traitDefaultModulePrograms[module].items[i]
+        if item.itemType == "Import" and item.visibility == "public" { return false }
+        if item.itemType == "Function" {
+            if item.function.params.length() > 0 and item.function.params[0].name == "this" { return false }
+            names.push(item.function.name)
+        }
+        if item.itemType == "GlobalVar" { names.push(item.name) }
+        if item.itemType == "Class" { names.push(item.classNode.name) }
+        if item.itemType == "Enum" {
+            names.push(item.enumNode.name)
+            var v = 0
+            while v < item.enumNode.variants.length() {
+                names.push(item.enumNode.variants[v])
+                v = v + 1
+            }
+        }
+        i = i + 1
+    }
+    return names.length() > 0
+}
+
+// ========== Methods of @derive(...), @reflect, @binary and @packet ==========
+// Every parse of a module, for its declarations or in full, adds the methods
+// as if the class had them written out (bootstrap/derived_methods.seen).
+// `declarations`: the module was read without bodies, so the derived methods
+// are too.
+fun addDerivedMethods(frontend: FrontendResult, path: String, lang: String, declarations: Bool) r: Void {
+    let count = frontend.program.items.length()
+    var i = 0
+    while i < count {
+        if frontend.program.items[i].itemType == "Class" {
+            let traits = Array<String>()
+            let className: String = frontend.program.items[i].classNode.name
+            let line = frontend.program.items[i].line
+            let unknown = derivedTraitsOf(frontend.program.items[i].classNode, traits)
+            if unknown != "" {
+                frontend.addDiagnostic(mainCompilerDiagnostic(path, line, 1, "error", encodeDiagMessage(
+                    "@derive(" + unknown + ") on '" + className + "' names nothing that can be derived",
+                    "E_DERIVE_UNKNOWN", "",
+                    "note: Clone, Hash, Eq, Debug, Json, Serialize, Deserialize and Reflect can be", 0)))
+                frontend.success = false
+            }
+            if traits.length() > 0 {
+                addMethodsToDerivedClass(frontend, i, traits, path, lang, declarations)
+            }
+        }
+        i = i + 1
+    }
+}
+
+// Collects what the class derives; returns a name that cannot be derived.
+fun derivedTraitsOf(classNode: ClassNode, traits: Array<String>) r: String {
+    var unknown = ""
+    var d = 0
+    while d < classNode.decorators.length() {
+        let decorator = classNode.decorators[d]
+        if decorator.name == "reflect" and not traits.contains("Reflect") { traits.push("Reflect") }
+        if decorator.name == "binary" {
+            var form = "Binary"
+            var v = 0
+            while v < decorator.arguments.length() {
+                form = form + " " + decorator.arguments[v]
+                v = v + 1
+            }
+            traits.push(form)
+        }
+        if decorator.name == "packet" {
+            if decorator.arguments.length() > 0 { traits.push("Packet " + decorator.arguments[0]) }
+            else { traits.push("Packet 0") }
+        }
+        var a = 0
+        while decorator.name == "derive" and a < decorator.arguments.length() {
+            let name: String = decorator.arguments[a]
+            if not derivedTraitNames().contains("|" + name + "|") { unknown = name }
+            else if not traits.contains(name) { traits.push(name) }
+            a = a + 1
+        }
+        d = d + 1
+    }
+    return unknown
+}
+
+fun addMethodsToDerivedClass(frontend: FrontendResult, index: Int, traits: Array<String>, path: String,
+    lang: String, declarations: Bool) r: Void {
+    let plainName: String = frontend.program.items[index].classNode.name
+    let line = frontend.program.items[index].line
+    let derived = DerivedClass{ name: plainName, line: line, fieldNames: Array<String>(),
+        fieldTypes: Array<String>(), fixedFields: Array<String>(), ownMethods: Array<String>(), typeRows: Array<String>(),
+        problems: Array<String>(), names: 0, order: "", inBinary: false }
+    let parameters = genericParameterCount(frontend.program.items[index].classNode.decorators)
+    if parameters > 0 {
+        var list = ""
+        var p = 0
+        while p < parameters {
+            let parameter = genericParameterNameAt(frontend.program.items[index].classNode.decorators, p)
+            derived.typeRows.push(parameter + "\tparam\t" + parameter)
+            if p > 0 { list = list + ", " }
+            list = list + parameter
+            p = p + 1
+        }
+        derived.name = plainName + "<" + list + ">"
+    }
+    var m = 0
+    while m < frontend.program.items[index].classNode.methods.length() {
+        derived.ownMethods.push(frontend.program.items[index].classNode.methods[m].name)
+        m = m + 1
+    }
+    let sourceDir = getSourceDir(path)
+    collectDerivedFields(frontend.program, -1, plainName, sourceDir, lang, derived, 0)
+    let source = derivedMethodsSource(derived, traits)
+    var problem = 0
+    while problem < derived.problems.length() {
+        frontend.addDiagnostic(mainCompilerDiagnostic(path, line, 1, "error",
+            encodeDiagMessage(derived.problems[problem], "E_DERIVE_FIELD", "", "", 0)))
+        frontend.success = false
+        problem = problem + 1
+    }
+    if derived.problems.length() > 0 { return }
+    let written = if declarations { runFrontendDeclarationsCompat(source, path, "en") } else {
+        runFrontendCompat(source, path, "en") }
+    if not written.success or written.program.items.length() == 0 {
+        frontend.addDiagnostic(mainCompilerDiagnostic(path, line, 1, "error", encodeDiagMessage(
+            "the methods derived for '" + plainName + "' do not parse: " +
+                firstFrontendDiagnosticMessageBySeverity(written, "error"), "E_DERIVE_FIELD", "", "", 0)))
+        frontend.success = false
+        return
+    }
+    while written.program.items[0].classNode.methods.length() > 0 {
+        let method = written.program.items[0].classNode.methods.remove(0)
+        method.decorators.push(AnnotationNode.new("derived"))
+        frontend.program.items[index].classNode.methods.push(method)
+    }
+}
+
+// The fields of class `name`, inherited ones first, and the enums and aliases
+// their types name. `module` is where the class is declared or imported: a
+// row of g_traitDefaultModulePrograms, or -1 for `program` itself.
+fun collectDerivedFields(program: ProgramNode, module: Int, name: String, sourceDir: String, lang: String,
+    derived: DerivedClass, depth: Int) r: Void {
+    if depth > 32 { return }
+    var base = name
+    let open = base.indexOf("<")
+    var given = Array<String>()
+    if open >= 0 {
+        given = splitTypeArguments(base.substring(open + 1, base.length() - 1))
+        base = base.substring(0, open)
+    }
+    let names = Array<String>()
+    let types = Array<String>()
+    let parameters = Array<String>()
+    var parent = ""
+    if module < 0 { parent = declaredFieldsOf(program, base, names, types, parameters, derived.fixedFields) }
+    else {
+        parent = declaredFieldsOf(g_traitDefaultModulePrograms[module], base, names, types, parameters,
+            derived.fixedFields)
+    }
+    if given.length() != parameters.length() { given = Array<String>() }
+    if parent == "?" {
+        let declaration = derivedImport(program, module, base, sourceDir, lang)
+        if not declaration.found { return }
+        let target = declaration.programIndex
+        var declared: String = g_traitDefaultModulePrograms[target].items[declaration.itemIndex].classNode.name
+        if open >= 0 { declared = declared + name.substring(open, name.length()) }
+        collectDerivedFields(program, target, declared, getSourceDir(g_traitDefaultModulePaths[target]), lang,
+            derived, depth + 1)
+        return
+    }
+    if parent != "" {
+        // The arguments of `extends B<E>` are names of this module.
+        parent = replaceTypeNames(parent, parameters, given)
+        collectDerivedTypes(program, module, parent, sourceDir, lang, derived, 0)
+        collectDerivedFields(program, module, parent, sourceDir, lang, derived, depth + 1)
+    }
+    var f = 0
+    while f < names.length() {
+        let type = replaceTypeNames(types[f], parameters, given)
+        derived.fieldNames.push(names[f])
+        derived.fieldTypes.push(type)
+        collectDerivedTypes(program, module, type, sourceDir, lang, derived, 0)
+        f = f + 1
+    }
+}
+
+fun splitTypeArguments(text: String) r: Array<String> {
+    let parts = Array<String>()
+    var depth = 0
+    var start = 0
+    var i = 0
+    while i <= text.length() {
+        let byte = if i < text.length() { text.byteAt(i) } else { 44 }
+        if byte == 60 or byte == 40 { depth = depth + 1 }
+        if byte == 62 or byte == 41 { depth = depth - 1 }
+        if byte == 44 and (depth == 0 or i == text.length()) {
+            parts.push(text.substring(start, i).trim())
+            start = i + 1
+        }
+        i = i + 1
+    }
+    return parts
+}
+
+// The type text with each name of `names` replaced by the type at its place
+// in `types`.
+fun replaceTypeNames(text: String, names: Array<String>, types: Array<String>) r: String {
+    if types.length() == 0 { return text }
+    var result = ""
+    var start = 0
+    var i = 0
+    while i <= text.length() {
+        if i == text.length() or "<>,()?*: ".contains(text.substring(i, i + 1)) {
+            var word = text.substring(start, i)
+            let at = names.indexOf(word)
+            if at >= 0 { word = types[at] }
+            result = result + word
+            if i < text.length() { result = result + text.substring(i, i + 1) }
+            start = i + 1
+        }
+        i = i + 1
+    }
+    return result
+}
+
+// Appends the fields class `name` of `program` declares, and its type
+// parameters, and returns its parent's name; "?" when the program does not declare the class.
+// A field declared `let` carries an immutable_field mark with its name; a
+// bare `name: T` is mutable.
+fun classFieldIsImmutable(classNode: ClassNode, field: String) r: Bool {
+    var i = 0
+    while i < classNode.decorators.length() {
+        if classNode.decorators[i].name == "immutable_field" and
+            classNode.decorators[i].arguments.length() > 0 and
+            classNode.decorators[i].arguments[0] == field { return true }
+        i = i + 1
+    }
+    return false
+}
+
+fun declaredFieldsOf(program: ProgramNode, name: String, names: Array<String>, types: Array<String>,
+    parameters: Array<String>, fixed: Array<String>) r: String {
+    var i = 0
+    while i < program.items.length() {
+        if program.items[i].itemType == "Class" and program.items[i].classNode.name == name {
+            var f = 0
+            while f < program.items[i].classNode.fields.length() {
+                let field: String = program.items[i].classNode.fields[f].name
+                names.push(field)
+                if classFieldIsImmutable(program.items[i].classNode, field) { fixed.push(field) }
+                types.push(parserDeclaredTypeSpelling(program.items[i].classNode.fields[f].paramType))
+                f = f + 1
+            }
+            let count = genericParameterCount(program.items[i].classNode.decorators)
+            var p = 0
+            while p < count {
+                parameters.push(genericParameterNameAt(program.items[i].classNode.decorators, p))
+                p = p + 1
+            }
+            return program.items[i].classNode.parentName
+        }
+        i = i + 1
+    }
+    return "?"
+}
+
+// Where the module imports the type `name` from.
+fun derivedImport(program: ProgramNode, module: Int, name: String, sourceDir: String,
+    lang: String) r: ImportedTraitDeclaration {
+    let importPath = Array<String>()
+    var symbol = ""
+    if module < 0 { symbol = importedSymbolSource(program, name, importPath) }
+    else { symbol = importedSymbolSource(g_traitDefaultModulePrograms[module], name, importPath) }
+    return findImportedTraitDeclaration(importPath, symbol, sourceDir, lang, 0, false)
+}
+
+// Notes each enum and alias the type text names, as the module sees it.
+fun collectDerivedTypes(program: ProgramNode, module: Int, type: String, sourceDir: String, lang: String,
+    derived: DerivedClass, depth: Int) r: Void {
+    var start = -1
+    var i = 0
+    while i <= type.length() {
+        var inName = false
+        if i < type.length() {
+            let byte = type.byteAt(i)
+            inName = byte == 95 or (byte >= 48 and byte <= 57) or (byte >= 65 and byte <= 90) or
+                (byte >= 97 and byte <= 122) or byte >= 128
+        }
+        if inName and start < 0 { start = i }
+        if not inName and start >= 0 {
+            collectDerivedType(program, module, type.substring(start, i), sourceDir, lang, derived, depth)
+            start = -1
+        }
+        i = i + 1
+    }
+}
+
+fun collectDerivedType(program: ProgramNode, module: Int, name: String, sourceDir: String, lang: String,
+    derived: DerivedClass, depth: Int) r: Void {
+    if depth > 16 or derivedNamesType(derived, name) { return }
+    var owner = module
+    var dir = sourceDir
+    var row = ""
+    if module < 0 { row = declaredTypeRow(program, name) }
+    else { row = declaredTypeRow(g_traitDefaultModulePrograms[module], name) }
+    if row == "" {
+        let declaration = derivedImport(program, module, name, sourceDir, lang)
+        if not declaration.found { return }
+        owner = declaration.programIndex
+        dir = getSourceDir(g_traitDefaultModulePaths[owner])
+        row = itemTypeRow(g_traitDefaultModulePrograms[owner], declaration.itemIndex)
+    }
+    if row == "class" { return }
+    derived.typeRows.push(name + "\t" + row)
+    if row.startsWith("alias\t") {
+        collectDerivedTypes(program, owner, row.substring(6, row.length()), dir, lang, derived, depth + 1)
+    }
+}
+
+// "enum<tab>variants", "alias<tab>target" or "class" for the type `name` the
+// program declares; "" when it declares none.
+fun declaredTypeRow(program: ProgramNode, name: String) r: String {
+    var i = 0
+    while i < program.items.length() {
+        if program.items[i].itemType == "Enum" and program.items[i].enumNode.name == name or
+            program.items[i].itemType == "Class" and program.items[i].classNode.name == name {
+            return itemTypeRow(program, i)
+        }
+        i = i + 1
+    }
+    return ""
+}
+
+fun itemTypeRow(program: ProgramNode, index: Int) r: String {
+    if program.items[index].itemType == "Enum" {
+        var row = "enum\t"
+        var v = 0
+        while v < program.items[index].enumNode.variants.length() {
+            if v > 0 { row = row + "," }
+            row = row + program.items[index].enumNode.variants[v]
+            v = v + 1
+        }
+        return row
+    }
+    let target = classAliasTarget(program.items[index].classNode)
+    if target == "" { return "class" }
+    return "alias\t" + target
+}
+
+fun derivedNamesType(derived: DerivedClass, name: String) r: Bool {
+    var i = 0
+    while i < derived.typeRows.length() {
+        if derived.typeRows[i].startsWith(name + "\t") { return true }
+        i = i + 1
+    }
+    return false
+}
+
+// What `type Name = Target` or `distinct Name = Target` stands for, or "".
+fun classAliasTarget(classNode: ClassNode) r: String {
+    var d = 0
+    while d < classNode.decorators.length() {
+        if classNode.decorators[d].name == "type_alias" and classNode.decorators[d].arguments.length() > 0 {
+            return classNode.decorators[d].arguments[0]
+        }
+        d = d + 1
+    }
+    return ""
+}
+
+// ========== Calls of the receiver's own methods ==========
+// Inside a method `f(x)` is `this.f(x)` when no local, function or import is
+// called f (Kotlin). Code generation knows this for the methods a class body
+// declares itself; a call of an inherited method, or one written in an `impl`
+// or extension function, becomes the method call it means.
+var g_bindingOwnMembers: Bool = false
+
+fun bindOwnMemberCalls(program: ProgramNode, path: String, lang: String) r: Void {
+    let sourceDir = getSourceDir(path)
+    let visible = Array<String>()
+    var i = 0
+    while i < program.items.length() {
+        let item = program.items[i]
+        if item.itemType == "Function" { visible.push(item.function.name) }
+        if item.itemType == "Class" { visible.push(item.classNode.name) }
+        if item.itemType == "Import" {
+            var s = 0
+            while s < item.importSymbols.length() {
+                visible.push(importSymbolVisibleName(item.importSymbols[s]))
+                s = s + 1
+            }
+        }
+        i = i + 1
+    }
+    let count = program.items.length()
+    i = 0
+    while i < count {
+        let members = receiverMemberNames(program, i, sourceDir, lang)
+        removeStringValues(members, visible)
+        if members.length() > 0 { bindItemMemberCalls(program, i, members) }
+        i = i + 1
+    }
+}
+
+// The methods item `index` calls without a receiver that code generation
+// does not find: for a class all but its own, for a receiver function every
+// method of its receiver.
+fun receiverMemberNames(program: ProgramNode, index: Int, sourceDir: String, lang: String) r: Array<String> {
+    let members = Array<String>()
+    let item = program.items[index]
+    if item.itemType == "Class" and not item.classNode.hasDecorator("trait") {
+        collectInheritedMethodNames(program, item.classNode.parentName, sourceDir, lang, members)
+        collectReceiverFunctionNames(program, item.classNode.name, members)
+        var own = 0
+        while own < item.classNode.methods.length() {
+            removeStringValue(members, item.classNode.methods[own].name)
+            own = own + 1
+        }
+    }
+    if item.itemType == "Function" and item.function.params.length() > 0 and
+        item.function.params[0].name == "this" {
+        var target: String = item.function.params[0].paramType.typeName
+        let mark = target.lastIndexOf(":")
+        if mark >= 0 { target = target.substring(mark + 1, target.length()) }
+        collectInheritedMethodNames(program, target, sourceDir, lang, members)
+        let open = target.indexOf("<")
+        if open >= 0 { target = target.substring(0, open) }
+        collectReceiverFunctionNames(program, target, members)
+    }
+    return members
+}
+
+fun bindItemMemberCalls(program: ProgramNode, index: Int, members: Array<String>) r: Void {
+    g_bindingOwnMembers = true
+    let item = program.items[index]
+    if item.itemType == "Function" {
+        let shadows = Array<String>()
+        normalizeFunctionModuleAliases(item.function, members, shadows)
+    }
+    if item.itemType == "Class" {
+        var m = 0
+        while m < item.classNode.methods.length() {
+            if not item.classNode.methods[m].isStatic {
+                let shadows = Array<String>()
+                normalizeFunctionModuleAliases(item.classNode.methods[m], members, shadows)
+            }
+            m = m + 1
+        }
+    }
+    g_bindingOwnMembers = false
+}
+
+fun removeStringValue(values: Array<String>, value: String) r: Void {
+    var i = values.length() - 1
+    while i >= 0 {
+        if values[i] == value { values.remove(i) }
+        i = i - 1
+    }
+}
+
+fun removeStringValues(values: Array<String>, removed: Array<String>) r: Void {
+    var i = 0
+    while i < removed.length() and values.length() > 0 {
+        let name: String = removed[i]
+        removeStringValue(values, name)
+        i = i + 1
+    }
+}
+
+// Adds the instance methods class `name` declares in `program`; returns its
+// superclass ("" for none), or "?" when `program` declares no such class.
+fun addDeclaredMethodNames(program: ProgramNode, name: String, members: Array<String>) r: String {
+    var i = 0
+    while i < program.items.length() {
+        let item = program.items[i]
+        if item.itemType == "Class" and item.classNode.name == name {
+            if item.classNode.hasDecorator("trait") { return "" }
+            var m = 0
+            while m < item.classNode.methods.length() {
+                let method = item.classNode.methods[m]
+                if not method.isStatic and not programHasModuleAliasName(members, method.name) {
+                    members.push(method.name)
+                }
+                m = m + 1
+            }
+            return item.classNode.parentName
+        }
+        i = i + 1
+    }
+    return "?"
+}
+
+// The name `program` imports `name` from, and its module's path in `importPath`.
+fun importedSymbolSource(program: ProgramNode, name: String, importPath: Array<String>) r: String {
+    var i = 0
+    while i < program.items.length() {
+        let item = program.items[i]
+        var s = 0
+        while item.itemType == "Import" and s < item.importSymbols.length() {
+            if importSymbolVisibleName(item.importSymbols[s]) == name {
+                var p = 0
+                while p < item.importPath.length() { importPath.push(item.importPath[p]); p = p + 1 }
+                return item.importSymbols[s].name
+            }
+            s = s + 1
+        }
+        i = i + 1
+    }
+    return ""
+}
+
+// The instance methods of class `name` and its superclasses, through the
+// modules that declare them.
+fun collectInheritedMethodNames(program: ProgramNode, name: String, sourceDir: String, lang: String,
+    members: Array<String>) r: Void {
+    var base = name
+    var directory = sourceDir
+    var module = -1
+    var depth = 0
+    while base != "" and depth < 32 {
+        depth = depth + 1
+        let open = base.indexOf("<")
+        if open >= 0 { base = base.substring(0, open) }
+        var parent = ""
+        if module < 0 { parent = addDeclaredMethodNames(program, base, members) }
+        else { parent = addDeclaredMethodNames(g_traitDefaultModulePrograms[module], base, members) }
+        if parent != "?" { base = parent; continue }
+        let importPath = Array<String>()
+        var symbol = ""
+        if module < 0 { symbol = importedSymbolSource(program, base, importPath) }
+        else { symbol = importedSymbolSource(g_traitDefaultModulePrograms[module], base, importPath) }
+        if symbol == "" { return }
+        let declaration = findImportedTraitDeclaration(importPath, symbol, directory, lang, 0, false)
+        if not declaration.found { return }
+        module = declaration.programIndex
+        directory = getSourceDir(g_traitDefaultModulePaths[module])
+        base = g_traitDefaultModulePrograms[module].items[declaration.itemIndex].classNode.name
+    }
+}
+
+// The methods `impl` blocks and extension functions of `program` add to `target`.
+fun collectReceiverFunctionNames(program: ProgramNode, target: String, members: Array<String>) r: Void {
+    if target == "" { return }
+    let prefix = target + "_"
+    var i = 0
+    while i < program.items.length() {
+        let item = program.items[i]
+        if item.itemType == "Function" and item.function.name.startsWith(prefix) and
+            item.function.params.length() > 0 and item.function.params[0].name == "this" {
+            var name = functionDecoratorArgument(item.function, "impl_method")
+            if name == "" { name = item.function.name.substring(prefix.length(), item.function.name.length()) }
+            if name != "" and not programHasModuleAliasName(members, name) { members.push(name) }
+        }
+        i = i + 1
+    }
 }
 
 // ========== Trait defaults of imported traits ==========
@@ -1960,10 +2575,10 @@ class ImportedTraitDeclaration {
 }
 
 fun findImportedTraitDeclaration(importPath: Array<String>, name: String,
-    sourceDir: String, lang: String, depth: Int) r: ImportedTraitDeclaration {
+    sourceDir: String, lang: String, depth: Int, wantsTrait: Bool) r: ImportedTraitDeclaration {
     let result = ImportedTraitDeclaration{ found: false, programIndex: -1,
         itemIndex: -1, importPath: copyStringArray(importPath) }
-    if depth > 8 { return result }
+    if depth > 8 or name == "" { return result }
     let modulePath = resolveImportPath(importPath, sourceDir)
     if modulePath == "" { return result }
     let programIndex = traitDefaultModuleIndex(modulePath, lang)
@@ -1976,10 +2591,11 @@ fun findImportedTraitDeclaration(importPath: Array<String>, name: String,
     while i < program.items.length() and traitItem < 0 {
         let item = program.items[i]
         if item.itemType == "Class" and item.classNode.name == name and
-            item.classNode.hasDecorator("trait") {
+            item.classNode.hasDecorator("trait") == wantsTrait {
             traitItem = i
-            genericTrait = item.classNode.hasDecorator("generic_parameter")
+            genericTrait = wantsTrait and item.classNode.hasDecorator("generic_parameter")
         }
+        if item.itemType == "Enum" and item.enumNode.name == name and not wantsTrait { traitItem = i }
         i = i + 1
     }
     if traitItem < 0 {
@@ -2014,7 +2630,7 @@ fun findImportedTraitDeclaration(importPath: Array<String>, name: String,
         let facadeName: String = facadeImport.importSymbols[facadeSymbol].name
         let facadePath = copyStringArray(facadeImport.importPath)
         return findImportedTraitDeclaration(facadePath, facadeName,
-            getSourceDir(modulePath), lang, depth + 1)
+            getSourceDir(modulePath), lang, depth + 1, wantsTrait)
     }
     return result
 }
@@ -2023,6 +2639,7 @@ fun findImportedTraitDeclaration(importPath: Array<String>, name: String,
 // through the import that binds that name.
 fun findImplTraitDeclaration(program: ProgramNode, traitName: String,
     sourceDir: String, lang: String) r: ImportedTraitDeclaration {
+
     var i = 0
     while i < program.items.length() {
         let item = program.items[i]
@@ -2032,7 +2649,7 @@ fun findImplTraitDeclaration(program: ProgramNode, traitName: String,
                 let symbol = item.importSymbols[s]
                 if importSymbolVisibleName(symbol) == traitName {
                     return findImportedTraitDeclaration(item.importPath,
-                        symbol.name, sourceDir, lang, 0)
+                        symbol.name, sourceDir, lang, 0, true)
                 }
                 s = s + 1
             }
@@ -2064,6 +2681,9 @@ fun adoptImportedTraitDefaults(frontend: FrontendResult, path: String,
 // A function whose @cfg predicate does not hold for this target and feature
 // set is not part of the program: drop it before any pass sees it, so a call
 // to it is an unknown-function diagnostic rather than invalid IR.
+// Functions another target has: importing one is not a mistake.
+var g_cfgExcludedNames: Array<String> = Array<String>()
+
 fun removeCfgExcludedFunctions(program: ProgramNode) r: Void {
     let features = getEnabledFeaturesStateImpl()
     var excluded = false
@@ -2082,6 +2702,8 @@ fun removeCfgExcludedFunctions(program: ProgramNode) r: Void {
     while i >= 0 {
         let item = program.items[i]
         if item.itemType == "Function" and not cfgDecoratorsHold(item.function.decorators, features) {
+            let excludedName: String = item.function.name
+            g_cfgExcludedNames.push(excludedName)
             program.items.remove(i)
         }
         i = i - 1
@@ -2182,6 +2804,7 @@ fun parseModuleDeclarations(path: String, lang: String) r: FrontendResult {
         moduleSourceLanguage(path, lang))
     if frontend.success {
         normalizeProgramModuleAliases(frontend.program)
+        addDerivedMethods(frontend, path, lang, true)
         adoptImportedTraitDefaults(frontend, path, lang)
     }
     return frontend
@@ -2315,7 +2938,7 @@ fun removePathIfExists(path: String) r: Void {
 }
 
 fun packageClientExpectedVersion() r: String {
-    return "0.23.0"
+    return "0.24.0"
 }
 
 fun packageCompatibilityExpectedInputs() r: CompatibilityReleaseInputs {
@@ -10329,6 +10952,10 @@ fun computeModuleCacheKeys(modulePaths: Array<String>, language: String,
     // The demand tables are global: re-borrow each row where it is read
     // instead of holding the tables across the cache-identity calls below.
     let traceCacheParts = readPositiveEnvInt("SEEN_TRACE_CACHE_KEYS") == 2
+    // A class hierarchy reaches into modules that import only part of it: a
+    // new subclass gives its superclass a descriptor, an override makes calls
+    // through the superclass virtual.
+    let hierarchies = semanticHierarchyTexts(moduleFunctionBindingRegistryImpl())
     var moduleIdx = 0
     while moduleIdx < modulePaths.length() {
         let stack = Array<Int>()
@@ -10378,6 +11005,18 @@ fun computeModuleCacheKeys(modulePaths: Array<String>, language: String,
                 parts.push(stableModuleCacheIdentity(modulePaths[dep]) + ":" + declHashes[dep])
             }
             dep = dep + 1
+        }
+        var h = 0
+        while h < hierarchies.length() {
+            var sees = false
+            var module = 0
+            while module < identities.length() and not sees {
+                sees = marks[module] == moduleIdx and identities[module] != "" and
+                    hierarchies[h].contains(identities[module] + "::")
+                module = module + 1
+            }
+            if sees { hosted.push("hierarchy:" + hierarchies[h]) }
+            h = h + 1
         }
         sortCacheKeyParts(parts)
         sortCacheKeyParts(hosted)
@@ -11686,6 +12325,7 @@ fun collectModulePaths(inputFile: String, quiet: Bool, language: String,
         modules.push("trace")
         // lexer.real_lexer removed: 2-line re-export shim, no compiler module imports it
         modules.push("parser.real_parser")
+        modules.push("parser.type_parameter_names")
         modules.push("typechecker.type_ref")
         modules.push("types.send_share")
         modules.push("typechecker.semantic_registry")
@@ -11706,6 +12346,13 @@ fun collectModulePaths(inputFile: String, quiet: Bool, language: String,
         modules.push("typechecker.convention_inference")
         modules.push("typechecker.region_checker")
         modules.push("codegen.ir_drop_glue")
+        modules.push("codegen.ir_virtual_dispatch")
+        modules.push("codegen.debug_info_metadata")
+        modules.push("codegen.debug_info_types")
+        modules.push("codegen.debug_info_emit")
+        modules.push("codegen.debug_info_state")
+        modules.push("codegen.ir_string_layout")
+        modules.push("codegen.native_symbol_names")
         modules.push("codegen.ir_link_gen")
         modules.push("codegen.gpu_call_plan_model")
         modules.push("codegen.gpu_options")
@@ -11841,6 +12488,7 @@ fun collectModulePaths(inputFile: String, quiet: Bool, language: String,
         modules.push("macro.interpreter")
         modules.push("macro.expander")
         modules.push("bootstrap.dead_code")
+        modules.push("bootstrap.derived_methods")
         modules.push("bootstrap.frontend")
         modules.push("bootstrap.allocation_owner")
         modules.push("bootstrap.owned_frontend")
@@ -11879,7 +12527,6 @@ fun collectModulePaths(inputFile: String, quiet: Bool, language: String,
         modules.push("codegen.ir_decl_parser")
         modules.push("codegen.ir_decl_feature_runtime")
         modules.push("codegen.ir_decl_features")
-        modules.push("codegen.ir_decl_feature_serialization")
         modules.push("codegen.ir_decl_late_declares")
         modules.push("codegen.ir_decl_scan")
         modules.push("codegen.ir_decl_registry")
@@ -12049,7 +12696,6 @@ fun collectModulePaths(inputFile: String, quiet: Bool, language: String,
         modules.push("codegen.ir_module_tail_driver")
         modules.push("codegen.ir_module_driver")
         modules.push("codegen.ir_program_driver")
-        modules.push("codegen.ir_class_generated_features")
         modules.push("codegen.ir_field_registry")
         modules.push("codegen.ir_assignment_coerce")
         modules.push("codegen.ir_option_aggregate")
@@ -13538,6 +14184,12 @@ fun checkEnumExhaustivenessExpression(result: FrontendResult, modulePath: String
             checkEnumExhaustivenessExpression(result, modulePath, moduleProgram, modulePaths, frontends, expr.arguments[argIdx], boundNames, boundTypes, ownerClassName, funcLine)
             argIdx = argIdx + 1
         }
+        // The interpolated values.
+        argIdx = 0
+        while argIdx < expr.operands.length() {
+            checkEnumExhaustivenessExpression(result, modulePath, moduleProgram, modulePaths, frontends, expr.operands[argIdx], boundNames, boundTypes, ownerClassName, funcLine)
+            argIdx = argIdx + 1
+        }
         return
     }
 
@@ -13781,7 +14433,10 @@ fun isKnownCompilerBuiltinCallName(callName: String) r: Bool {
     if isPrintRuntimeCallPlanImpl(callName) {
         return true
     }
-    if runtimeIoCallActionImpl(callName, 1) != 0 {
+    // readText, writeText and args are functions of the standard library:
+    // without the import a program failed at link.
+    if runtimeIoCallActionImpl(callName, 1) != 0 and callName != "readText" and
+        callName != "writeText" and callName != "args" {
         return true
     }
     if isPanicRuntimeCallPlanImpl(callName) {
@@ -13802,24 +14457,96 @@ fun isKnownCompilerBuiltinCallName(callName: String) r: Bool {
     return false
 }
 
-fun moduleSetHasEnumVariant(variantName: String,
-    validationFrontends: Array<FrontendResult>) r: Bool {
-    var moduleIdx = 0
-    while moduleIdx < validationFrontends.length() {
-        let program = validationFrontends[moduleIdx].program
-        var itemIdx = 0
-        while itemIdx < program.items.length() {
-            let item = program.items[itemIdx]
-            if item.itemType == "Enum" {
-                if enumHasVariant(item.enumNode, variantName) {
-                    return true
-                }
-            }
-            itemIdx = itemIdx + 1
+// Whether the module itself defines, imports or is given (the prelude) the
+// function. One that only another file imports is not in scope here: nothing
+// records that this module depends on it.
+fun functionIsInScope(modulePath: String, moduleProgram: ProgramNode, modulePaths: Array<String>,
+    frontends: Array<FrontendResult>, name: String) r: Bool {
+    if findProgramFunction(moduleProgram, name).name != "" { return true }
+    if findImportedFunctionInModules(modulePath, moduleProgram, modulePaths, frontends, name).name != "" {
+        return true
+    }
+    var i = 0
+    while i < moduleProgram.items.length() {
+        // A name a module passes on (`pub import`) is declared further away.
+        if resolveImportedQualifiedSymbolName(moduleProgram.items[i], name) != "" {
+            return findFunctionInAnyParsedModule(modulePaths, frontends, name).name != ""
         }
-        moduleIdx = moduleIdx + 1
+        i = i + 1
+    }
+    i = 0
+    while i < modulePaths.length() {
+        if findProgramFunction(frontends[i].program, name).name != "" {
+            let identity = lexicalSemanticModuleIdentity(modulePaths[i])
+            if identity == "seen_std.src.core.option" or identity == "seen_std.src.core.result" or
+                identity == "seen_std.src.core.prelude" { return true }
+        }
+        i = i + 1
     }
     return false
+}
+
+// How to bring an unresolved function into scope, when one is in the program.
+fun unresolvedFunctionHint(name: String, modulePaths: Array<String>,
+    frontends: Array<FrontendResult>) r: String {
+    var i = 0
+    while i < modulePaths.length() {
+        if findProgramFunction(frontends[i].program, name).name != "" {
+            return "`" + name + "` is declared in " + modulePaths[i] +
+                ", which this file does not import it from; add an import for it."
+        }
+        i = i + 1
+    }
+    var home = ""
+    if name == "readText" or name == "writeText" or name == "exists" { home = "io.file" }
+    if name == "args" { home = "env.env" }
+    if name == "runCommand" { home = "process.process" }
+    if name == "readLine" { home = "io.stdio" }
+    if name == "trim" { home = "str.string" }
+    if name == "sqrt" or name == "sin" or name == "cos" or name == "pow" or name == "abs" { home = "math.math" }
+    if home != "" { return "`" + name + "` is in the standard library: import it from " + home + "." }
+    return "Define `" + name + "` or import it before calling it."
+}
+
+fun findGlobalVarTypeInProgram(program: ProgramNode, name: String) r: String {
+    var i = 0
+    while i < program.items.length() {
+        let item = program.items[i]
+        if item.itemType == "GlobalVar" and item.name == name and item.visibility.length() > 1 {
+            let colon = item.visibility.indexOf(":", 1)
+            if colon > 1 { return item.visibility.substring(1, colon) }
+            return item.visibility.substring(1, item.visibility.length())
+        }
+        i = i + 1
+    }
+    return ""
+}
+
+fun findGlobalVarTypeInModules(modulePath: String, moduleProgram: ProgramNode,
+    modulePaths: Array<String>, frontends: Array<FrontendResult>, name: String) r: String {
+    let local = findGlobalVarTypeInProgram(moduleProgram, name)
+    if local != "" { return local }
+    let sourceDir = getSourceDir(modulePath)
+    var i = 0
+    while i < moduleProgram.items.length() {
+        let item = moduleProgram.items[i]
+        let importedSymbolName = resolveImportedQualifiedSymbolName(item, name)
+        if importedSymbolName != "" {
+            let importedPath = resolveAstImportItemPath(item, sourceDir)
+            if importedPath != "" {
+                var m = 0
+                while m < modulePaths.length() {
+                    if modulePaths[m] == importedPath {
+                        let found = findGlobalVarTypeInProgram(frontends[m].program, importedSymbolName)
+                        if found != "" { return found }
+                    }
+                    m = m + 1
+                }
+            }
+        }
+        i = i + 1
+    }
+    return ""
 }
 
 fun isResolvableFreeFunctionCall(modulePath: String,
@@ -13844,11 +14571,16 @@ fun isResolvableFreeFunctionCall(modulePath: String,
     if lookupBoundType(boundNames, boundTypes, resolvedCallName) != "" {
         return true
     }
-    let referencedFunc = findReferencedFunctionInModules(modulePath,
-        moduleProgram, validationPaths, validationFrontends,
-        resolvedCallName)
-    if referencedFunc.name != "" {
+    if functionIsInScope(modulePath, moduleProgram, validationPaths, validationFrontends,
+        resolvedCallName) {
         return true
+    }
+    let globalType = findGlobalVarTypeInModules(modulePath, moduleProgram,
+        validationPaths, validationFrontends, resolvedCallName)
+    if globalType != "" {
+        let target = resolveCheckedCallAliasAtCallSite(modulePath, moduleProgram,
+            validationPaths, validationFrontends, globalType)
+        if target.startsWith("(") or target.startsWith("fn(") { return true }
     }
     let referencedClass = findReferencedClassInModules(modulePath,
         moduleProgram, validationPaths, validationFrontends,
@@ -13856,10 +14588,15 @@ fun isResolvableFreeFunctionCall(modulePath: String,
     if referencedClass.name != "" {
         return true
     }
-    if moduleSetHasEnumVariant(resolvedCallName, validationFrontends) {
-        return true
-    }
     if ownerClassName != "" {
+        // A field that holds a function is called by its name.
+        let fieldType = findReferencedClassFieldTypeInModules(modulePath, moduleProgram, validationPaths,
+            validationFrontends, ownerClassName, resolvedCallName)
+        if fieldType != "" {
+            let target = resolveCheckedCallAliasAtCallSite(modulePath, moduleProgram,
+                validationPaths, validationFrontends, fieldType)
+            if target.startsWith("(") or target.startsWith("fn(") { return true }
+        }
         let methodRet = findReferencedClassMethodReturnTypeInModules(modulePath,
             moduleProgram, validationPaths, validationFrontends,
             ownerClassName, resolvedCallName)
@@ -13944,12 +14681,12 @@ fun unresolvedCheckNamesUntypedLocal(name: String) r: Bool {
 }
 
 fun addUnresolvedFreeCallDiagnostic(result: FrontendResult,
-    modulePath: String, line: Int, callName: String) r: Void {
+    modulePath: String, line: Int, callName: String, hint: String) r: Void {
 
     let message = encodeDiagMessage(
         "unresolved function `" + callName + "`",
         "E009",
-        "Define `" + callName + "` or import it before calling it.",
+        hint,
         "",
         0
     )
@@ -13992,6 +14729,7 @@ fun shouldDiagnoseUnimportedExtensionMethod(modulePath: String,
             expr.literalValue)
     }
     if receiverType == "" { return false }
+    if receiverType == "String" and localBuiltinStringMethodKnown(methodName) { return false }
     // This query checks method presence, not instantiated return inference.
     let declarationReceiver = stripCallGenericArguments(receiverType)
     if findReferencedClassMethodReturnTypeInModules(modulePath, moduleProgram,
@@ -14138,7 +14876,10 @@ fun sourceTextImportMentionsResolvableSymbol(modulePath: String,
                 let importedSymbolName =
                     resolveSourceTextImportedOrQualifiedSymbolName(importText,
                     symbolName)
-                if importedSymbolName != "" {
+                // `import a.b` names no symbol; what it declares was looked
+                // up in the parsed module before this.
+                let names = importText.contains("{") or importText.contains(" as ")
+                if importedSymbolName != "" and names {
                     let importedPath = sourceTextImportPath(importText, sourceDir)
                     if importedPath != "" and exists(importedPath) {
                         return true
@@ -14506,6 +15247,55 @@ fun checkImportedFreeFunctionArgumentTypes(result: FrontendResult,
     }
 }
 
+// The argument of a `comptime` parameter must be fixed before the program
+// runs: a constant, an immutable global, or a comptime parameter passed on.
+fun checkComptimeArguments(result: FrontendResult, modulePath: String, moduleProgram: ProgramNode,
+    call: ParserExpressionNode, boundNames: Array<String>, boundTypes: Array<String>, funcLine: Int,
+    modulePaths: Array<String>, frontends: Array<FrontendResult>) r: Void {
+
+    let name = stripCallGenericArguments(call.callee)
+    if lookupBoundType(boundNames, boundTypes, name) != "" { return }
+    let positions = Array<Int>()
+    let names = Array<String>()
+    let declared = findReferencedFunctionInModules(modulePath, moduleProgram, modulePaths, frontends, name)
+    var i = 0
+    while i < declared.params.length() and i < call.arguments.length() {
+        if declared.params[i].paramType.typeName.startsWith("comptime:") {
+            positions.push(i)
+            names.push(declared.params[i].name)
+        }
+        i = i + 1
+    }
+    if positions.length() == 0 { return }
+    let scope = ConstantScope.new()
+    i = 0
+    while i < moduleProgram.items.length() {
+        if moduleProgram.items[i].itemType == "GlobalVar" and
+            moduleProgram.items[i].visibility.startsWith("L") {
+            scope.define(moduleProgram.items[i].name, constantLate())
+        }
+        i = i + 1
+    }
+    i = 0
+    while i < boundNames.length() and i < boundTypes.length() {
+        if boundTypes[i].startsWith("comptime:") { scope.define(boundNames[i], constantLate()) }
+        else { scope.define(boundNames[i], constantUnknown()) }
+        i = i + 1
+    }
+    i = 0
+    while i < positions.length() {
+        let judged = ConstantStage.new()
+        judgeConstantStage(call.arguments[positions[i]], scope, judged)
+        if judged.stage == "runtime" {
+            result.addDiagnostic(FrontendDiagnostic{ file: modulePath, line: funcLine, column: 0,
+                severity: "error", message: encodeDiagMessage("the argument for the comptime parameter `" +
+                    names[i] + "` of `" + name + "` is not known at compile time", "E008",
+                    "Pass a literal, an immutable global or a comptime parameter.", "", 0) })
+        }
+        i = i + 1
+    }
+}
+
 fun checkUnresolvedFreeCallExpression(result: FrontendResult,
     modulePath: String, moduleProgram: ProgramNode, expr: ParserExpressionNode,
     boundNames: Array<String>, boundTypes: Array<String>,
@@ -14525,6 +15315,10 @@ fun checkUnresolvedFreeCallExpression(result: FrontendResult,
             boundNames, boundTypes,
             ownerClassName, validationPaths, validationFrontends)
         let declaredResolvable = callResolvable
+        if callResolvable {
+            checkComptimeArguments(result, modulePath, moduleProgram, expr, boundNames, boundTypes,
+                funcLine, validationPaths, validationFrontends)
+        }
         var operation = expr.callee
         if callResolvable and lookupBoundType(boundNames, boundTypes,
             stripCallGenericArguments(expr.callee)) == "" {
@@ -14557,7 +15351,8 @@ fun checkUnresolvedFreeCallExpression(result: FrontendResult,
             if not sourceTextImportMentionsResolvableSymbol(modulePath,
                 stripCallGenericArguments(expr.callee)) {
                 addUnresolvedFreeCallDiagnostic(result, modulePath, funcLine,
-                    expr.callee)
+                    expr.callee, unresolvedFunctionHint(stripCallGenericArguments(expr.callee),
+                        validationPaths, validationFrontends))
             }
         }
         var callArgIdx = 0
@@ -14574,7 +15369,8 @@ fun checkUnresolvedFreeCallExpression(result: FrontendResult,
         if shouldDiagnoseUnimportedExtensionMethod(modulePath, moduleProgram,
             expr, boundNames, boundTypes, ownerClassName, validationPaths, validationFrontends) {
             addUnresolvedFreeCallDiagnostic(result, modulePath, funcLine,
-                expr.callee)
+                expr.callee, unresolvedFunctionHint(stripCallGenericArguments(expr.callee),
+                    validationPaths, validationFrontends))
         }
         var methodArgIdx = 0
         while methodArgIdx < expr.arguments.length() {
@@ -14620,6 +15416,39 @@ fun checkUnresolvedFreeCallExpression(result: FrontendResult,
                 ownerClassName, funcLine, validationPaths, validationFrontends)
             argIdx = argIdx + 1
         }
+        // The interpolated values.
+        argIdx = 0
+        while argIdx < expr.operands.length() {
+            checkUnresolvedFreeCallExpression(result, modulePath,
+                moduleProgram, expr.operands[argIdx], boundNames, boundTypes,
+                ownerClassName, funcLine, validationPaths, validationFrontends)
+            argIdx = argIdx + 1
+        }
+        return
+    }
+
+    if expr.kind == "Closure" {
+        // A parameter may be called; its type is not known here.
+        var parameterIdx = 0
+        while parameterIdx < expr.arguments.length() {
+            g_unresolvedCheckUntypedLocals.push(expr.arguments[parameterIdx].literalValue)
+            parameterIdx = parameterIdx + 1
+        }
+        if closureHasBlock(expr) {
+            let blockId = parserClosureBlockId(expr)
+            let block = takeParserClosureBlockAt(blockId)
+            checkUnresolvedFreeCallBlock(result, modulePath, moduleProgram, block,
+                boundNames, boundTypes, ownerClassName, funcLine, validationPaths, validationFrontends)
+            restoreParserClosureBlockAt(blockId, block)
+        } else {
+            var valueIdx = 0
+            while valueIdx < expr.operands.length() {
+                checkUnresolvedFreeCallExpression(result, modulePath, moduleProgram,
+                    expr.operands[valueIdx], boundNames, boundTypes, ownerClassName, funcLine,
+                    validationPaths, validationFrontends)
+                valueIdx = valueIdx + 1
+            }
+        }
         return
     }
 
@@ -14634,6 +15463,16 @@ fun checkUnresolvedFreeCallExpression(result: FrontendResult,
         var armIdx = 0
         while armIdx < expr.arguments.length() {
             let armExpr = expr.arguments[armIdx]
+            // `Some(step) -> step(1)`: a name the pattern binds may be called.
+            if armExpr.operands.length() > 0 and armExpr.operands[0].kind == "Pattern" {
+                let pattern = armExpr.operands[0]
+                if pattern.variableName == "Variable" { g_unresolvedCheckUntypedLocals.push(pattern.callee) }
+                var boundIdx = 0
+                while boundIdx < pattern.operands.length() {
+                    g_unresolvedCheckUntypedLocals.push(pattern.operands[boundIdx].literalValue)
+                    boundIdx = boundIdx + 1
+                }
+            }
             var armOperandIdx = 0
             while armOperandIdx < armExpr.operands.length() {
                 checkUnresolvedFreeCallExpression(result, modulePath,
@@ -14714,22 +15553,6 @@ fun checkUnresolvedFreeCallStatement(result: FrontendResult,
         return
     }
 
-    if stmt.kind == "Expression" and stmt.expression.kind == "Call" {
-        // Direct call statements can still lower to late external declarations,
-        // but their arguments must not bypass frontend IR-safety validation.
-        checkImportedFreeFunctionArgumentTypes(result, modulePath,
-            moduleProgram, stmt.expression, boundNames, boundTypes,
-            ownerClassName, funcLine, validationPaths, validationFrontends)
-        var directArgIdx = 0
-        while directArgIdx < stmt.expression.arguments.length() {
-            checkUnresolvedFreeCallExpression(result, modulePath,
-                moduleProgram, stmt.expression.arguments[directArgIdx],
-                boundNames, boundTypes, ownerClassName, funcLine, validationPaths, validationFrontends)
-            directArgIdx = directArgIdx + 1
-        }
-        return
-    }
-
     if stmt.kind == "Expression" or stmt.kind == "Assignment" or
         stmt.kind == "MemberAssignment" or stmt.kind == "IndexAssignment" or
         stmt.kind == "Throw" {
@@ -14747,6 +15570,7 @@ fun checkUnresolvedFreeCallStatement(result: FrontendResult,
     if stmt.kind == "If" or stmt.kind == "IfLet" {
         checkUnresolvedFreeCallExpression(result, modulePath, moduleProgram,
             stmt.condition, boundNames, boundTypes, ownerClassName, funcLine, validationPaths, validationFrontends)
+        if stmt.kind == "IfLet" { g_unresolvedCheckUntypedLocals.push(stmt.variableName) }
         checkUnresolvedFreeCallBlock(result, modulePath, moduleProgram,
             stmt.thenBranch, boundNames, boundTypes, ownerClassName, funcLine, validationPaths, validationFrontends)
         checkUnresolvedFreeCallBlock(result, modulePath, moduleProgram,
@@ -14766,6 +15590,8 @@ fun checkUnresolvedFreeCallStatement(result: FrontendResult,
     if stmt.kind == "ForIn" or stmt.kind == "ParallelFor" {
         checkUnresolvedFreeCallExpression(result, modulePath, moduleProgram,
             stmt.expression, boundNames, boundTypes, ownerClassName, funcLine, validationPaths, validationFrontends)
+        // `for step in steps { step(1) }`: the element may be called.
+        g_unresolvedCheckUntypedLocals.push(stmt.variableName)
         checkUnresolvedFreeCallBlock(result, modulePath, moduleProgram,
             stmt.loopBody, boundNames, boundTypes, ownerClassName, funcLine, validationPaths, validationFrontends)
         return
@@ -14908,6 +15734,59 @@ fun addPackagePrivateImportDiagnostic(result: FrontendResult,
     )
     result.addDiagnostic(mainCompilerDiagnostic(modulePath, 0, 0, "error",
         message))
+}
+
+// `import a.b.{name}` of a name a.b neither declares nor passes on.
+fun checkImportedNamesExist(result: FrontendResult, modulePath: String, program: ProgramNode,
+    modulePaths: Array<String>, frontends: Array<FrontendResult>) r: Void {
+
+    let sourceDir = getSourceDir(modulePath)
+    var i = 0
+    while i < program.items.length() {
+        if program.items[i].itemType == "Import" and program.items[i].importSymbols.length() > 0 {
+            let importedPath = resolveAstImportItemPath(program.items[i], sourceDir)
+            var target = -1
+            if importedPath != "" { target = modulePathIndex(modulePaths, resolveRealInputPath(importedPath)) }
+            var s = 0
+            while target >= 0 and s < program.items[i].importSymbols.length() {
+                let symbol = program.items[i].importSymbols[s]
+                if not importSymbolIsModuleAlias(symbol) and
+                    not programOffersName(frontends[target].program, symbol.name) and
+                    not arrayContainsString(g_cfgExcludedNames, symbol.name) {
+                    result.addDiagnostic(mainCompilerDiagnostic(modulePath, symbol.line, symbol.column, "error",
+                        encodeDiagMessage("`" + symbol.name + "` is not declared in " + importedPath,
+                            "E_IMPORT_UNKNOWN", "", "", symbol.column + symbol.name.length())))
+                }
+                s = s + 1
+            }
+        }
+        i = i + 1
+    }
+}
+
+fun programOffersName(program: ProgramNode, name: String) r: Bool {
+    var i = 0
+    while i < program.items.length() {
+        let item = program.items[i]
+        if item.itemType == "Class" and item.classNode.name == name or
+            item.itemType == "Function" and item.function.name == name or
+            item.itemType == "GlobalVar" and item.name == name or
+            item.itemType == "Enum" and (item.enumNode.name == name or enumHasVariant(item.enumNode, name)) {
+            return true
+        }
+        if item.itemType == "Import" {
+            // A bare import passes on names this does not know.
+            if item.importSymbols.length() == 0 and item.visibility == "public" { return true }
+            var s = 0
+            while s < item.importSymbols.length() {
+                if item.importSymbols[s].alias == name or
+                    item.importSymbols[s].alias == "" and item.importSymbols[s].name == name { return true }
+                s = s + 1
+            }
+        }
+        i = i + 1
+    }
+    return false
 }
 
 fun checkPackagePrivateImportsForModule(result: FrontendResult,
@@ -15100,6 +15979,7 @@ fun validateSealedModules(modulePaths: Array<String>, language: String,
         normalizeImportedReceiverCalls(frontends[i].program,
             lexicalSemanticModuleIdentity(modulePath), modulePath, registry, true)
         let program = frontends[i].program
+        checkImportedNamesExist(result, modulePath, program, modulePaths, frontends)
         checkPackagePrivateImportsForModule(result, modulePath, program,
             modulePaths, frontends, language)
         checkImportedLocalFunctionCollisionsForModule(result, modulePath,
@@ -15376,6 +16256,9 @@ fun normalizeCrossTargetName(target: String) r: String {
     if target == "android-arm64" or target == "aarch64-linux-android" or target == "aarch64-linux-android24" {
         return "android-arm64"
     }
+    if target == "wasm32" or target == "wasm" or target == "wasm32-unknown-unknown" or target == "web" {
+        return "wasm32"
+    }
     return target
 }
 
@@ -15392,7 +16275,8 @@ fun isSupportedCrossTargetName(target: String) r: Bool {
         normalized == "macos-arm64" or
         normalized == "ios-arm64" or
         normalized == "ios-sim-arm64" or
-        normalized == "android-arm64"
+        normalized == "android-arm64" or
+        normalized == "wasm32"
 }
 
 var g_hostTargetName: String = ""
@@ -15726,14 +16610,14 @@ fun sourcesContainExportDecorator(modulePaths: Array<String>) r: Bool {
 }
 
 fun targetNeedsPthreadCompileFlag(target: String) r: Bool {
-    if target == "windows-x86_64" {
+    if target == "windows-x86_64" or target == "wasm32" {
         return false
     }
     return true
 }
 
 fun targetNeedsPicCompileFlag(target: String) r: Bool {
-    if target == "windows-x86_64" {
+    if target == "windows-x86_64" or target == "wasm32" {
         return false
     }
     if g_picMode == 1 {
@@ -15773,7 +16657,7 @@ fun targetSupportsRegionRuntime(target: String) r: Bool {
 }
 
 fun targetSupportsGpuRuntime(target: String) r: Bool {
-    if targetIsIosFamily(target) or target == "windows-x86_64" {
+    if targetIsIosFamily(target) or target == "windows-x86_64" or target == "wasm32" {
         return false
     }
     return true
@@ -15913,6 +16797,9 @@ fun vectorMathLibraryEnabled(target: String) r: Bool {
 }
 
 fun buildTargetLinkLibraries(target: String, hasGpuRuntime: Bool) r: String {
+    if target == "wasm32" {
+        return ""
+    }
     var libs = " -lm -lpthread"
     if vectorMathLibraryEnabled(target) { libs = " -lmvec -lm -lpthread" }
     if target == "windows-x86_64" {
@@ -16126,6 +17013,9 @@ fun buildTargetClangArgs(target: String) r: String {
             return "--target=aarch64-linux-android" + apiLevel + " --sysroot=" + sysroot
         }
         return ""
+    }
+    if target == "wasm32" {
+        return "--target=wasm32-unknown-unknown -nostdlib -ffreestanding"
     }
     return ""
 }
@@ -16606,6 +17496,15 @@ fun compileOptimizeModulesPhase(
                     modulePicFlagRiscv +
                     " -Wno-unused-command-line-argument -c -x ir " +
                     targetClangArgs + " " + mainCompilerShellQuote(optFile) +
+                    " -o " + mainCompilerShellQuote(objFile)
+            }
+            if normalizedCrossTarget == "wasm32" {
+                var wasmLlcOptLevel = "-O2"
+                if g_fastMode == 1 {
+                    wasmLlcOptLevel = "-O1"
+                }
+                moduleObjCmd = llvmLlcTool + " -mtriple=wasm32-unknown-unknown -filetype=obj " +
+                    wasmLlcOptLevel + " " + mainCompilerShellQuote(optFile) +
                     " -o " + mainCompilerShellQuote(objFile)
             }
             var moduleScript = "(\n"
@@ -17106,7 +18005,34 @@ fun compileCoreRuntimeObjectsPhase(
 
     if normalizedCrossTarget != "" {
         println("  [3a-target] Compiling runtime for " + effectiveTarget + "...")
-        if targetClangArgs != "" {
+        if effectiveTarget == "wasm32" {
+            let wasmRuntimeSrc = rtPrefix + "/seen_runtime_wasm.c"
+            let targetRuntimeSig = runtimeObjectBuildSignature(
+                "seen_runtime_wasm32", wasmRuntimeSrc, "", "", "",
+                "", effectiveTarget, targetClangDriver + " " +
+                targetClangArgs + targetRuntimeFlags,
+                runtimeSourcesSignature)
+            let rtTargetOut = runtimeObjectCachePath("seen_runtime_wasm32",
+                targetRuntimeSig)
+            if rtTargetOut == "" {
+                println("    Error: could not create wasm32 runtime object cache")
+                return 1
+            }
+            let rtTargetCommand = targetClangDriver +
+                " -O2 -ffunction-sections -fdata-sections" +
+                targetRuntimeFlags + " -c " + targetClangArgs + " -I " +
+                mainCompilerShellQuote(rtPrefix) + " " +
+                mainCompilerShellQuote(wasmRuntimeSrc)
+            if runtimeObjectIsFresh(rtTargetOut, targetRuntimeSig) or
+                compileRuntimeObjectAtomically(rtTargetOut, targetRuntimeSig,
+                    rtTargetCommand) {
+
+                runtimeArg = mainCompilerShellQuote(rtTargetOut)
+            } else {
+                println("    Error: wasm32 runtime compilation failed")
+                return 1
+            }
+        } else if targetClangArgs != "" {
             let targetRuntimeSig = runtimeObjectBuildSignature(
                 "seen_runtime_" + effectiveTarget, runtimeSrc, "", "", "",
                 "", effectiveTarget, targetClangDriver + " " +
@@ -17319,12 +18245,20 @@ fun compileLinkPhase(
                     if effectiveTarget == "linux-riscv64" {
                         linkCmd = targetClangDriver + " " + targetClangArgs + " -O3 -fuse-ld=lld -Wl,--gc-sections -Wno-unused-command-line-argument "
                     } else {
-                        linkCmd = targetClangDriver + " " + targetClangArgs +
-                            " -O3 -flto=thin -fuse-ld=lld " +
-                            lldThinltoFlag +
-                            " -Wl,--gc-sections -Wno-unused-command-line-argument "
-                        if clangMarch != "" {
-                            linkCmd = linkCmd + clangMarch + " "
+                        if effectiveTarget == "wasm32" {
+                            var wasmLdTool = resolveLlvmTool("wasm-ld")
+                            if wasmLdTool == "" {
+                                wasmLdTool = "wasm-ld"
+                            }
+                            linkCmd = wasmLdTool + " --no-entry --export-all --allow-undefined --gc-sections "
+                        } else {
+                            linkCmd = targetClangDriver + " " + targetClangArgs +
+                                " -O3 -flto=thin -fuse-ld=lld " +
+                                lldThinltoFlag +
+                                " -Wl,--gc-sections -Wno-unused-command-line-argument "
+                            if clangMarch != "" {
+                                linkCmd = linkCmd + clangMarch + " "
+                            }
                         }
                     }
                     }
@@ -17961,8 +18895,6 @@ fun compilePass1FrontendPhase(
         if frontend.success {
             registerResolvedSemanticImportsInRegistry(frontend.program, path,
                 lexicalSemanticModuleIdentity(path))
-            registerGenericAggregateDeclarationImpl(frontend.program,
-                lexicalSemanticModuleIdentity(path), path)
             if not isolateCompileSemanticGate {
                 let semanticCollected = collectResolvedLexicalSemanticModule(
                     frontend, path, semanticRegistry)
@@ -17973,6 +18905,8 @@ fun compilePass1FrontendPhase(
                     return 1
                 }
             }
+            registerGenericAggregateDeclarationImpl(frontend.program,
+                lexicalSemanticModuleIdentity(path), path)
 
         } else {
             printFrontendDiagnostics(frontend)
@@ -18841,7 +19775,12 @@ fun configureCompileCrossTargetTriple(normalizedCrossTarget: String, crossTarget
                                     overrideTargetTriple(androidTriple, "e-m:e-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128")
                                     println("  Cross-compiling for Android ARM64")
                                 } else {
-                                    println("  Warning: Unknown cross-target '" + crossTarget + "', using host platform")
+                                    if normalizedCrossTarget == "wasm32" {
+                                        overrideTargetTriple("wasm32-unknown-unknown", "e-m:e-p:32:32-p10:8:8-p20:8:8-i64:64-n32:64-S128-ni:1:10:20")
+                                        println("  Cross-compiling for WebAssembly (wasm32-unknown-unknown)")
+                                    } else {
+                                        println("  Warning: Unknown cross-target '" + crossTarget + "', using host platform")
+                                    }
                                 }
                             }
                             }
@@ -19138,6 +20077,8 @@ fun compileResolveHostTargetCpuPhase(
 }
 
 fun compileCommandWithAllOptions(inputFile: String, outputFile: String, profile: String, panicOnOverflow: Bool, useCache: Bool, language: String, targetCpu: String, simdPolicy: String, simdReport: Bool, sanitizePolicy: String, pgoMode: String, pgoPath: String, mlLogPath: String, crossTarget: String) r: Int {
+    // Compile-time conditions are judged as each module is parsed.
+    setComptimeTargetName(crossTarget)
     defer { clearWrittenConventionGraph() }
     ///
     Canonicalize the entry path so symlinked workspaces behave the same as
@@ -19304,7 +20245,6 @@ fun compileCommandWithAllOptions(inputFile: String, outputFile: String, profile:
         // Full LTO needs every raw IR input to prove a complete merge.
         moduleCacheEnabled = false
     }
-    setComptimeTargetName(effectiveTarget)
     let envJobs = readPositiveEnvInt("SEEN_JOBS")
     if envJobs > 0 {
         g_largeProjectWorkerLimit = envJobs
@@ -19364,7 +20304,7 @@ fun compileCommandWithAllOptions(inputFile: String, outputFile: String, profile:
         println("  Hint: install LLVM or set SEEN_LLVM_BIN to your LLVM bin directory")
         return 1
     }
-    if g_stopAfterIr == 0 and g_fastMode == 1 and normalizedCrossTarget != "android-arm64" and llvmLlcTool == "" {
+    if g_stopAfterIr == 0 and (g_fastMode == 1 or normalizedCrossTarget == "wasm32") and normalizedCrossTarget != "android-arm64" and llvmLlcTool == "" {
         println("  Error: LLVM tool not found: llc")
         println("  Hint: install LLVM or set SEEN_LLVM_BIN to your LLVM bin directory")
         return 1
@@ -19861,8 +20801,6 @@ fun checkCommandWithProfile(inputFile: String, profile: String, language: String
         }
         registerResolvedSemanticImportsInRegistry(checkSemanticFrontend.program, checkSemanticPath,
             lexicalSemanticModuleIdentity(checkSemanticPath))
-        registerGenericAggregateDeclarationImpl(checkSemanticFrontend.program,
-            lexicalSemanticModuleIdentity(checkSemanticPath), checkSemanticPath)
         let semanticCollected = collectResolvedLexicalSemanticModule(
             checkSemanticFrontend, checkSemanticPath, checkSemanticRegistry)
         if not semanticCollected.success {
@@ -19871,6 +20809,8 @@ fun checkCommandWithProfile(inputFile: String, profile: String, language: String
             printLexicalSemanticDiagnostics(semanticCollected)
             return 1
         }
+        registerGenericAggregateDeclarationImpl(checkSemanticFrontend.program,
+            lexicalSemanticModuleIdentity(checkSemanticPath), checkSemanticPath)
         checkSemanticIndex = checkSemanticIndex + 1
     }
     if checkWholeProjectPreflight(checkModulePaths, language, checkSemanticRegistry) != 0 { return 1 }
@@ -20400,7 +21340,7 @@ fun runScriptCommand(inputFile: String, useAot: Bool, verbose: Bool,
 }
 
 fun seenCompilerVersion() r: String {
-    return "0.23.0"
+    return "0.24.0"
 }
 
 fun printVersion() r: Void {

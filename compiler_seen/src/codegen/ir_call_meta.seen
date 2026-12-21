@@ -1,82 +1,69 @@
 ///
-ir_call_meta.seen — compile-time/meta builtin helpers
-Extracted from llvm_ir_gen.seen to keep meta call computation separate
-from higher-level builtin dispatch.
+ir_call_meta.seen — sizeof, alignof and offsetof
+LLVM computes every answer from the type's own layout, so it is the layout
+the target uses.
 ///
 
-import codegen.ir_call_dispatch.{emitOffsetofImpl}
-import codegen.ir_type_layout.{getLlvmTypeSizeImpl, getLlvmTypeAlignImpl}
+import str.string.{StringBuilder}
+import codegen.ir_codegen_feature_state.{getFeatureRegBoxImpl}
+import codegen.ir_codegen_global_state.{getGlobalStructNamesImpl, getGlobalStructLayoutsImpl, getGlobalStructFieldNamesImpl}
+import codegen.ir_codegen_type_state.{mapTypeState, isDataTypeState, isReprCDataTypeState}
+import codegen.ir_drop_glue.{dropPhysicalType}
+import codegen.ir_optimization.{getNextRegFn}
 import codegen.type_registry_core.{findStructReg}
 
-fun resolveSizeofBuiltinValueImpl(llvmType: String, structNames: Array<String>,
-    structLayouts: Array<String>, structSizes: Array<Int>) r: String {
-
-    if llvmType == "" {
-        return "0"
-    }
-    let sz = getLlvmTypeSizeImpl(llvmType, structNames, structLayouts,
-        structSizes)
-    if sz > 0 {
-        return sz.toString()
-    }
-    return "0"
+// The LLVM type holding an object of `typeName`, "" when it has no row.
+fun typeQueryLayoutState(typeName: String) r: String {
+    let physical = dropPhysicalType(typeName)
+    let row = findStructReg(physical, getGlobalStructNamesImpl())
+    if row < 0 { return "" }
+    let layout: String = getGlobalStructLayoutsImpl()[row]
+    if layout.startsWith("{") or layout.startsWith("<{") { return layout }
+    return "%" + physical
 }
 
-fun resolveAlignofBuiltinValueImpl(llvmType: String, structNames: Array<String>,
-    structLayouts: Array<String>, structSizes: Array<Int>) r: String {
-
-    if llvmType == "" {
-        return "0"
+// The LLVM type of a variable of `typeName`: a data struct is stored inline,
+// a class as its handle.
+fun typeQueryStorageState(typeName: String) r: String {
+    if isDataTypeState(typeName) or isReprCDataTypeState(typeName) {
+        let layout = typeQueryLayoutState(typeName)
+        if layout != "" { return layout }
     }
-    let al = getLlvmTypeAlignImpl(llvmType, structNames, structLayouts,
-        structSizes)
-    if al > 0 {
-        return al.toString()
-    }
-    return "0"
+    return mapTypeState(typeName)
 }
 
-fun resolveOffsetofBuiltinValueImpl(offTypeName: String, offFieldName: String,
-    structNames: Array<String>, structFieldNames: Array<String>,
-    structFieldTypes: Array<String>, structLayouts: Array<String>,
-    structSizes: Array<Int>) r: String {
+fun emitTypeQueryState(output: StringBuilder, address: String) r: String {
+    let pointer = getNextRegFn(getFeatureRegBoxImpl())
+    let value = getNextRegFn(getFeatureRegBoxImpl())
+    output.append("  " + pointer + " = getelementptr " + address + "\n")
+    output.append("  " + value + " = ptrtoint ptr " + pointer + " to i64\n")
+    return value
+}
 
-    if offTypeName == "" or offFieldName == "" {
-        return "0"
-    }
+fun emitSizeofState(output: StringBuilder, typeName: String) r: String {
+    return emitTypeQueryState(output, typeQueryStorageState(typeName) + ", ptr null, i32 1")
+}
 
-    let sIdx = findStructReg(offTypeName, structNames)
-    if sIdx < 0 {
-        return "0"
-    }
+fun emitAlignofState(output: StringBuilder, typeName: String) r: String {
+    return emitTypeQueryState(output, "{ i8, " + typeQueryStorageState(typeName) +
+        " }, ptr null, i32 0, i32 1")
+}
 
-    let fNamesCsv = structFieldNames[sIdx]
-    let fTypesCsv = structFieldTypes[sIdx]
-    var offFieldNamesArr = Array<String>()
-    var offFieldAlignsArr = Array<Int>()
-    var offFieldSizesArr = Array<Int>()
-    var offPos = 0
-    var offTPos = 0
-    while offPos < fNamesCsv.length() {
-        var offComma = fNamesCsv.indexOf(",", offPos)
-        if offComma < 0 { offComma = fNamesCsv.length() }
-        let offFn = fNamesCsv.substring(offPos, offComma)
-        var offTComma = fTypesCsv.indexOf(",", offTPos)
-        if offTComma < 0 { offTComma = fTypesCsv.length() }
-        let offFt = fTypesCsv.substring(offTPos, offTComma)
-        offFieldNamesArr.push(offFn)
-        offFieldAlignsArr.push(getLlvmTypeAlignImpl(offFt, structNames,
-            structLayouts, structSizes))
-        offFieldSizesArr.push(getLlvmTypeSizeImpl(offFt, structNames,
-            structLayouts, structSizes))
-        offPos = offComma + 1
-        offTPos = offTComma + 1
+fun emitOffsetofState(output: StringBuilder, typeName: String, field: String) r: String {
+    let layout = typeQueryLayoutState(typeName)
+    let row = findStructReg(dropPhysicalType(typeName), getGlobalStructNamesImpl())
+    var index = -1
+    if row >= 0 {
+        let fields: String = getGlobalStructFieldNamesImpl()[row]
+        let names = fields.split(",")
+        var i = 0
+        while i < names.length() {
+            if names[i] == field { index = i }
+            i = i + 1
+        }
     }
-
-    let offResult = emitOffsetofImpl(offFieldNamesArr, offFieldAlignsArr,
-        offFieldSizesArr, offFieldName)
-    if offResult >= 0 {
-        return offResult.toString()
+    if layout == "" or index < 0 {
+        abort("error[E_TYPE_QUERY]: offsetof has no layout for " + typeName + "." + field)
     }
-    return "0"
+    return emitTypeQueryState(output, layout + ", ptr null, i32 0, i32 " + index.toString())
 }

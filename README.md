@@ -5,16 +5,17 @@
 <h1 align="center">Seen (س)</h1>
 
 <p align="center">
-  <strong>Native systems programming, written in the language your team thinks in.</strong>
+  <strong>Vale-style regions, Kotlin syntax, beats Rust on allocation-heavy code — here are the numbers.</strong>
 </p>
 
 <p align="center">
-  Seen is a self-hosted systems language with LLVM code generation, a built-in
-  language server, and first-class source keywords in English, Arabic, Spanish,
-  Russian, Chinese, and Japanese.
+  Seen is a self-hosted systems language with LLVM code generation, deterministic
+  region memory safety, a built-in language server, and first-class source
+  keywords in English, Arabic, Spanish, Russian, Chinese, and Japanese.
 </p>
 
 <p align="center">
+  <a href="#benchmarks">Benchmarks</a> &middot;
   <a href="#multilingual-by-design">Multilingual</a> &middot;
   <a href="#quick-start">Quick Start</a> &middot;
   <a href="#examples">Examples</a> &middot;
@@ -25,17 +26,74 @@
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT"></a>
-  <a href="docs/cli-reference.md"><img src="https://img.shields.io/badge/release-0.22.11-2f855a.svg" alt="Seen 0.22.11"></a>
+  <a href="docs/cli-reference.md"><img src="https://img.shields.io/badge/release-0.24.0-2f855a.svg" alt="Seen 0.24.0"></a>
   <a href="docs/targets.md"><img src="https://img.shields.io/badge/backend-LLVM-5f43b2.svg" alt="LLVM backend"></a>
   <a href="docs/bootstrap.md"><img src="https://img.shields.io/badge/compiler-self--hosted-brightgreen.svg" alt="Self-hosted compiler"></a>
   <a href="docs/multilingual.md"><img src="https://img.shields.io/badge/languages-6-orange.svg" alt="6 keyword languages"></a>
+  <a href="https://x.com/Yousefenius"><img src="https://img.shields.io/badge/X-@Yousefenius-000000.svg?logo=x&logoColor=white" alt="Follow @Yousefenius on X"></a>
 </p>
 
 ---
 
-Current development targets **0.23.0 (unreleased)**. The latest published release
-is **0.22.11**; source-only commands such as canonical `seen test` are not part
-of that release.
+Current release: **0.24.0**.
+
+## Benchmarks
+
+Parity-or-better with Rust (`rustc 1.93 -O3` fat LTO), C++ (`g++ 16 -O3 -flto`),
+and Zig (`0.17 -OReleaseSafe`) across 18 CPU benchmarks — and faster on
+allocation-heavy workloads (`03_binary_trees` `0.70x`, `08_lru_cache` `0.63x`,
+`09_json_serialize` `0.19x`, `10_http_echo` `0.85x` vs Rust) — with **all safety
+checks enabled** (bounds, null, ownership) and no borrow-checker fights.
+
+| Seen 0.24 vs | Record (18 CPU) | Median | Geomean (excl. `matrix_mult`) | Geomean (all 18) | Peak RSS Geomean |
+|---|---:|---:|---:|---:|---:|
+| **Rust** (`rustc 1.93`) | **8W / 7T / 3L** | `0.99x` | `0.80x` | `0.67x` | **`0.88x`** (12W / 5T / 1L) |
+| **C++** (`g++ 16`) | **10W / 7T / 1L** | `0.95x` | `0.90x` | `0.81x` | **`0.61x`** (15W / 2T / 1L) |
+| **Zig** (`0.17 -OReleaseSafe`) | **9W / 7T / 2L** | `0.96x` | `0.81x` | `0.67x` | **`0.87x`** (9W / 8T / 1L) |
+
+<p align="center">
+  <img src="docs/images/benchmarks-cpu-speed.png" alt="Seen 0.24 CPU Benchmarks vs Rust, C++, and Zig" width="100%">
+</p>
+
+> **Why `01_matrix_mult` (`0.03x`), `11_spectral_norm` (`0.39x` Rust / `0.25x` Zig), and `09_json_serialize` (`0.19x` Rust / `0.36x` C++) are faster:**
+> All four languages run identical naive `i-j-k` loops for `matrix_mult` and
+> `spectral_norm` (no BLAS or manual SIMD): Seen's self-hosted loop-nest range
+> versioning ([`ir_nest_version.seen`](compiler_seen/src/codegen/ir_nest_version.seen))
+> and reduction-swap pass
+> ([`ir_reduction_swap.seen`](compiler_seen/src/codegen/ir_reduction_swap.seen))
+> prove loop bounds once up front so LLVM auto-vectorizes while still trapping
+> at the exact source line on out-of-bounds access. On `09_json_serialize`, all
+> four reuse a single stdlib buffer (zero external crates); Seen's
+> `StringBuilder.appendInt`/`appendFloat` writes directly into the buffer
+> without `std::fmt` dispatch overhead. Losses (`06_revcomp` `1.26x` vs Rust,
+> `15_dft_spectrum` `1.46x` vs C++, `05_nbody` `1.57x` vs Zig) are shown in
+> full. Full tables and methodology:
+> [benchmarks/results/language_comparison.md](benchmarks/results/language_comparison.md).
+
+<p align="center">
+  <img src="docs/images/benchmarks-memory-rss.png" alt="Seen 0.24 Memory Footprint and Region Reclamation" width="100%">
+</p>
+
+> **Region reclamation & short-string inlining:** `03_binary_trees` exits with
+> **0.2 MB** anonymous RSS in Seen vs **16.2 MB** in Rust, **32.2 MB** in C++,
+> and **32.3 MB** in Zig. Short strings (1–14 bytes) live inline in the `String`
+> value with zero heap allocation (`mem_footprint[strings]`: **18.8 MB** in Seen
+> vs **55.6 MB** in Rust and **48.1 MB** in Zig).
+
+<p align="center">
+  <img src="docs/images/benchmarks-safety-corpus.png" alt="Seen 0.24 vs Rust 1.93 Memory Safety Corpus" width="100%">
+</p>
+
+> **Safety corpus (38 programs):** Seen catches **22/28** memory/safety bugs at
+> compile time, traps **4/28** at runtime under `--checked` (**3/28** in
+> default mode), makes **2/28** leaks unexpressible, and accepts **10/10** safe
+> graph/observer/tree patterns naturally that Rust rejects without workarounds.
+> Seen's 1 default-mode "silently wrong" is `int_overflow` (wrapping signed
+> arithmetic in release/default mode, matching `rustc -O`; `--checked` adds
+> integer overflow traps and `debug_assert`, reaching 0 silently-wrong), while
+> Rust's 2nd miss is `leak_cycle` (unexpressible in Seen because owned values
+> form a tree and non-owning edges use `Link<T>`). Full report:
+> [tests/safety_corpus/results.md](tests/safety_corpus/results.md).
 
 ## Multilingual by Design
 

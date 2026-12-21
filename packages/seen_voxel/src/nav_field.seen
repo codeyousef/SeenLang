@@ -1,0 +1,256 @@
+import seen_mem.memory.{MemView, memViewAlloc, memViewFree, memViewNull}
+
+// Geodesic distance field on a 2D walkability grid, for walking characters
+// around obstacles: a breadth-first search from the target gives every
+// reachable cell its step count to the target, and a walker always steps to
+// a neighbour with a smaller count.
+//
+// Moves are 8-connected at equal cost, matching walkers that step both axes
+// at once. A diagonal needs both orthogonal neighbours walkable, so a walker
+// never cuts a corner through a wall. A move is refused when the ground
+// height changes by more than maxStep between the two cells.
+//
+// The caller fills the grid (setCell) in its own world coordinates, possibly
+// over several frames, then calls solve once.
+
+pub let SEEN_VOXEL_NAV_UNKNOWN = 0
+pub let SEEN_VOXEL_NAV_WALKABLE = 1
+pub let SEEN_VOXEL_NAV_BLOCKED = 2
+// nextStep result when the walker is at the target, and when it has no route.
+pub let SEEN_VOXEL_NAV_STAY = 4
+pub let SEEN_VOXEL_NAV_NO_ROUTE = -1
+
+pub class SeenVoxelNavField {
+    var originX: Int
+    var originZ: Int
+    var width: Int
+    var height: Int
+    var targetX: Int
+    var targetZ: Int
+    var capacity: Int
+    var cellsPtr: MemView
+    var groundPtr: MemView
+    var distPtr: MemView
+    var queuePtr: MemView
+    var solved: Int
+
+    static fun new() r: SeenVoxelNavField {
+        return SeenVoxelNavField {
+            originX: 0,
+            originZ: 0,
+            width: 0,
+            height: 0,
+            targetX: 0,
+            targetZ: 0,
+            capacity: 0,
+            cellsPtr: memViewNull(),
+            groundPtr: memViewNull(),
+            distPtr: memViewNull(),
+            queuePtr: memViewNull(),
+            solved: 0
+        }
+    }
+
+    fun destroy() {
+        // The blocks are only reached through these fields, reset below.
+        unsafe {
+            if not this.cellsPtr.isNull() { memViewFree(this.cellsPtr) }
+            if not this.groundPtr.isNull() { memViewFree(this.groundPtr) }
+            if not this.distPtr.isNull() { memViewFree(this.distPtr) }
+            if not this.queuePtr.isNull() { memViewFree(this.queuePtr) }
+        }
+        this.cellsPtr = memViewNull()
+        this.groundPtr = memViewNull()
+        this.distPtr = memViewNull()
+        this.queuePtr = memViewNull()
+        this.capacity = 0
+        this.width = 0
+        this.height = 0
+        this.solved = 0
+    }
+
+    // Starts a new field covering [originX, originX + width) by
+    // [originZ, originZ + height), with every cell unknown.
+    fun reset(originX: Int, originZ: Int, width: Int, height: Int, targetX: Int, targetZ: Int) {
+        let cells = width * height
+        if cells > this.capacity {
+            this.destroy()
+            this.cellsPtr = memViewAlloc(cells)
+            this.groundPtr = memViewAlloc(cells * 4)
+            this.distPtr = memViewAlloc(cells * 4)
+            this.queuePtr = memViewAlloc(cells * 4)
+            this.capacity = cells
+        }
+        this.originX = originX
+        this.originZ = originZ
+        this.width = width
+        this.height = height
+        this.targetX = targetX
+        this.targetZ = targetZ
+        this.solved = 0
+        var i = 0
+        while i < cells {
+            this.cellsPtr.storeU8(i, 0)
+            i = i + 1
+        }
+    }
+
+    fun contains(x: Int, z: Int) r: Bool {
+        let lx = x - this.originX
+        let lz = z - this.originZ
+        if lx < 0 or lz < 0 { return false }
+        if lx >= this.width or lz >= this.height { return false }
+        return true
+    }
+
+    fun index(x: Int, z: Int) r: Int {
+        return (x - this.originX) + (z - this.originZ) * this.width
+    }
+
+    fun setCell(x: Int, z: Int, walkable: Bool, ground: Int) {
+        if this.contains(x, z) == false { return }
+        let i = this.index(x, z)
+        var state = SEEN_VOXEL_NAV_BLOCKED
+        if walkable { state = SEEN_VOXEL_NAV_WALKABLE }
+        this.cellsPtr.storeU8(i, state)
+        this.groundPtr.storeI32(i * 4, ground)
+    }
+
+    fun cellState(x: Int, z: Int) r: Int {
+        if this.contains(x, z) == false { return SEEN_VOXEL_NAV_BLOCKED }
+        return this.cellsPtr.loadU8(this.index(x, z))
+    }
+
+    fun walkable(x: Int, z: Int) r: Bool {
+        return this.cellState(x, z) == SEEN_VOXEL_NAV_WALKABLE
+    }
+
+    fun groundAt(x: Int, z: Int) r: Int {
+        return this.groundPtr.loadI32(this.index(x, z) * 4)
+    }
+
+    // True when a walker may move from (x, z) by (dx, dz).
+    fun canMove(x: Int, z: Int, dx: Int, dz: Int, maxStep: Int) r: Bool {
+        let nx = x + dx
+        let nz = z + dz
+        if this.walkable(nx, nz) == false { return false }
+        if dx != 0 and dz != 0 {
+            if this.walkable(x + dx, z) == false { return false }
+            if this.walkable(x, z + dz) == false { return false }
+        }
+        var rise = this.groundAt(nx, nz) - this.groundAt(x, z)
+        if rise < 0 { rise = 0 - rise }
+        return rise <= maxStep
+    }
+
+    // Distance in steps from (x, z) to the target, or -1 when the cell is
+    // outside the field, unsolved, or has no route.
+    fun distanceAt(x: Int, z: Int) r: Int {
+        if this.solved == 0 { return -1 }
+        if this.contains(x, z) == false { return -1 }
+        return this.distPtr.loadI32(this.index(x, z) * 4)
+    }
+
+    // Breadth-first search from the target. The target cell is always
+    // treated as walkable: a walker's post may sit against a counter.
+    fun solve(maxStep: Int) {
+        let cells = this.width * this.height
+        var i = 0
+        while i < cells {
+            this.distPtr.storeI32(i * 4, -1)
+            i = i + 1
+        }
+        this.solved = 1
+        if this.contains(this.targetX, this.targetZ) == false { return }
+        let targetIndex = this.index(this.targetX, this.targetZ)
+        this.cellsPtr.storeU8(targetIndex, SEEN_VOXEL_NAV_WALKABLE)
+        this.distPtr.storeI32(targetIndex * 4, 0)
+        this.queuePtr.storeI32(0, targetIndex)
+        var head = 0
+        var tail = 1
+        while head < tail {
+            let cell = this.queuePtr.loadI32(head * 4)
+            head = head + 1
+            let cx = this.originX + cell - (cell / this.width) * this.width
+            let cz = this.originZ + cell / this.width
+            let nextDist = this.distPtr.loadI32(cell * 4) + 1
+            var dz = -1
+            while dz <= 1 {
+                var dx = -1
+                while dx <= 1 {
+                    if dx != 0 or dz != 0 {
+                        // The walker moves from the neighbour toward this
+                        // cell, so test the move in that direction.
+                        let nx = cx + dx
+                        let nz = cz + dz
+                        if this.contains(nx, nz) {
+                            let ni = this.index(nx, nz)
+                            if this.distPtr.loadI32(ni * 4) < 0 {
+                                if this.walkable(nx, nz) {
+                                    if this.canMove(nx, nz, 0 - dx, 0 - dz, maxStep) {
+                                        this.distPtr.storeI32(ni * 4, nextDist)
+                                        this.queuePtr.storeI32(tail * 4, ni)
+                                        tail = tail + 1
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    dx = dx + 1
+                }
+                dz = dz + 1
+            }
+        }
+    }
+
+    // The walker's next move from (x, z), encoded (dx + 1) + (dz + 1) * 3,
+    // so SEEN_VOXEL_NAV_STAY means it is at the target. Among equally good
+    // moves it prefers the one heading straight for the target. Returns
+    // SEEN_VOXEL_NAV_NO_ROUTE when (x, z) has no route.
+    fun nextStep(x: Int, z: Int, maxStep: Int) r: Int {
+        let here = this.distanceAt(x, z)
+        if here < 0 { return SEEN_VOXEL_NAV_NO_ROUTE }
+        if here == 0 { return SEEN_VOXEL_NAV_STAY }
+        var best = SEEN_VOXEL_NAV_NO_ROUTE
+        var bestDist = here
+        var bestScore = -1
+        var dz = -1
+        while dz <= 1 {
+            var dx = -1
+            while dx <= 1 {
+                if dx != 0 or dz != 0 {
+                    let d = this.distanceAt(x + dx, z + dz)
+                    if d >= 0 and d < here {
+                        if this.canMove(x, z, dx, dz, maxStep) {
+                            var score = 0
+                            if seen_voxel_nav_sign(this.targetX - x) == dx { score = score + 1 }
+                            if seen_voxel_nav_sign(this.targetZ - z) == dz { score = score + 1 }
+                            if d < bestDist or (d == bestDist and score > bestScore) {
+                                bestDist = d
+                                bestScore = score
+                                best = (dx + 1) + (dz + 1) * 3
+                            }
+                        }
+                    }
+                }
+                dx = dx + 1
+            }
+            dz = dz + 1
+        }
+        return best
+    }
+}
+
+pub fun seen_voxel_nav_sign(value: Int) r: Int {
+    if value > 0 { return 1 }
+    if value < 0 { return -1 }
+    return 0
+}
+
+pub fun seen_voxel_nav_step_dx(step: Int) r: Int {
+    return step - (step / 3) * 3 - 1
+}
+
+pub fun seen_voxel_nav_step_dz(step: Int) r: Int {
+    return step / 3 - 1
+}

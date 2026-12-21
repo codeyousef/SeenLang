@@ -59,6 +59,8 @@ fun isFixedWidthScalarNameImpl(baseType: String) r: Bool {
 }
 
 fun isFixedWidthScalarTypeImpl(seenType: String) r: Bool {
+    // A nullable scalar is the word of its box.
+    if seenType.endsWith("?") { return false }
     return isFixedWidthScalarNameImpl(getBaseTypeNameImpl(seenType))
 }
 
@@ -197,6 +199,13 @@ fun isDeclaredNonGenericClassImpl(typeName: String) r: Bool {
         "Value") != 1
 }
 
+// A program's own class named List or Array, not the built-in collection.
+fun isProgramCollectionClassImpl(typeName: String) r: Bool {
+    if typeName != "List" and typeName != "Array" { return false }
+    let index = valueTypeDeclarationIndexImpl(typeName)
+    return index >= 0 and genericAggregateRegistryImpl().kinds[index] == "Class"
+}
+
 fun isDeclaredDataStructImpl(typeName: String) r: Bool {
     let index = valueTypeDeclarationIndexImpl(typeName)
     if index < 0 { return false }
@@ -225,6 +234,7 @@ fun isClassTypeImpl(name: String, structNames: Array<String>) r: Int {
     if isFixedWidthScalarTypeImpl(baseType) { return 0 }
     if baseType == "String" { return 0 }
     if baseType == "Void" { return 0 }
+    if isProgramCollectionClassImpl(name) { return 1 }
     if name.startsWith("Array<") { return 0 }
     if baseType == "Array" { return 0 }
     if name.startsWith("List<") { return 0 }
@@ -356,6 +366,7 @@ fun isClassHandleLikeTypeImpl(name: String, structNames: Array<String>) r: Int {
     if isFixedWidthScalarTypeImpl(baseType) { return 0 }
     if baseType == "String" { return 0 }
     if baseType == "Void" { return 0 }
+    if isProgramCollectionClassImpl(name) { return 1 }
     if baseType == "Array" { return 0 }
     if baseType == "List" { return 0 }
     if baseType == "Vec" { return 0 }
@@ -525,6 +536,7 @@ fun mapTypeImpl(seenType: String, structNames: Array<String>,
     if baseType == "SeenTokenType" {
         return "i64"
     }
+    if isProgramCollectionClassImpl(trimmed) { return "i64" }
     if trimmed.startsWith("Array<") { return "ptr" }
     if baseType == "Array" { return "ptr" }
     if trimmed.startsWith("List<") { return "ptr" }

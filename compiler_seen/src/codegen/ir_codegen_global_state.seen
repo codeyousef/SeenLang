@@ -9,7 +9,7 @@ import codegen.ir_infer_type.{inferMethodCallBoolSuffixImpl}
 
 import codegen.source_coverage_state.{boundsSiteChecksEnabled}
 import parser.real_parser.{ProgramNode, ClassNode, FunctionNode, StatementNode, ParserExpressionNode}
-import codegen.ir_drop_glue.{dropStringRcEnableCall, dropPhysicalType, dropNicheNullableClassType}
+import codegen.ir_drop_glue.{dropStringRcEnableCall, dropPhysicalType}
 import codegen.ir_generic_call_type.{resetGenericCallTypesImpl}
 import codegen.ir_codegen_target_state.{resetForeignScalarAbiImpl}
 import str.string.{StringBuilder}
@@ -42,10 +42,10 @@ import codegen.ir_type_mapping.{mapTypeImpl, normalizeDeclaredTypeNodeImpl, isTo
 import codegen.ir_type_header.{tryLoadTypeHeaderIntoOutputImpl, emitBuiltinTypeHeaderImpl}
 import codegen.ir_module_constants.{ModuleConstantRegistrySnapshot, emitGlobalVariablesSnapshotImpl, findModuleConstantSnapshotImpl, tryInferModuleConstantVariableTypeSnapshotImpl}
 import codegen.ir_module_emit.{emitCrossModuleConstantDeclaresIndexedImpl}
-import codegen.ir_variable_gen.{findActiveVariableIndexImpl, findVisibleVariableTypeImpl, storeActiveVariableBindingImpl}
+import codegen.ir_variable_gen.{findActiveVariableIndexImpl, findVisibleVariableTypeImpl}
 import codegen.ir_local_type_fallback.{tryInferLLVMIRGeneratorThisFieldTypeImpl, tryInferStructThisFieldTypeImpl, tryInferImplicitThisVariableTypeImpl}
 import codegen.ir_stmt_decl.{LetStatementPlan, appendCollectedDeclarationImpl, prepareLetStatementPlanImpl, resolveLetPreAllocatedRegImpl, findPreAllocatedOccurrenceImpl}
-import codegen.ir_optimization.{getNextRegFn, narrowSlotNameImpl, narrowReceiverNameImpl, narrowSimpleNameImpl}
+import codegen.ir_optimization.{getNextRegFn, narrowReceiverNameImpl, narrowSimpleNameImpl}
 import codegen.ir_function_body.{FunctionBodyLoopVariableStorage, resolveFunctionBodyForInLoopVariableStorageImpl, resolveFunctionBodyForInIndexAllocaImpl}
 import codegen.type_registry_core.{findStructReg, ensureStructEntryReg, applyStructLayoutRegistrationReg}
 import codegen.type_registry_core.{findStructReg, ensureStructEntryReg, applyStructLayoutRegistrationReg, isClassTypeReg}
@@ -671,17 +671,26 @@ fun dynBoxTargetTypeImpl(targetType: String) r: String {
 // place (a field, an array element, a local; `dyn T?` too): the owner moves
 // into a new {data, vtable} box, which then owns the object. The result has
 // type dynBoxTargetTypeImpl(targetType); any other value is returned as is.
+// The class `valueType` names when a value of it becomes a new trait object
+// in a `targetType` place, or "".
+fun dynBoxSourceClassImpl(targetType: String, valueType: String) r: String {
+    if valueType == "" or dynBoxTargetTypeImpl(targetType) == "" { return "" }
+    var value = valueType.trim()
+    let valueAlias = moduleMethodReceiverAliasImpl(value)
+    if valueAlias != "" { value = valueAlias.trim() }
+    if value.startsWith("dyn ") or value.endsWith("?") { return "" }
+    let concrete = trimGenericTypeNameImpl(value)
+    if not isClassTypeReg(concrete, getGlobalStructNamesImpl()) { return "" }
+    return concrete
+}
+
 fun boxOwnedValueAsDynState(output: StringBuilder, targetType: String,
     valueType: String, valueReg: String) r: String {
     let target = dynBoxTargetTypeImpl(targetType)
     if target == "" { return valueReg }
-    if valueReg == "0" or valueReg == "null" or valueType == "" { return valueReg }
-    var value = valueType.trim()
-    let valueAlias = moduleMethodReceiverAliasImpl(value)
-    if valueAlias != "" { value = valueAlias.trim() }
-    if value.startsWith("dyn ") or value.endsWith("?") { return valueReg }
-    let concrete = trimGenericTypeNameImpl(value)
-    if not isClassTypeReg(concrete, getGlobalStructNamesImpl()) { return valueReg }
+    if valueReg == "0" or valueReg == "null" { return valueReg }
+    let concrete = dynBoxSourceClassImpl(targetType, valueType)
+    if concrete == "" { return valueReg }
     let traitName = dynTraitPhysicalNameImpl(target.substring(4, target.length()).trim())
     let concreteName = modulePhysicalClassNameForIdentityImpl(concrete,
         getGlobalStructNamesImpl())
@@ -1006,6 +1015,8 @@ fun initGlobalBootstrapStateImpl() r: Void {
 fun narrowPayloadTypeImpl(varType: String) r: String {
     // `Link<T>?` is a raw 64-bit link whose 0 is null, not an Option box.
     if varType.startsWith("Link<") { return "" }
+    // `(Int) -> Int?` is a function, never null itself.
+    if varType.startsWith("(") and not isTopLevelNullableTypeImpl(varType) { return "" }
     if varType.startsWith("Option<") and varType.endsWith(">") {
         return varType.substring(7, varType.length() - 1)
     }
@@ -1116,78 +1127,4 @@ fun resolveNarrowSlotWithGlobalStateImpl(slotName: String) r: String {
     // Slot names are unique per site: take the first (1-based) occurrence.
     let idx = findPreAllocatedOccurrenceImpl(preAllocatedVars, slotName, 1)
     return resolveLetPreAllocatedRegImpl(idx, preAllocatedRegs)
-}
-
-fun bindNarrowedNamesWithGlobalStateImpl(output: StringBuilder,
-    regBox: Array<Int>, varNames: Array<String>, varRegs: Array<String>,
-    varTypes: Array<String>, names: Array<String>, line: Int, column: Int,
-    tag: String) r: Int {
-
-    var bound = 0
-    var i = 0
-    while i < names.length() {
-        let name = names[i]
-        let slotReg = resolveNarrowSlotWithGlobalStateImpl(
-            narrowSlotNameImpl(name, line, column, tag))
-        if slotReg != "" {
-            let activeCount = getBoundedActiveVarCountWithGlobalStateImpl(
-                varNames)
-            let idx = findActiveVariableIndexImpl(varNames, activeCount, name)
-            if idx >= 0 {
-                let payload = narrowPayloadTypeImpl(varTypes[idx])
-                if payload != "" {
-                    let boxReg = getNextRegFn(regBox)
-                    output.append("  " + boxReg + " = load i64, ptr " +
-                        varRegs[idx] + "\n")
-                    let valueReg = getNextRegFn(regBox)
-                    if dropNicheNullableClassType(varTypes[idx]) != "" {
-                        // A niche `C?` (0.24 WP-7) already is the handle.
-                        output.append("  " + valueReg + " = add i64 " + boxReg +
-                            ", 0\n")
-                        output.append("  store i64 " + valueReg + ", ptr " +
-                            slotReg + "\n")
-                    } else if narrowTextPayloadImpl(payload) {
-                        let boxPtr = valueReg
-                        output.append("  " + boxPtr + " = inttoptr i64 " +
-                            boxReg + " to ptr\n")
-                        let payloadPtr = getNextRegFn(regBox)
-                        output.append("  " + payloadPtr +
-                            " = getelementptr inbounds { i1, %SeenString }, ptr " +
-                            boxPtr + ", i32 0, i32 1\n")
-                        let textReg = getNextRegFn(regBox)
-                        output.append("  " + textReg + " = load %SeenString, ptr " +
-                            payloadPtr + "\n")
-                        output.append("  store %SeenString " + textReg + ", ptr " +
-                            slotReg + "\n")
-                    } else {
-                        output.append("  " + valueReg +
-                            " = call i64 @__seen_opt_val(i64 " + boxReg + ")\n")
-                        let slotType = narrowDataPayloadLlvmTypeImpl(payload)
-                        if slotType != "" {
-                            // A data struct payload: the box holds the address
-                            // of its inline storage; copy the value out.
-                            let payloadPtr = getNextRegFn(regBox)
-                            output.append("  " + payloadPtr + " = inttoptr i64 " +
-                                valueReg + " to ptr\n")
-                            let dataReg = getNextRegFn(regBox)
-                            output.append("  " + dataReg + " = load " + slotType +
-                                ", ptr " + payloadPtr + "\n")
-                            output.append("  store " + slotType + " " + dataReg +
-                                ", ptr " + slotReg + "\n")
-                        } else {
-                            output.append("  store i64 " + valueReg + ", ptr " +
-                                slotReg + "\n")
-                        }
-                    }
-                    setActiveVarCountWithGlobalStateImpl(
-                        storeActiveVariableBindingImpl(varNames, varRegs,
-                            varTypes, activeCount, narrowReceiverNameImpl(name),
-                            slotReg, payload))
-                    bound = bound + 1
-                }
-            }
-        }
-        i = i + 1
-    }
-    return bound
 }

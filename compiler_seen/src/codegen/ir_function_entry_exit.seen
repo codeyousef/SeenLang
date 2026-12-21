@@ -3,7 +3,7 @@
 import parser.real_parser.{FunctionNode}
 import codegen.ir_optimization.{getNextRegFn, getNextBlockFn}
 import codegen.ir_method_receiver.{quoteIdentIfNeededImpl}
-import codegen.ir_type_mapping.{mapTypeImpl, isTopLevelNullableTypeImpl}
+import codegen.ir_type_mapping.{mapTypeImpl, isTopLevelNullableTypeImpl, normalizeSeenTypeNameImpl}
 import codegen.ir_codegen_state.{CodegenState, clearTransientFunctionLoweringOptions, codegenStructNames, codegenCurrentFunctionReturnType, codegenPreAllocatedVars, codegenPreAllocatedTypes, codegenRegBox, codegenBlockBox, codegenActiveVarCount, setCodegenActiveVarCount, setCodegenPreAllocatedRegs, codegenBlockTerminated}
 import codegen.ir_string_collect.{typeNameListContainsImpl, getBaseTypeNameImpl}
 import codegen.ir_string_emit.{addStringConstantTableImpl, getStringConstantIndexImpl}
@@ -111,6 +111,16 @@ fun emitImplicitFunctionCResourceCleanupImpl(state: CodegenState) r: Void {
     }
 }
 
+// `zeroext ` or `signext ` for a result C code reads from an exported function.
+fun exportedReturnExtensionImpl(seenType: String, llvmType: String) r: String {
+    if llvmType == "i1" { return "zeroext " }
+    if llvmType != "i8" and llvmType != "i16" { return "" }
+    let name = normalizeSeenTypeNameImpl(seenType)
+    if name == "UInt8" or name == "UInt16" { return "zeroext " }
+    if name == "Int8" or name == "Int16" { return "signext " }
+    return ""
+}
+
 fun buildFunctionSignaturePrefixImpl(fn: FunctionNode, fnName: String,
     returnType: String) r: String {
 
@@ -143,6 +153,12 @@ fun buildFunctionSignaturePrefixImpl(fn: FunctionNode, fnName: String,
     }
     if hasFunctionDecoratorGenImpl(fn, "export") {
         fnLinkagePrefix = "define dso_local "
+        // C reads a bool result as a whole byte (clang as 32 bits), and a
+        // narrow integer extended: without the attribute the high bits are
+        // whatever the register held.
+        if not fn.isAsync {
+            fnRetAttrs = fnRetAttrs + exportedReturnExtensionImpl(fn.returnType.typeName, returnType)
+        }
     }
     let quotedFnName = quoteIdentIfNeededImpl(fnName)
     return fnLinkagePrefix + fnRetAttrs + actualLlvmReturnType + " @" +
