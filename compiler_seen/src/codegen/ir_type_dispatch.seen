@@ -10,6 +10,7 @@ import codegen.ir_linked_list_dispatch.{emitLinkedListMethodImpl}
 import codegen.ir_autofree_state.{dropKindOfTypeState, dropEnsureGlueState, dropUsesMemberwiseCopyState, dropEmitValueReferenceState, dropCalleeOwnsArgumentState, dropStringEnsureHelpersState}
 import codegen.ir_drop_glue.{dropCanonicalType, dropGenericArguments, dropGlueActive, emitDropStringRelease}
 import codegen.ir_codegen_type_state.{mapTypeState}
+import codegen.ir_codegen_type_state.{isClassTypeState}
 import codegen.ir_method_receiver_predicates.{nativeCollectionMethodNameImpl, nativeHashMapHelperMethodNameImpl}
 import codegen.ir_value_coercion.{coerceValueForLlvmTargetImpl, eraseFloatingWordImpl, reifyErasedWordImpl, requireNativeCollectionWordLayoutImpl, requireNativeOrderedMapKeyImpl}
 import codegen.ir_codegen_state.{codegenRegBox}
@@ -582,6 +583,9 @@ fun emitHashMapMethodImpl(output: StringBuilder, methodName: String, mapPtrReg: 
                 output.append("  " + resultReg + " = call i64 @HashMap_get(ptr " + mapPtrReg + ", i64 " + nativeArg0 + ")\n")
             }
         }
+        if isClassTypeState(valueSeen) {
+            output.append("  call void @seen_nullable_box_retain(i64 " + resultReg + ")\n")
+        }
         return resultReg
     }
 
@@ -833,6 +837,9 @@ fun emitMapMethodImpl(output: StringBuilder, methodName: String, mapPtrReg: Stri
             } else {
                 output.append("  " + resultReg + " = call i64 @HashMap_get(ptr " + mapPtrReg + ", i64 " + nativeArg0 + ")\n")
             }
+        }
+        if isClassTypeState(valueSeen) {
+            output.append("  call void @seen_nullable_box_retain(i64 " + resultReg + ")\n")
         }
         return resultReg
     }

@@ -19,7 +19,7 @@ import codegen.ir_module_function_identity.{moduleMethodReceiverAliasImpl, modul
 import codegen.ir_type_mapping.{isTopLevelNullableTypeImpl, normalizeDeclaredTypeNodeImpl, getFixedWidthScalarLlvmTypeImpl}
 import codegen.ir_link_gen.{isLinkTypeName}
 import codegen.ir_value_coercion.{emitSourceOptionBorrowedSnapshotImpl, emitSourceOptionNativeSnapshotImpl, emitSourceOptionAdoptNativeHeaderImpl, emitSourceOptionHeaderImpl}
-import codegen.ir_drop_glue.{dropNullableDirectWordType, dropSourceOptionIdentity, dropNicheNullableClassType, dropArrayElementsNeedWalk}
+import codegen.ir_drop_glue.{dropNullableDirectWordType, dropSourceOptionIdentity, dropSourceOptionPayload, dropNicheNullableClassType, dropArrayElementsNeedWalk}
 import codegen.ir_drop_glue.{dropOpenGenericReceiverStorage, dropOpenReceiverStorageOnlyInstance}
 import codegen.ir_drop_glue.{dropClassIndex, dropClassHasMethod, dropClassMethodReturnType, dropGlueSymbol}
 import typechecker.ownership_rules.{conventionForReceiver, functionNeverReturns, unresolvedBuiltinNeverReturns}
@@ -2405,11 +2405,29 @@ fun dropOwnsNullableViewHeaderState(ctx: CodegenLoweringContext,
     return dropOwnsNullableViewHeaderStateImpl(ctx, expr, true, 0)
 }
 
+
+fun dropMapGetLiteralReceiverState(ctx: CodegenLoweringContext,
+    call: ParserExpressionNode) r: Bool {
+    if call.kind != "MethodCall" or call.callee != "get" or
+        call.literalValue == "" or call.literalValue.contains(".") { return false }
+    let idx = findActiveVariableIndexWithGlobalStateImpl(
+        getSharedCodegenState().varNames, call.literalValue)
+    if idx < 0 or idx >= getSharedCodegenState().varTypes.length() { return false }
+    let receiverType = getSharedCodegenState().varTypes[idx]
+    return receiverType.contains("Map<") or receiverType.contains("HashMap<") or
+        receiverType.contains("StringHashMap<") or receiverType.contains("BTreeMap<")
+}
+
 fun dropNullableMethodViewForReceiverState(ctx: CodegenLoweringContext,
     call: ParserExpressionNode, receiver: ParserExpressionNode) r: Bool {
     let receiverType = inferLoweredExpressionType(ctx, receiver)
     let nativeBase = genericAggregateNativeCollectionBaseImpl(receiverType, g_moduleFunctionOwner)
     if nativeBase != "" and ownershipNativeNullableLookup(nativeBase, call.callee) {
+        return true
+    }
+    if call.callee == "get" and (receiverType.contains("Map<") or
+        receiverType.contains("HashMap<") or receiverType.contains("StringHashMap<") or
+        receiverType.contains("BTreeMap<")) {
         return true
     }
     return functionResultHasBorrowedNullablePayload(
@@ -2443,6 +2461,10 @@ fun dropFunctionValueTypeState(typeName: String) r: Bool {
 
 fun dropOwnsNullableViewHeaderStateImpl(ctx: CodegenLoweringContext,
     expr: ParserExpressionNode, bindingTypes: Bool, depth: Int) r: Bool {
+    // A native Map.get returns a raw nullable view header even when its
+    // payload is a niche nullable class. The box owns only the header,
+    // never the borrowed payload.
+    if expr.kind == "MethodCall" and expr.callee == "get" { return true }
     if not dropOwnsNullableViewHeaderStateBody(ctx, expr, bindingTypes, depth) {
         return false
     }
@@ -2477,11 +2499,31 @@ fun dropOwnsNullableViewHeaderStateBody(ctx: CodegenLoweringContext,
     }
 
     // `x?.inner`: a fresh header around the borrowed field (box kind 2).
-    if isSafeValueNodeState(expr) { return dropSafeValueBoxKindState(ctx, expr) == 2 }
+    if isSafeValueNodeState(expr) {
+        if dropSafeValueBoxKindState(ctx, expr) == 2 { return true }
+        if expr.kind == "MethodCall" and expr.callee == "get" {
+            if dropMapGetLiteralReceiverState(ctx, expr) { return true }
+            var receiverType = ""
+            if expr.operands.length() > 0 {
+                receiverType = inferLoweredExpressionType(ctx, expr.operands[0])
+            } else if expr.literalValue != "" {
+                let receiver = buildChainedPathExprImpl(expr.literalValue)
+                if receiver.kind != "None" {
+                    receiverType = inferLoweredExpressionType(ctx, receiver)
+                }
+            }
+            if receiverType.contains("Map<") or receiverType.contains("HashMap<") or
+                receiverType.contains("StringHashMap<") or receiverType.contains("BTreeMap<") {
+                return true
+            }
+        }
+        return false
+    }
     let owner = dropOwnerEntryOfExprState(expr, getSharedCodegenState().varNames)
     if owner >= 0 { return dropOwnerType(owner) == ownershipNullableHeaderType() or
         ownershipNullableHeaderPayload(dropOwnerType(owner)) != "" }
     if expr.kind == "MethodCall" {
+        if dropMapGetLiteralReceiverState(ctx, expr) { return true }
         if expr.operands.length() > 0 {
             return dropNullableMethodViewForReceiverState(ctx, expr,
                 expr.operands[0])
@@ -4683,6 +4725,9 @@ fun dropPayloadIsCopiedState(payload: String) r: Bool {
 fun dropReceiverEndsWithStatementState(ctx: CodegenLoweringContext,
     expr: ParserExpressionNode, receiverType: String, readsWithinStatement: Bool) r: Bool {
     let resultType = inferLoweredExpressionType(ctx, expr)
+    // The compiler's `Option.Take()` extraction moves the payload out of an
+    // owned wrapper, leaving the emptied wrapper to be released here.
+    if expr.callee == "Take" { return true }
     if dropReceiverHoldsPayloadState(receiverType) and dropPayloadExtractionCallState(expr) {
         return readsWithinStatement or (resultType != "" and dropPayloadIsCopiedState(resultType))
     }

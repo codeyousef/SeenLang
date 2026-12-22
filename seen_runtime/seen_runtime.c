@@ -2009,6 +2009,17 @@ bool seen_region_defer_drop(void* payload, void (*destroy_owned)(int64_t)) {
     return true;
 }
 
+// A nullable Option box returned by a native Map get holds a borrowed value
+// pointer. The compiler owns that box on drop; retain the payload so the
+// box's destructor balances the map's stored ownership.
+void seen_nullable_box_retain(int64_t box) {
+    if (!box) return;
+    unsigned char tag = *(unsigned char*)(uintptr_t)box;
+    if (!tag) return;
+    int64_t payload = *(int64_t*)((uintptr_t)box + 8);
+    if (payload) seen_value_retain((void*)(uintptr_t)payload);
+}
+
 void seen_value_retain(void* payload) {
     if (!payload) return;
     int64_t* count = (int64_t*)payload - 1;
