@@ -29,7 +29,7 @@ SDK_ROOT = re.compile(r"^/(?:opt|usr/local)/(?:cuda(?:-[^/]+)?|vulkan[^/]*|rocm(
 # /opt/rocm/bin (installed by a ROCm profile script) is searched for them on
 # every call, which discovers nothing about an SDK.
 HOST_TOOL = re.compile(r"^(?:(?:x86_64|i[3-6]86|aarch64|arm|riscv64|powerpc64|s390x)(?:-[a-z0-9_]+)+-)?(?:g?make|cmake|g?nm|g?strip|gcc|g\+\+|cc|c\+\+|clang(?:\+\+)?|(?:gcc|llvm)-(?:ar|ranlib|nm)|llvm-(?:strip|objdump|objcopy|symbolizer)|ar|as|ranlib|ld(?:\.(?:lld|gold|bfd))?|dlltool|tapi|readelf|objdump|objcopy|addr2line|pkg-config|pkgconf|ninja(?:-build)?)(?:-?[0-9]+(?:\.[0-9]+)*)?$")
-SHELL_TOOL = re.compile(r"^(?:bash|sh|dash|zsh|env|true|false|sleep|timeout|date|uname|id|stat|readlink|realpath|dirname|basename|mkdir|rmdir|rm|cp|mv|ln|chmod|touch|cat|head|tail|cut|tr|wc|sort|uniq|awk|gawk|sed|grep|find|xargs|mktemp|sha256sum|tee|git|systemctl|systemd-run|python3?)$")
+SHELL_TOOL = re.compile(r"^(?:bash|sh|dash|zsh|env|true|false|sleep|timeout|date|uname|id|stat|readlink|realpath|dirname|basename|mkdir|rmdir|rm|cp|mv|ln|chmod|touch|cat|head|tail|cut|tr|wc|sort|uniq|awk|gawk|sed|grep|find|xargs|mktemp|sha256sum|tee|flock|git|systemctl|systemd-run|python3?)$")
 STRACE_UNFINISHED = re.compile(r"^(\d+) (.*) <unfinished \.\.\.>$")
 STRACE_RESUMED = re.compile(r"^(\d+) <\.\.\. [a-z0-9_]+ resumed>(.*)$")
 FAILED_TOOL_LOOKUP = re.compile(r"\b(?:execve|execveat|access|faccessat|faccessat2|stat|lstat|newfstatat|statx)\(.*= -1 ENOENT\b")

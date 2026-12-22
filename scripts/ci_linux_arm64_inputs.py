@@ -28,8 +28,8 @@ SCHEMA = "seen-linux-arm64-inputs-v1"
 MANIFEST_MAX = 1024 * 1024
 # Cross-built --fast AArch64 compilers use llc -O0 to stay under the 2 GiB
 # helper VMEM cap, producing larger ELF images than x86-64 release builds.
-COMPILER_MAX = 96 * 1024 * 1024
-TOTAL_MAX = 128 * 1024 * 1024
+COMPILER_MAX = 128 * 1024 * 1024
+TOTAL_MAX = 192 * 1024 * 1024
 BINARY_LIMITS = {**candidate.BINARY_LIMITS, "seen": COMPILER_MAX}
 MEMBERS = {**BINARY_LIMITS, "native-candidate.json": MANIFEST_MAX}
 

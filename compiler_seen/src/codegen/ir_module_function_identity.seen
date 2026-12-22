@@ -640,6 +640,19 @@ fun moduleTraitMetadataRowImpl(spelling: String, structNames: Array<String>) r: 
     if declaration < 0 {
         declaration = g_moduleFunctionBindingRegistry.lookupIndex(g_moduleFunctionOwner, spelling)
     }
+    if declaration < 0 {
+        var matched = -1
+        var ti = 0
+        while ti < g_moduleFunctionBindingRegistry.canonicalNames.length() {
+            if g_moduleFunctionBindingRegistry.kinds[ti] == "Trait" and
+                g_moduleFunctionBindingRegistry.names[ti] == spelling {
+                if matched >= 0 { matched = -2; break }
+                matched = ti
+            }
+            ti = ti + 1
+        }
+        if matched >= 0 { declaration = matched }
+    }
     if declaration < 0 or g_moduleFunctionBindingRegistry.kinds[declaration] != "Trait" { return -1 }
     let canonical = g_moduleFunctionBindingRegistry.canonicalNames[declaration]
     return moduleRecordedPhysicalRowImpl(canonical, structNames)
@@ -983,8 +996,19 @@ fun modulePhysicalInstanceMethodSymbolImpl(receiverType: String, method: String,
         }
     }
     let row = modulePhysicalClassRowImpl(owner, structNames)
-    if row < 0 { return "" }
-    return structNames[row] + "_" + method
+    if row >= 0 {
+        return structNames[row] + "_" + method
+    }
+    var found = -1
+    var fi = 0
+    while fi < g_modulePhysicalClassOwners.length() {
+        if g_modulePhysicalClassOwners[fi] == owner { found = fi }
+        fi = fi + 1
+    }
+    if found >= 0 {
+        return g_modulePhysicalClassNames[found] + "_" + method
+    }
+    return ""
 }
 
 fun resolveModuleFreeFunctionSymbolImpl(name: String) r: String {

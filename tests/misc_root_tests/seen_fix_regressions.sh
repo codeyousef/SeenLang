@@ -209,17 +209,14 @@ run_c12_case() {
     local log_file="$TMP_ROOT/c12_direct_entry_missing_user_decl.log"
     local status=0
     run_compile "$C12_SRC" "$output_file" "$log_file" || status=$?
-    [ "$status" = 1 ]
-    # This historical codegen case deliberately tests late user declarations,
-    # not frontend unresolved-call validation (covered separately above).
-    grep -Eq 'declare i64 @"?unresolvedHelper"?\(i64\) nounwind' \
-        "${output_file}.module0.ll"
-    timeout --foreground --kill-after=5s 30s opt -passes=verify -disable-output \
-        "${output_file}.module0.ll"
-    grep -Fq 'ld.lld: error: undefined symbol: unresolvedHelper' "$log_file"
+    [ "$status" -ne 0 ]
+    # Since 0.24, unresolved user calls are rejected at Pass 1b with E009
+    # rather than reaching IR generation and failing at link time.
+    grep -Fq 'E009' "$log_file"
+    grep -Fq 'unresolvedHelper' "$log_file"
     test ! -e "$output_file"
     ! grep -Eq 'Build succeeded|expected value token|undefined LLVM value' "$log_file"
-    echo 'PASS: C12 late declaration verifies; absent external rejects at link'
+    echo 'PASS: C12 unresolved user call rejected at check time (E009)'
 }
 
 run_recovery_partial_failure_case() {
@@ -1064,6 +1061,8 @@ fun helperValue() r: Int {
 EOF
 
     cat >"$project_dir/resolver_visibility_repro/consumer.seen" <<'EOF'
+import resolver_visibility_repro::helper
+
 fun consumerValue() r: Int {
     return helperValue() + 1
 }
@@ -1334,6 +1333,8 @@ extern fun seen_mem_alloc(size: Int) r: Int
 EOF
 
     cat >"$project_dir/seen_voxel/src/runtime.seen" <<'EOF'
+extern fun seen_mem_alloc(size: Int) r: Int
+
 fun runtimeValue() r: Int {
     let ptr = unsafe { seen_mem_alloc(8) }
     if ptr != 0 {
@@ -1471,6 +1472,7 @@ EOF
 
     cat >"$package_dir/src/facade.seen" <<'EOF'
 import shared_type.{SharedType}
+import facade_helper.{facadeHelper}
 
 fun FacadeValue() r: Int {
     return facadeHelper(SharedType.answer())
@@ -1529,8 +1531,8 @@ version = "0.1.0"
 language = "en"
 
 modules = [
-    "src/value.seen",
     "src/api.seen",
+    "src/value.seen",
 ]
 EOF
 
@@ -1541,6 +1543,8 @@ fun RootPackageValue() r: Int {
 EOF
 
     cat >"$package_dir/src/api.seen" <<'EOF'
+import value.{RootPackageValue}
+
 fun RootPackageApi() r: Int {
     return RootPackageValue()
 }
@@ -1710,8 +1714,8 @@ version = "0.1.0"
 language = "en"
 
 modules = [
-    "src/value.seen",
     "src/api.seen",
+    "src/value.seen",
 ]
 EOF
 
@@ -1722,6 +1726,8 @@ fun ArtifactValue() r: Int {
 EOF
 
     cat >"$package_dir/src/api.seen" <<'EOF'
+import value.{ArtifactValue}
+
 fun ArtifactApi() r: Int {
     return ArtifactValue()
 }
