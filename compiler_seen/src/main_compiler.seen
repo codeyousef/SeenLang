@@ -7075,7 +7075,7 @@ fun writePrebuiltPackageManifest(outputRoot: String, projectName: String,
 }
 
 fun createPrebuiltPackageArtifact(manifestPath: String,
-    outputRoot: String) r: Bool {
+    outputRoot: String, targetCpu: String) r: Bool {
 
     let projectRoot = getSourceDir(manifestPath)
     let tomlContent = loadFileContent(manifestPath)
@@ -7120,7 +7120,7 @@ fun createPrebuiltPackageArtifact(manifestPath: String,
     g_objectManifestPath = rawManifest
     g_skipWholeProjectPreflight = 1
     let compileStatus = compileCommandWithAllOptions(entryPath,
-        outputRoot + "/prebuilt", "default", false, false, "en", "",
+        outputRoot + "/prebuilt", "default", false, false, "en", targetCpu,
         "auto", false, "", "", "", "", "")
     g_picMode = savedPicMode
     g_objectManifestPath = savedObjectManifestPath
@@ -7157,7 +7157,7 @@ fun printPkgUsage() r: Void {
     println("Usage: seen pkg add|remove|fetch|update|tree|audit [options]")
     println("       seen pkg pack|publish|yank|report [options]")
     println("       seen pkg login|logout|whoami [options]")
-    println("       seen pkg prebuild [project-dir-or-manifest] [output-dir]")
+    println("       seen pkg prebuild [--target-cpu=<cpu>] [project-dir-or-manifest] [output-dir]")
     println("")
     println("Registry dependencies use { package = \"owner/name\", version = \"^2.1.0\" }.")
     println("Use --locked, --offline, or --frozen for reproducible resolution modes.")
@@ -7166,14 +7166,17 @@ fun printPkgUsage() r: Void {
 }
 
 fun printPkgPrebuildUsage() r: Void {
-    println("Usage: seen pkg prebuild [project-dir-or-manifest] [output-dir]")
+    println("Usage: seen pkg prebuild [--target-cpu=<cpu>] [project-dir-or-manifest] [output-dir]")
     println("Use -- before a project or output path that starts with '-'.")
     return
 }
 
 fun parsePkgPrebuildCli(argv: Array<String>) r: CliArguments {
+    let values = Array<String>()
+    let valueNames = Array<String>()
+    addCliOptionAlias(values, valueNames, "--target-cpu", "--target-cpu")
     return parseCliArguments(argv, 3, Array<String>(), Array<String>(),
-        Array<String>(), Array<String>(), Array<String>())
+        values, valueNames, Array<String>())
 }
 
 fun isPackageClientSubcommand(command: String) r: Bool {
@@ -7236,6 +7239,12 @@ fun pkgCommand(argv: Array<String>) r: Int {
             printPkgPrebuildUsage()
             return 1
         }
+        let targetCpu = parsed.valueOr("--target-cpu", "")
+        if not isSupportedTargetCpu(targetCpu) {
+            println("Error: invalid value '" + targetCpu +
+                "' for --target-cpu; expected native, x86-64, x86-64-v3, x86-64-v4, or rv64gc")
+            return 1
+        }
 
         var manifestPath = resolveProjectManifestPathFromCwd()
         var outputPath = ""
@@ -7269,7 +7278,8 @@ fun pkgCommand(argv: Array<String>) r: Int {
             outputPath = getSourceDir(manifestPath) + "/dist/" +
                 packagePrebuiltArtifactDirName(projectName, version)
         }
-        if not createPrebuiltPackageArtifact(manifestPath, outputPath) {
+        if not createPrebuiltPackageArtifact(manifestPath, outputPath,
+            targetCpu) {
             println("Error: failed to create prebuilt package artifact")
             return 1
         }
@@ -21535,7 +21545,7 @@ fun printUsage() r: Void {
     println("       seen translate <file> --from <lang> --to <lang> [-o <output>]")
     println("       seen import-c <header.h>")
     println("       seen pkg <add|remove|fetch|update|tree|audit|pack|publish|yank|report> ...")
-    println("       seen pkg prebuild [project-dir-or-manifest] [output-dir]")
+    println("       seen pkg prebuild [--target-cpu=<cpu>] [project-dir-or-manifest] [output-dir]")
     println("       seen lsp")
     println("       seen --help | -h")
     println("       seen --version | -v")

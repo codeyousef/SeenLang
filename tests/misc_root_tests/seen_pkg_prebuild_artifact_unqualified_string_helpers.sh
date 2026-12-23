@@ -62,7 +62,7 @@ pub fun reproListText(values: Array<String>) r: String {
 }
 EOF
 
-bash "$ATTESTED_SEEN" "$COMPILER" pkg prebuild \
+bash "$ATTESTED_SEEN" "$COMPILER" pkg prebuild --target-cpu=x86-64 \
     "$TMP_DIR/facade" "$TMP_DIR/build/facade" >/dev/null
 
 cat >"$TMP_DIR/consumer/Seen.toml" <<EOF
@@ -92,7 +92,7 @@ mkdir -p "$TMP_DIR/unrelated-cwd/src"
 printf 'not the dependency source\n' > "$TMP_DIR/unrelated-cwd/src/string_helpers.seen"
 (
     cd -- "$TMP_DIR/unrelated-cwd"
-    bash "$ATTESTED_SEEN" "$COMPILER" pkg prebuild \
+    bash "$ATTESTED_SEEN" "$COMPILER" pkg prebuild --target-cpu=x86-64 \
         "$TMP_DIR/consumer" "$TMP_DIR/build/consumer" >/dev/null
 )
 python3 - "$TMP_DIR/build/consumer" <<'PY'
