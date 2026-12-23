@@ -75,6 +75,9 @@ case "${SEEN_CI_PHASE:-all}" in
     *) containment_fail "unknown required CI phase" ;;
 esac
 
+# Catch script syntax and invocation-mode mistakes before the compiler bootstrap.
+"$ROOT_DIR/scripts/ci_preflight.sh"
+
 # CORE-004E/F/G: reject malformed deterministic contracts before any bootstrap
 # or clean-checkout certification work. CORE-004E execution is deliberately
 # deferred to Stage-1 acceptance, where the verified fresh compiler is explicit.
@@ -101,6 +104,7 @@ bash -n \
     scripts/memory_budget.sh \
     scripts/seen_stage1_acceptance.sh \
     scripts/certify_gate0_clean_checkout.sh \
+    scripts/ci_preflight.sh \
     scripts/run_attested_seen.sh \
     scripts/installed_payload_fixture_worker.sh \
     tests/misc_root_tests/seen_core_004e_deterministic_context.sh \
@@ -267,6 +271,7 @@ bash -n \
 
 python3 -m py_compile \
     scripts/accelerator_gate_evidence.py \
+    scripts/check_ci_invocation_modes.py \
     tests/misc_root_tests/seen_accelerator_gate_evidence_contract.py \
     tests/expanded_gate_0_accelerator_certification/cpu_isolation/probe_evidence.py \
     tests/expanded_gate_0_accelerator_certification/logical_reflection.py \

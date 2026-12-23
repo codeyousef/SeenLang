@@ -11,10 +11,22 @@ concurrency:
   group: "ci-${{ github.workflow }}-${{ github.ref }}"
   cancel-in-progress: "${{ github.ref == 'refs/heads/main' || contains(github.event.head_commit.message, '[replace-ci]') }}"
 jobs:
+  preflight:
+    name: "preflight"
+    runs-on: "ubuntu-24.04"
+    timeout-minutes: 5
+    steps:
+      - name: "Checkout exact source"
+        uses: "actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683"
+        with:
+          ref: "${{ github.sha }}"
+      - name: "Run fast CI preflight"
+        run: "scripts/ci_preflight.sh"
   bootstrap:
     name: "bootstrap"
     runs-on: "ubuntu-24.04"
     timeout-minutes: 180
+    needs: "preflight"
     env:
       GOTOOLCHAIN: "local"
       SEEN_RELEASE_CPU_BASELINE: "x86-64"
