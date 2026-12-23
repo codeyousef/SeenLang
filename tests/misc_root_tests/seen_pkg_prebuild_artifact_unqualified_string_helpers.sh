@@ -77,6 +77,8 @@ facade_repro = { artifact = "$TMP_DIR/build/facade" }
 EOF
 
 cat >"$TMP_DIR/consumer/src/use_dependency.seen" <<'EOF'
+import facade_repro.string_helpers.{reproAppendText}
+
 pub fun reproConsumerJoin(values: Array<String>) r: String {
     var text = ""
     for i in 0..values.length() {

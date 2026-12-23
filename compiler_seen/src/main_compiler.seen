@@ -6201,6 +6201,170 @@ fun resolvePrebuiltArtifactSelfImportPath(importPath: Array<String>,
     return ""
 }
 
+fun resolvePrebuiltArtifactCopiedModulePath(filePath: String) r: String {
+    let modPath = filePath + "/mod.seen"
+    if exists(modPath) {
+        return modPath
+    }
+    let directPath = filePath + ".seen"
+    if exists(directPath) {
+        return directPath
+    }
+    return ""
+}
+
+fun resolvePrebuiltArtifactIndexedModuleUnderRoot(artifactRoot: String,
+    packageRoot: String) r: String {
+
+    let packageRootReal = resolveRealInputPath(packageRoot)
+    if packageRootReal == "" {
+        return ""
+    }
+    let prefix = packageRootReal + "/"
+    let modules = extractPackageInterfaceIndexModules(artifactRoot)
+    var idx = 0
+    while idx < modules.length() {
+        let modulePath = resolveProjectPath(artifactRoot, modules[idx])
+        let moduleReal = resolveRealInputPath(modulePath)
+        if moduleReal != "" and moduleReal.startsWith(prefix) and
+            exists(moduleReal) {
+            return moduleReal
+        }
+        idx = idx + 1
+    }
+    return ""
+}
+
+///
+/// Resolve imports written inside a prebuilt artifact module. The artifact
+/// copies dependency interfaces under `src/__prebuilt/<alias>/src/...`, so an
+/// import naming a dependency alias must map onto that copied tree instead of
+/// falling through to a nonexistent relative path. Nested copied packages
+/// resolve their own dependencies relative to the last copied package root.
+///
+fun resolvePrebuiltArtifactCopiedImportPath(importPath: Array<String>,
+    sourceDir: String) r: String {
+
+    if importPath.length() == 0 {
+        return ""
+    }
+    let manifestPath = findNearestSeenPkgTomlFromDir(sourceDir)
+    if manifestPath == "" {
+        return ""
+    }
+    let artifactRoot = getSourceDir(manifestPath)
+    let artifactRootReal = resolveRealInputPath(artifactRoot)
+    let sourceDirReal = resolveRealInputPath(sourceDir)
+    if artifactRootReal == "" or sourceDirReal == "" or
+        not artifactPathIsStrictlyInside(sourceDirReal, artifactRootReal) {
+        return ""
+    }
+    let sourceRel = pathRelativeToProjectRoot(sourceDirReal,
+        artifactRootReal)
+    if sourceRel == "" or sourceRel == sourceDirReal {
+        return ""
+    }
+    let copiedMarker = "src/__prebuilt/"
+    var markerPos = 0 - 1
+    var searchPos = 0
+    while searchPos < sourceRel.length() {
+        let found = sourceRel.indexOf(copiedMarker, searchPos)
+        if found < 0 {
+            searchPos = sourceRel.length()
+        } else {
+            if found == 0 or sourceRel.byteAt(found - 1) == 47 {
+                markerPos = found
+            }
+            searchPos = found + copiedMarker.length()
+        }
+    }
+    var currentPackageRoot = artifactRootReal
+    var currentPackageAlias = prebuiltPackageManifestField(artifactRootReal,
+        "name")
+    var nestedPackage = 0
+    if markerPos >= 0 {
+        let aliasStart = markerPos + copiedMarker.length()
+        var aliasEnd = aliasStart
+        while aliasEnd < sourceRel.length() and
+            sourceRel.byteAt(aliasEnd) != 47 {
+            aliasEnd = aliasEnd + 1
+        }
+        if aliasEnd <= aliasStart {
+            return ""
+        }
+        let copiedAlias = sourceRel.substring(aliasStart, aliasEnd)
+        if not isPackageDependencyAlias(copiedAlias) {
+            return ""
+        }
+        currentPackageRoot = artifactRootReal + "/" +
+            sourceRel.substring(0, aliasEnd)
+        currentPackageAlias = copiedAlias
+        nestedPackage = 1
+    }
+    if currentPackageAlias == "" or
+        not directoryExists(currentPackageRoot) {
+        return ""
+    }
+    if importPath[0] == currentPackageAlias {
+        if nestedPackage == 0 {
+            return ""
+        }
+        var selfFilePath = currentPackageRoot + "/src"
+        var selfIdx = 1
+        if importPath.length() > 1 {
+            if importPath[1] == "src" {
+                selfIdx = 2
+            }
+        }
+        while selfIdx < importPath.length() {
+            selfFilePath = selfFilePath + "/" + importPath[selfIdx]
+            selfIdx = selfIdx + 1
+        }
+        let selfModulePath = resolvePrebuiltArtifactCopiedModulePath(
+            selfFilePath)
+        if selfModulePath != "" {
+            return selfModulePath
+        }
+        if importPath.length() == 1 {
+            let namedRoot = currentPackageRoot + "/src/" +
+                currentPackageAlias
+            let namedModPath = namedRoot + "/mod.seen"
+            if exists(namedModPath) {
+                return namedModPath
+            }
+            let namedDirectPath = namedRoot + ".seen"
+            if exists(namedDirectPath) {
+                return namedDirectPath
+            }
+        }
+        return ""
+    }
+    let dependencyAlias = importPath[0]
+    if not isPackageDependencyAlias(dependencyAlias) {
+        return ""
+    }
+    let dependencyRoot = currentPackageRoot + "/src/__prebuilt/" +
+        dependencyAlias
+    if not directoryExists(dependencyRoot) {
+        return ""
+    }
+    if importPath.length() == 1 {
+        return resolvePrebuiltArtifactIndexedModuleUnderRoot(
+            artifactRootReal, dependencyRoot)
+    }
+    var dependencyFilePath = dependencyRoot + "/src"
+    var dependencyIdx = 1
+    if importPath[1] == "src" {
+        dependencyIdx = 2
+    }
+    while dependencyIdx < importPath.length() {
+        dependencyFilePath = dependencyFilePath + "/" +
+            importPath[dependencyIdx]
+        dependencyIdx = dependencyIdx + 1
+    }
+    return resolvePrebuiltArtifactCopiedModulePath(dependencyFilePath)
+}
+
 fun queueSourcePackageRootModules(paths: Array<String>,
     processedPaths: Array<String>, packageRoot: String,
     dependencyAlias: String) r: Int {
@@ -7681,6 +7845,11 @@ fun resolveImportPath(importPath: Array<String>, sourceDir: String) r: String {
             importPath, sourceDir)
         if artifactSelfImportPath != "" {
             return artifactSelfImportPath
+        }
+        let artifactCopiedImportPath =
+            resolvePrebuiltArtifactCopiedImportPath(importPath, sourceDir)
+        if artifactCopiedImportPath != "" {
+            return artifactCopiedImportPath
         }
         let projectSelfImportPath = resolveProjectSelfImportPath(importPath,
             sourceDir)
