@@ -42,7 +42,7 @@ fun worldSaveDir(seed: Int) r: String {
 
 fun main() r: Int {
     setWorldSaveRoot("")
-    if (worldSaveDir(42) == "saves/world_42_v4") as Int {
+    if worldSaveDir(42) == "saves/world_42_v4" {
         return 0
     }
     return 1
@@ -59,7 +59,7 @@ fun worldSaveDir(seed: Int) r: String {
 
 fun main() r: Int {
     setWorldSaveRoot("")
-    if (worldSaveDir(42) == "saves/world_42_v4") as Int {
+    if worldSaveDir(42) == "saves/world_42_v4" {
         return 0
     }
     return 1
@@ -81,7 +81,7 @@ import chunk_store.{setWorldSaveRoot, worldSaveDir}
 
 fun main() r: Int {
     setWorldSaveRoot("")
-    if (worldSaveDir(42) == "saves/world_42_v4") as Int {
+    if worldSaveDir(42) == "saves/world_42_v4" {
         return 0
     }
     return 1

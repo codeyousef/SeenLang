@@ -397,7 +397,7 @@ fun main() r: Int {
 }
 SEEN
 expect_check_failure CORE-004D_default_identity_spoof "$default_spoof/option.seen" \
-    core.004d.unsafe-ffi default-spoof/seen_std/src/core/option.seen
+    E_UNSAFE_REQUIRED default-spoof/seen_std/src/core/option.seen
 
 PARITY_SOURCE="$FIXTURES/CORE-004D_mode_parity/main.seen"
 CHECK_LOG="$WORK_DIR/CORE-004D_mode_parity-check.log"
