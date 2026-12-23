@@ -6875,7 +6875,10 @@ fun localCheckCallConstraints(resolver: LocalTypeResolver, registry: SemanticDec
         localRequireThreadBounds(resolver, registry, actual, canonical, names[i], line, column)
         i = i + 1
     }
-    if (expression.kind == "Call" or expression.kind == "MethodCall") and
+    let genericExtensionFunction = expression.kind == "MethodCall" and
+        registry.kinds[index] == "Function" and names.length() > 0 and
+        registry.callableReturnTypeName(index).contains("?")
+    if (expression.kind == "Call" or genericExtensionFunction) and
         registry.kinds[index] == "Function" {
         let returnSpelling = registry.callableReturnTypeName(index)
         let declaredResult = localResolveSpelling(resolver.env, registry,
@@ -6910,17 +6913,6 @@ fun localCheckCallConstraints(resolver: LocalTypeResolver, registry: SemanticDec
             i = i + 1
         }
         if localGenericForeignHandleAbi(registry, index) { return }
-        if expression.kind == "MethodCall" {
-            if not registry.callableReturnTypeName(index).contains("?") { return }
-            var classActual = false
-            var ci = 0
-            while ci < boundValues.length() {
-                let scratch = Array<String>()
-                if localArgumentKind(registry, boundValues[ci], scratch) == "class" { classActual = true }
-                ci = ci + 1
-            }
-            if not classActual { return }
-        }
         resolver.table.functionItems.push(LocalFunctionItem{
             expressionOrdinal: resolver.expressionOrdinal, sourceSpelling: localFunctionItemSourceSpelling(expression), isCall: true, forceSpecialization: forced, canonical: canonical, arguments: arguments})
     }
