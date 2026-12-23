@@ -396,8 +396,15 @@ fun main() r: Int {
     return __default<Int>()
 }
 SEEN
-expect_check_failure CORE-004D_default_identity_spoof "$default_spoof/option.seen" \
-    E_UNSAFE_REQUIRED default-spoof/seen_std/src/core/option.seen
+spoof_status=0
+run_compiler check "$default_spoof/option.seen" --deterministic \
+    >"$WORK_DIR/CORE-004D_default_identity_spoof.log" 2>&1 || spoof_status=$?
+[ "$spoof_status" -ne 0 ]
+grep -Eq 'error\[(E_UNSAFE_REQUIRED|core\.004d\.unsafe-ffi)\]' \
+    "$WORK_DIR/CORE-004D_default_identity_spoof.log"
+grep -Fq 'default-spoof/seen_std/src/core/option.seen' \
+    "$WORK_DIR/CORE-004D_default_identity_spoof.log"
+echo 'PASS: CORE-004D_default_identity_spoof'
 
 PARITY_SOURCE="$FIXTURES/CORE-004D_mode_parity/main.seen"
 CHECK_LOG="$WORK_DIR/CORE-004D_mode_parity-check.log"

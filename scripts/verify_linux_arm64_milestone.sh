@@ -51,12 +51,13 @@ seen_artifact_root_init "$ROOT_DIR"
 scope=$(seen_artifact_scope_init linux-arm64-milestone)
 work=$(seen_artifact_mktemp_dir "$scope" run)
 printf 'Native ARM64 bounded evidence directory: %s\n' "$work" >&2
-# Limit every generated file, including setup/suite logs; hitting the limit is
-# a real failure, not log truncation followed by a qualification claim.
+# Prepare may unpack the cross-built ARM compiler (up to 128 MiB). Limit
+# every generated file from the qualification run itself; hitting the limit
+# is a real failure, not log truncation followed by a qualification claim.
 ulimit -c 0
-ulimit -f 65536
 python3 "$HELPER" prepare --root "$ROOT_DIR" --work "$work" \
     --candidate "$candidate" --archive "$archive" --report "$report"
+ulimit -f 65536
 status=0
 env -u LD_PRELOAD -u SEEN_FORK_SERIALIZER_SO -u SEEN_FORK_SERIALIZER_ATTESTATION \
     -u SEEN_RELEASE_CPU_BASELINE -u SEEN_ATTESTED_SEEN_PATH -u SEEN_DATA_PATH \
