@@ -276,7 +276,7 @@ done
 for bad in unknown-parameter missing-arrow trailing-comma generic-pointer; do
     case "$bad" in
         unknown-parameter) type='fn(UndefinedCallbackArgument) -> Void'; diagnostic=E_TYPE_UNKNOWN ;;
-        missing-arrow) type='fn(Int32) Int32'; diagnostic=E_TYPE_SYNTAX ;;
+        missing-arrow) type='fn(Int32) Int32'; diagnostic=E_SYNTAX ;;
         trailing-comma) type='fn(Int32,) -> Void'; diagnostic=E_TYPE_SYNTAX ;;
         generic-pointer) type='Ptr<Int32>'; diagnostic=E_TYPE_ARITY ;;
     esac
