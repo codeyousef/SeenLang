@@ -1628,7 +1628,12 @@ fun localUnifyGenericArgument(parameter: TypeRef, actual: TypeRef,
     if parameter.kind == "named" and parameter.arguments.length() == 0 {
         var genericIndex = 0
         while genericIndex < genericNames.length() {
-            if parameter.base == genericNames[genericIndex] {
+            var genericMatch = parameter.base == genericNames[genericIndex]
+            if not genericMatch and actual.kind == "pointer" and
+                localBareGenericBase(parameter.base) == localBareGenericBase(genericNames[genericIndex]) {
+                genericMatch = true
+            }
+            if genericMatch {
                 if actual.base == "Null" or actual.base == "Unknown" {
                     return true
                 }
@@ -1645,8 +1650,21 @@ fun localUnifyGenericArgument(parameter: TypeRef, actual: TypeRef,
                 var foundIndex = 0
                 while foundIndex < foundNames.length() {
                     if foundNames[foundIndex] == parameter.base {
-                        return foundValues[foundIndex].canonicalIdentity() ==
-                            candidate.canonicalIdentity()
+                        if foundValues[foundIndex].canonicalIdentity() ==
+                            candidate.canonicalIdentity() { return true }
+                        // A concrete pointer specialization can inherit a
+                        // placeholder binding for the enclosing generic T from
+                        // expected-result inference (spelled `*Int?` instead
+                        // of the grouped `(*Int)?`). The actual pointer type
+                        // replaces that unresolved placeholder.
+                        if actual.kind == "pointer" and actual.nullable and
+                            parameter.nullable and
+                            foundValues[foundIndex].canonicalIdentity().replace("(", "").replace(")", "") ==
+                                actual.canonicalIdentity().replace("(", "").replace(")", "") {
+                            foundValues[foundIndex] = candidate
+                            return true
+                        }
+                        return false
                     }
                     foundIndex = foundIndex + 1
                 }
@@ -1752,6 +1770,15 @@ fun localCallUnificationType(env: LocalTypeEnv, registry: SemanticDeclarationReg
             pending.pop(), depth + 1, remaining))
     }
     return reference
+}
+
+fun localBareGenericBase(base: String) r: String {
+    var name = base
+    if name.startsWith("generic:") {
+        let sep = name.lastIndexOf("::", name.length())
+        if sep >= 0 { name = name.substring(sep + 2, name.length()) }
+    }
+    return name
 }
 
 fun localIsBareGenericName(parameter: TypeRef, genericNames: Array<String>) r: Bool {
@@ -6848,7 +6875,8 @@ fun localCheckCallConstraints(resolver: LocalTypeResolver, registry: SemanticDec
         localRequireThreadBounds(resolver, registry, actual, canonical, names[i], line, column)
         i = i + 1
     }
-    if expression.kind == "Call" and registry.kinds[index] == "Function" {
+    if (expression.kind == "Call" or expression.kind == "MethodCall") and
+        registry.kinds[index] == "Function" {
         let returnSpelling = registry.callableReturnTypeName(index)
         let declaredResult = localResolveSpelling(resolver.env, registry,
             returnSpelling, false,
@@ -6882,6 +6910,17 @@ fun localCheckCallConstraints(resolver: LocalTypeResolver, registry: SemanticDec
             i = i + 1
         }
         if localGenericForeignHandleAbi(registry, index) { return }
+        if expression.kind == "MethodCall" {
+            if not registry.callableReturnTypeName(index).contains("?") { return }
+            var classActual = false
+            var ci = 0
+            while ci < boundValues.length() {
+                let scratch = Array<String>()
+                if localArgumentKind(registry, boundValues[ci], scratch) == "class" { classActual = true }
+                ci = ci + 1
+            }
+            if not classActual { return }
+        }
         resolver.table.functionItems.push(LocalFunctionItem{
             expressionOrdinal: resolver.expressionOrdinal, sourceSpelling: localFunctionItemSourceSpelling(expression), isCall: true, forceSpecialization: forced, canonical: canonical, arguments: arguments})
     }

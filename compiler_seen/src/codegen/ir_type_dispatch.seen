@@ -22,6 +22,17 @@ Emit LLVM IR for Vec method calls
 vecPtrReg must already be a ptr (inttoptr done by caller)
 arg0/arg1 are pre-generated argument registers ("0" if unused)
 ///
+fun mapGetPayloadHasUserDrop(typeName: String) r: Bool {
+    let registry = genericAggregateRegistryImpl()
+    let needle = typeName + ".drop"
+    var i = 0
+    while i < registry.canonicalNames.length() {
+        if registry.canonicalNames[i].endsWith(needle) { return true }
+        i = i + 1
+    }
+    return false
+}
+
 fun emitVecMethodImpl(output: StringBuilder,
     methodName: String, vecPtrReg: String, arg0: String, arg1: String,
     hasStr: Bool, hasFloat: Bool, receiverType: String, arg0LlvmType: String,
@@ -583,7 +594,7 @@ fun emitHashMapMethodImpl(output: StringBuilder, methodName: String, mapPtrReg: 
                 output.append("  " + resultReg + " = call i64 @HashMap_get(ptr " + mapPtrReg + ", i64 " + nativeArg0 + ")\n")
             }
         }
-        if isClassTypeState(valueSeen) {
+        if isClassTypeState(valueSeen) and not mapGetPayloadHasUserDrop(valueSeen) {
             output.append("  call void @seen_nullable_box_retain(i64 " + resultReg + ")\n")
         }
         return resultReg
@@ -838,7 +849,7 @@ fun emitMapMethodImpl(output: StringBuilder, methodName: String, mapPtrReg: Stri
                 output.append("  " + resultReg + " = call i64 @HashMap_get(ptr " + mapPtrReg + ", i64 " + nativeArg0 + ")\n")
             }
         }
-        if isClassTypeState(valueSeen) {
+        if isClassTypeState(valueSeen) and not mapGetPayloadHasUserDrop(valueSeen) {
             output.append("  call void @seen_nullable_box_retain(i64 " + resultReg + ")\n")
         }
         return resultReg
