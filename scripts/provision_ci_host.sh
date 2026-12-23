@@ -44,8 +44,8 @@ media_packages=()
 case "${SEEN_PREPARE_MEDIA_SDK:-0}" in
     0) ;;
     1) media_packages=(liblua5.4-dev libopenal-dev libxcb1-dev libasound2-dev libpipewire-0.3-dev
-        libevdev-dev libinput-dev libwayland-dev libwayland-bin wayland-protocols pkg-config xvfb
-        gcc-mingw-w64-x86-64 curl cmake ninja-build) ;;
+        libevdev-dev libinput-dev libudev-dev libwayland-dev libwayland-bin wayland-protocols
+        pkg-config xvfb gcc-mingw-w64-x86-64 curl cmake ninja-build) ;;
     *) fail "SEEN_PREPARE_MEDIA_SDK must be 0 or 1" ;;
 esac
 # Remove unrelated preinstalled third-party apt sources (e.g. packages.microsoft.com)
