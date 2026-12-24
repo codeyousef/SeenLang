@@ -52,9 +52,17 @@ for flags in "--fast" "--fast --sanitize address" "--fast --sanitize undefined";
     seen compile "$FIXTURES/happy/view_reads.seen" "$binary" $flags ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} \
         >"$WORK_DIR/compile$label.log" 2>&1 ||
         { tail -n 30 "$WORK_DIR/compile$label.log" >&2; fail "view_reads did not compile ($flags)"; }
-    ASAN_OPTIONS=detect_leaks=0 timeout --foreground --kill-after=5s 120s "$binary" \
-        >"$WORK_DIR/run$label.log" 2>&1 ||
-        { tail -n 30 "$WORK_DIR/run$label.log" >&2; fail "view_reads failed at run time ($flags)"; }
+    if [ "$flags" = "--fast --sanitize address" ]; then
+        ASAN_OPTIONS=detect_leaks=0 timeout --foreground --kill-after=5s 120s \
+            bash "$ROOT_DIR/scripts/run_asan_in_hard_memory_scope.sh" \
+            --target-root "$WORK_DIR" --compile-log "$WORK_DIR/compile$label.log" -- "$binary" \
+            >"$WORK_DIR/run$label.log" 2>&1 ||
+            { tail -n 30 "$WORK_DIR/run$label.log" >&2; fail "view_reads failed at run time ($flags)"; }
+    else
+        ASAN_OPTIONS=detect_leaks=0 timeout --foreground --kill-after=5s 120s "$binary" \
+            >"$WORK_DIR/run$label.log" 2>&1 ||
+            { tail -n 30 "$WORK_DIR/run$label.log" >&2; fail "view_reads failed at run time ($flags)"; }
+    fi
     grep -Fxq "PASS: StringBuilder.view() reads the builder's bytes in place" \
         "$WORK_DIR/run$label.log" || fail "view_reads did not pass ($flags)"
 done
@@ -70,9 +78,17 @@ for flags in "--fast" "--fast --sanitize address" "--fast --sanitize undefined";
     seen compile "$FIXTURES/happy/view_binding_escapes.seen" "$binary" $flags ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} \
         >"$WORK_DIR/compile_binding$label.log" 2>&1 ||
         { tail -n 30 "$WORK_DIR/compile_binding$label.log" >&2; fail "view_binding_escapes did not compile ($flags)"; }
-    timeout --foreground --kill-after=5s 120s "$binary" \
-        >"$WORK_DIR/run_binding$label.log" 2>&1 ||
-        { tail -n 30 "$WORK_DIR/run_binding$label.log" >&2; fail "view_binding_escapes failed at run time ($flags)"; }
+    if [ "$flags" = "--fast --sanitize address" ]; then
+        timeout --foreground --kill-after=5s 120s \
+            bash "$ROOT_DIR/scripts/run_asan_in_hard_memory_scope.sh" \
+            --target-root "$WORK_DIR" --compile-log "$WORK_DIR/compile_binding$label.log" -- "$binary" \
+            >"$WORK_DIR/run_binding$label.log" 2>&1 ||
+            { tail -n 30 "$WORK_DIR/run_binding$label.log" >&2; fail "view_binding_escapes failed at run time ($flags)"; }
+    else
+        timeout --foreground --kill-after=5s 120s "$binary" \
+            >"$WORK_DIR/run_binding$label.log" 2>&1 ||
+            { tail -n 30 "$WORK_DIR/run_binding$label.log" >&2; fail "view_binding_escapes failed at run time ($flags)"; }
+    fi
     grep -Fxq "PASS: a let-bound builder view copies only where it escapes" \
         "$WORK_DIR/run_binding$label.log" || fail "view_binding_escapes did not pass ($flags)"
 done

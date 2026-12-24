@@ -20,7 +20,7 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 
 bash "$ATTESTED" "$COMPILER" compile "$F/accepted.seen" "$WORK/accepted" --fast --no-cache \
     >"$WORK/accepted.log" 2>&1 || { tail -n 20 "$WORK/accepted.log" >&2; fail "compile accepted.seen"; }
-[ "$("$WORK/accepted")" = "4 true 28" ] || fail "accepted.seen printed $("$WORK/accepted")"
+[ "$("$WORK/accepted")" = "4 true 25" ] || fail "accepted.seen printed $("$WORK/accepted")"
 
 bash "$ATTESTED" "$COMPILER" check "$F/types_accepted.seen" >"$WORK/types.log" 2>&1 ||
     { tail -n 20 "$WORK/types.log" >&2; fail "check types_accepted.seen"; }

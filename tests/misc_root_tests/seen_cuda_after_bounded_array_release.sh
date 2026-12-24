@@ -44,7 +44,7 @@ check_ir_case() {
         echo "FAIL: Array.free did not use the budget-aware runtime release" >&2
         exit 1
     }
-    grep -REq 'define hidden .*@remove\(' "$ir_dir" || {
+    grep -REq 'define hidden .*@(__seen_module_[0-9a-f]+_)?remove\(' "$ir_dir" || {
         echo "FAIL: env.remove was not hidden from native symbol interposition" >&2
         exit 1
     }
