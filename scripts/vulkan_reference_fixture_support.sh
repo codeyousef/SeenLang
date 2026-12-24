@@ -14,9 +14,9 @@ seen_prepare_vulkan_fixture_project() {
         printf '%s\n' 'manifest-version = 1' '[project]' \
             'name = "vulkan_native_fixture"' 'version = "0.23.0"' 'language = "en"' \
             '[dependencies]' \
-            "seen_compute = { path = \"$ROOT_DIR/packages/seen_compute\", allow = [\"unsafe\"] }" \
-            "seen_inference = { path = \"$ROOT_DIR/packages/seen_inference\", allow = [\"unsafe\"] }" \
-            "seen_vulkan_compute = { path = \"$ROOT_DIR/packages/seen_vulkan_compute\", allow = [\"ffi\", \"unsafe\", \"file\"] }" \
+            "seen_compute = { path = \"$ROOT_DIR/packages/seen_compute\" }" \
+            "seen_inference = { path = \"$ROOT_DIR/packages/seen_inference\" }" \
+            "seen_vulkan_compute = { path = \"$ROOT_DIR/packages/seen_vulkan_compute\" }" \
             '[package-grants]' '"seen/compute" = ["unsafe"]' '"seen/inference" = ["unsafe"]' \
             '"seen/vulkan-compute" = ["ffi", "file", "unsafe"]' \
             '[native.dependencies]' 'vulkan = {}' > "$project/Seen.toml" || return
