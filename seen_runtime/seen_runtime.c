@@ -6357,7 +6357,9 @@ void seen_arr_set_str(SeenArray* arr, int64_t index, SeenString s) {
     }
     if (seen_string_rc_active()) {
         // Copy the new string before the old one is dropped (a[i] = a[i]).
-        seen_str_retain(s);
+        // A C-call thunk hands inline strings to the runtime as views into its
+        // temporary frame, so store an owned copy rather than the view.
+        s = seen_str_take(s);
         seen_str_release(((SeenString*)arr->data)[index]);
     }
     ((SeenString*)arr->data)[index] = s;
