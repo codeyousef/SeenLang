@@ -110,7 +110,7 @@ import typechecker.ownership_rules.{auditedPayloadQueryContract, nativeMapMethod
 import typechecker.ownership_rules.{ownershipDeclarationOperation, ownershipIntrinsicCandidate}
 import typechecker.ownership_rules.{ownershipCastReadsAddress}
 import typechecker.borrow_checker.{bcGlobalEffectRecords, bcListAdd, bcListUnion, bcDeclaredMethodReceiverIdentity, bcFlagOwnedNullableHeader, bcFlagSet}
-import typechecker.ownership_rules.{ownershipIsNullableConstructor, ownershipNativeNullableLookupIn}
+import typechecker.ownership_rules.{ownershipIsNullableConstructor, ownershipNativeNullableLookupIn, nullableValueMember}
 import typechecker.borrow_checker.{bcPushLoan}
 import typechecker.ownership_rules.{conventionGlobalResultRoots, conventionResultOnlyGlobals}
 import typechecker.borrow_checker.{BorrowCheck, BorrowCallee}
@@ -1755,11 +1755,20 @@ fun cwNoteReturn(w: ConventionWalk, registry: SemanticDeclarationRegistry, progr
         if w.returnsProjection > 0 { w.returnsProjection = 3 }
         return
     }
-    if value.kind == "MethodCall" {
-        let receiverIdentity = bcDeclaredMethodReceiverIdentity(w.bc, registry, program, value)
+    // A copied nullable payload is wrapped in a synthetic member read; the
+    // underlying lookup still names the receiver the header borrows from.
+    var lookupValue = value
+    if lookupValue.kind == "SafeNavigation" and
+        lookupValue.variableName == nullableValueMember() and
+        lookupValue.operands.length() == 1 {
+        lookupValue = lookupValue.operands[0]
+    }
+    if lookupValue.kind == "MethodCall" {
+        let receiverIdentity = bcDeclaredMethodReceiverIdentity(w.bc, registry, program, lookupValue)
         if ownershipNativeNullableLookupIn(registry, w.bc.moduleName,
-            receiverIdentity, value.callee) {
-            let viewPlace = bcReceiverPlace(w.bc, registry, program, value)
+            receiverIdentity, lookupValue.callee) {
+            w.returnsView = true
+            let viewPlace = bcReceiverPlace(w.bc, registry, program, lookupValue)
             let viewReason = cwAt(w, "returns a native nullable payload view")
             cwNoteReturnedPlace(w, viewPlace, true, viewReason)
             if w.returnsProjection > 0 { w.returnsProjection = 3 }
