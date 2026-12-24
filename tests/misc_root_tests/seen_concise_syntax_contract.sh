@@ -301,7 +301,7 @@ check_rejected unknown_method_imported_ordered_map "E_UNKNOWN_METHOD]: 'BTreeMap
 # have exactly the methods code generation lowers, with their argument counts.
 check_rejected unknown_method_builtin_array "E_UNKNOWN_METHOD]: 'Array' has no method 'forEach'"
 check_rejected unknown_method_builtin_scalar "E_UNKNOWN_METHOD]: 'Int' has no method 'frob'"
-check_rejected unknown_method_scalar_alias "E_UNKNOWN_METHOD]: 'Byte' has no method 'frob'"
+check_rejected unknown_method_scalar_alias "E_UNKNOWN_METHOD]: 'UInt8' has no method 'frob'"
 check_rejected unknown_method_char_to_float "E_UNKNOWN_METHOD]: 'Char' has no method 'toFloat'; convert with toInt() first"
 check_rejected unknown_method_string_codepoints "E_UNKNOWN_METHOD]: 'String' has no method 'lengthCodepoints'; use utf8CodepointLength(text)"
 check_rejected unknown_method_array_element_search "E_UNKNOWN_METHOD]: 'Array<Bool>' has no method 'contains'; the native search and sort take Int, Float and String elements"

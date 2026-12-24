@@ -17,6 +17,15 @@ TEST_ROOT="${SEEN_ARTIFACT_ROOT:?}/fel-1581"
 mkdir -p "$TEST_ROOT"
 cp -R "$ROOT_DIR/tests/fixtures/fel-1581" "$TEST_ROOT/cuda-project"
 cp -R "$ROOT_DIR/tests/fixtures/fel-1581-hosted" "$TEST_ROOT/hosted-project"
+# The copied project lives below the artifact root, where the fixture's
+# repository-relative package paths do not resolve. Point them at this checkout
+# and drop any workspace cache copied with the fixture.
+if [ -d "$TEST_ROOT/cuda-project/.seen" ]; then
+    chmod -R u+w "$TEST_ROOT/cuda-project/.seen" 2>/dev/null || true
+    rm -rf "$TEST_ROOT/cuda-project/.seen"
+fi
+sed -i "s|\.\./\.\./\.\./packages/|$ROOT_DIR/packages/|g" \
+    "$TEST_ROOT/cuda-project/Seen.toml"
 
 check_ir_case() {
     local mode=$1

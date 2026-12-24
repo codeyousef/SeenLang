@@ -61,7 +61,7 @@ assert_exact_frees() {
     local body=$2
     local what=$3
     if grep -F '@seen_inline_storage_free(' "$body" |
-        grep -Ev 'call void @seen_inline_storage_free\(ptr (nonnull )?%[^,]+, i64 88, i64 8\)'; then
+        grep -Ev 'call void @seen_inline_storage_free\(ptr (align [0-9]+ )?(nonnull )?%[^,]+, i64 88, i64 8\)'; then
         echo "FAIL: $what free changed requested size/alignment ($profile)" >&2
         exit 1
     fi
@@ -89,10 +89,10 @@ assert_ordinary_layout() {
     # instcombine marks a free of a just-allocated owner `ptr nonnull`; the
     # size and alignment are what this contract checks.
     sed -n '/^define .*@exerciseOrdinaryClass(/,/^}/p' "$folded" >"$body"
-    grep -Eq 'call ptr @seen_inline_storage_alloc\(i64 88, i64 8\)' "$body"
+    grep -Eq 'call (align [0-9]+ dereferenceable_or_null\(88\) )?ptr @seen_inline_storage_alloc\(i64 88, i64 8\)' "$body"
     # Check every warmup/loop allocation and free, not merely one matching call.
     if grep -F '@seen_inline_storage_alloc(' "$body" |
-        grep -Ev 'call ptr @seen_inline_storage_alloc\(i64 88, i64 8\)'; then
+        grep -Ev 'call (align [0-9]+ dereferenceable_or_null\(88\) )?ptr @seen_inline_storage_alloc\(i64 88, i64 8\)'; then
         echo "FAIL: ordinary class allocation changed requested size/alignment ($profile)" >&2
         exit 1
     fi
@@ -125,11 +125,11 @@ assert_ordinary_layout() {
             echo "FAIL: ordinary class storage release allocates ($profile)" >&2
             exit 1
         fi
-        grep -Eq 'call void @seen_inline_storage_free\(ptr (nonnull )?%[^,]+, i64 88, i64 8\)' \
+        grep -Eq 'call void @seen_inline_storage_free\(ptr (align [0-9]+ )?(nonnull )?%[^,]+, i64 88, i64 8\)' \
             "$storage_body"
         assert_exact_frees "$profile" "$storage_body" "ordinary class glue"
     else
-        grep -Eq 'call void @seen_inline_storage_free\(ptr (nonnull )?%[^,]+, i64 88, i64 8\)' "$body"
+        grep -Eq 'call void @seen_inline_storage_free\(ptr (align [0-9]+ )?(nonnull )?%[^,]+, i64 88, i64 8\)' "$body"
     fi
 }
 
@@ -164,10 +164,10 @@ find "$WORK_DIR/ir-release" -maxdepth 1 -type f -name '*.ll' -print0 |
 # 96-byte pool slot for this 88-byte/alignment-8 class.
 ORDINARY_IR="$WORK_DIR/ordinary-class.ll"
 sed -n '/^define .*@exerciseOrdinaryClass(/,/^}/p' "$RELEASE_IR" >"$ORDINARY_IR"
-grep -Eq 'call ptr @seen_inline_storage_alloc\(i64 %[^,]+, i64 %[^)]+\)' "$ORDINARY_IR"
+grep -Eq 'call (align [0-9]+ dereferenceable_or_null\([0-9]+\) )?ptr @seen_inline_storage_alloc\(i64 %[^,]+, i64 %[^)]+\)' "$ORDINARY_IR"
 # The storage free is the caller's own, or the class glue's storage release.
 extract_function "$RELEASE_IR" 'LargeAccountedValue.__region_drop' >>"$ORDINARY_IR"
-grep -Eq 'call void @seen_inline_storage_free\(ptr %[^,]+, i64 %[^,]+, i64 %[^)]+\)' "$ORDINARY_IR"
+grep -Eq 'call void @seen_inline_storage_free\(ptr (align [0-9]+ )?(nonnull )?%[^,]+, i64 %[^,]+, i64 %[^)]+\)' "$ORDINARY_IR"
 if grep -Eq 'call void @free\(ptr %[^)]+\)' "$RELEASE_IR"; then
     echo "FAIL: compiler-generated class destruction still calls libc free" >&2
     exit 1
