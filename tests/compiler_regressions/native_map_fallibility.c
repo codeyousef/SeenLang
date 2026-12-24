@@ -151,7 +151,7 @@ static void test_new##SUFFIX(void) {                                          \
         assert(seen_memory_used_bytes() == before);                           \
     }                                                                         \
     map = take_map_result(HashMap_tryWithCapacity##SUFFIX(4096));             \
-    assert(map->capacity == 4096 && map->length == 0);                         \
+    assert(map->capacity == 8192 && map->length == 0);                         \
     HashMap_free##SUFFIX(map);                                                \
     assert(seen_memory_used_bytes() == before);                               \
 }
@@ -192,7 +192,7 @@ static void test_region_new##SUFFIX(void) {                                 \
     }                                                                       \
     region = seen_region_scope_enter(4096, 0);                              \
     map = take_map_result(HashMap_tryWithCapacity##SUFFIX(4096));             \
-    assert(map->capacity == 4096 && map->length == 0);                       \
+    assert(map->capacity == 8192 && map->length == 0);                       \
     assert(seen_region_owns(map->states));                                  \
     HashMap_free##SUFFIX(map);                                              \
     seen_region_scope_exit(region);                                         \

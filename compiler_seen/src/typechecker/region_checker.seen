@@ -1669,9 +1669,13 @@ fun regionCheckPromote(ctx: RegionCheckContext, registry: SemanticDeclarationReg
     }
     let classItem = regionFindClassItem(ctx, program, base)
     var hasClone = false
+    var shallowClone = false
     if classItem >= 0 {
-        hasClone = regionFindMethod(ctx, program, classItem, "clone") >= 0 or
-            regionClassDerivesClone(program.items[classItem].classNode)
+        let cloneIndex = regionFindMethod(ctx, program, classItem, "clone")
+        let derivesClone = regionClassDerivesClone(program.items[classItem].classNode)
+        hasClone = cloneIndex >= 0 or derivesClone
+        shallowClone = derivesClone and (cloneIndex < 0 or
+            program.items[classItem].classNode.methods[cloneIndex].hasDecorator("derived"))
     } else {
         let canonical = regionCanonicalType(ctx, registry, program, base)
         if canonical != "" {
@@ -1685,8 +1689,7 @@ fun regionCheckPromote(ctx: RegionCheckContext, registry: SemanticDeclarationReg
     }
     // A derived clone copies the fields word by word, so every field must be
     // Copy or the copy would still point into the region.
-    if classItem >= 0 and
-        regionFindMethod(ctx, program, classItem, "clone") < 0 {
+    if classItem >= 0 and shallowClone {
 
         let classNode = program.items[classItem].classNode
         var i = 0
