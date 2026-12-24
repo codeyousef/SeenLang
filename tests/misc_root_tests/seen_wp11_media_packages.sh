@@ -179,13 +179,40 @@ for candidate in $(seq 97 140); do
     break
 done
 [ -n "$XVFB_DISPLAY" ] || { echo "FAIL: no free X display number for Xvfb" >&2; exit 1; }
-Xvfb "$XVFB_DISPLAY" -screen 0 640x480x24 -nolisten tcp >"$TMP_DIR/xvfb.log" 2>&1 &
+Xvfb "$XVFB_DISPLAY" -screen 0 640x480x24 -nolisten tcp -ac >"$TMP_DIR/xvfb.log" 2>&1 &
 XVFB_PID=$!
 stop_xvfb() { kill "$XVFB_PID" 2>/dev/null || true; wait "$XVFB_PID" 2>/dev/null || true; }
-for _ in $(seq 1 100); do
-    [ -e "/tmp/.X11-unix/X${XVFB_DISPLAY#:}" ] && break
-    sleep 0.05
-done
+if ! python3 - "$XVFB_PID" "${XVFB_DISPLAY#:}" <<'PY'
+import os
+import socket
+import sys
+import time
+
+pid = int(sys.argv[1])
+path = "/tmp/.X11-unix/X" + sys.argv[2]
+for _ in range(400):
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        sys.exit(2)
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        sock.settimeout(0.2)
+        sock.connect(path)
+        sys.exit(0)
+    except OSError:
+        pass
+    finally:
+        sock.close()
+    time.sleep(0.05)
+sys.exit(1)
+PY
+then
+    stop_xvfb
+    cat "$TMP_DIR/xvfb.log" >&2 || true
+    echo "FAIL: Xvfb did not become ready on $XVFB_DISPLAY" >&2
+    exit 1
+fi
 if ! run_contract x11 "PASS: seen/platform-linux X11 drives libxcb directly" \
     SEEN_X11_TEST_DISPLAY="$XVFB_DISPLAY" DISPLAY=; then
     stop_xvfb
