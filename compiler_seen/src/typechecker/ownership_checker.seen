@@ -1018,7 +1018,7 @@ fun ownRootClass(c: OwnChecker, registry: SemanticDeclarationRegistry, name: Str
     if name == "" { return 0 }
     if c.env.lookupIndex(name) >= 0 { return 1 }
     if c.env.hasInstanceField(registry, name) { return 2 }
-    let index = c.env.lookupName(registry, name)
+    let index = registry.lookupIndex(c.env.moduleName, name)
     if index >= 0 and registry.kinds[index] == "Global" { return 3 }
     return 0
 }
@@ -3137,6 +3137,22 @@ fun ownConsumeValue(c: OwnChecker, rootBody: BlockNode, localTypes: LocalTypeTab
     context: String) r: Void {
 
     if expression.provenValue {
+        // A guarded read proves a non-null payload, not ownership. A global
+        // read is still a place that keeps owning its value (for example the
+        // `if source != null { source } else { null }` the parser builds for
+        // a nullable global initializer).
+        if expression.kind == "VarExpr" or expression.kind == "Variable" {
+            let provenName = ownExpressionName(expression)
+            let provenIndex = registry.lookupIndex(c.env.moduleName, provenName)
+            if provenIndex >= 0 and registry.kinds[provenIndex] == "Global" {
+                // Use the declared global type: a proven non-null read
+                // narrows `Float?` to its Copy payload, but the global still
+                // owns the nullable header that this consumer would take.
+                let provenIdentity = registry.typeIdentities[provenIndex]
+                ownConsumeName(c, rootBody, localTypes, registry, provenName, provenIdentity, context)
+                return
+            }
+        }
         ownRead(c, rootBody, localTypes, registry, expression)
         return
     }
@@ -3726,10 +3742,11 @@ fun ownStatement(c: OwnChecker, rootBody: BlockNode, localTypes: LocalTypeTable,
     }
     if kind == "Assignment" {
         // Startup and worker initializers use StatementNode.initializer instead
-        // of an assignment expression. A raw nullable global owns its header.
-        let target = c.env.lookupName(registry, statement.variableName)
-        if target >= 0 and registry.kinds[target] == "Global" and
-            localTypeIsRawNullable(registry.typeIdentities[target]) {
+        // of an assignment expression. A global keeps owning what it stores,
+        // so an initializer that moves from another global or owned place is
+        // rejected even when the global's type is a raw nullable header.
+        let target = registry.lookupIndex(c.env.moduleName, statement.variableName)
+        if target >= 0 and registry.kinds[target] == "Global" {
             ownConsume(c, rootBody, localTypes, registry, statement.initializer, "stored in global '" + statement.variableName + "'")
         }
         return
