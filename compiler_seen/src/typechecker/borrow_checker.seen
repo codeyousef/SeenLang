@@ -1126,6 +1126,8 @@ fun bcFindFunction(bc: BorrowCheck, name: String) r: Int {
 }
 
 // Index of a method in a module-local class, following local parents.
+// A concrete generic class can have one item per specialized method, all
+// named alike; every item with that name contributes methods.
 // Returns classIndex * 100000 + methodIndex, or -1.
 fun bcFindMethod(bc: BorrowCheck, program: ProgramNode, className: String, methodName: String)
     r: Int {
@@ -1133,17 +1135,25 @@ fun bcFindMethod(bc: BorrowCheck, program: ProgramNode, className: String, metho
     var current = bcLocalTypeName(bc, className)
     var depth = 0
     while current != "" and depth < 32 {
-        let classIndex = bcFindClass(bc, current)
-        if classIndex < 0 { return -1 }
-        let classNode = program.items[bc.classItems[classIndex]].classNode
-        var i = 0
-        while i < classNode.methods.length() {
-            if classNode.methods[i].name == methodName {
-                return classIndex * 100000 + i
+        var classIndex = 0
+        var firstClass = -1
+        while classIndex < bc.classNames.length() {
+            if bcLocalTypeName(bc, bc.classNames[classIndex]) == current {
+                if firstClass < 0 { firstClass = classIndex }
+                let classNode = program.items[bc.classItems[classIndex]].classNode
+                var i = 0
+                while i < classNode.methods.length() {
+                    if classNode.methods[i].name == methodName {
+                        return classIndex * 100000 + i
+                    }
+                    i = i + 1
+                }
             }
-            i = i + 1
+            classIndex = classIndex + 1
         }
-        current = bcTypeBase(classNode.parentName)
+        if firstClass < 0 { return -1 }
+        let firstNode = program.items[bc.classItems[firstClass]].classNode
+        current = bcTypeBase(firstNode.parentName)
         depth = depth + 1
     }
     return -1
@@ -2657,8 +2667,16 @@ fun bcCalleeFromRegistryUncached(bc: BorrowCheck, registry: SemanticDeclarationR
     callee.known = 1
     callee.canonical = canonical
     let declaredReturn = registry.callableReturnTypeName(index)
-    callee.returnType = semanticClosedTypeIdentity(registry, calleeModule,
+    let closedReturn = semanticClosedTypeIdentity(registry, calleeModule,
         declaredReturn)
+    if closedReturn != "" {
+        callee.returnType = closedReturn
+    } else {
+        // A generic class callback copy keeps its method type parameters in
+        // the registry signature (`Box<R>`); keep the raw shell so a chained
+        // call still resolves its receiver class.
+        callee.returnType = bcTypeCore(declaredReturn)
+    }
     if registry.hasDecorator(canonical, "async") {
         callee.returnType = semanticFutureType(callee.returnType)
     }
