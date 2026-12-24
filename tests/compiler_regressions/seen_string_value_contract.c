@@ -30,6 +30,8 @@ SeenString trim(SeenString text);
 void* String_split(SeenString text, SeenString delimiter);
 SeenString seen_arr_get_str_ptr(SeenArray* a, int64_t idx);
 void seen_arr_free(SeenArray* arr);
+void seen_arr_set_str(SeenArray* arr, int64_t index, SeenString s);
+SeenArray* seen_arr_new_str_ptr(void);
 void seen_string_release_owned(SeenString value);
 SeenString seen_string_clone_owned(SeenString value);
 
@@ -242,6 +244,31 @@ static void test_cross_thread_copies(void) {
     CHECK(seen_memory_used_bytes() == base);
 }
 
+// Array assignment must take an owned copy, not keep a C-call thunk's view
+// into its temporary frame.
+static void test_array_set_owns_views(void) {
+    int64_t base = seen_memory_used_bytes();
+    int64_t slot[3];
+    char* bytes = (char*)&slot[1];
+    seen_str_mark_view_buffer(bytes);
+    memcpy(bytes, "inline", 6);
+    SeenString view = { 6, bytes };
+
+    SeenArray* array = seen_arr_new_str_ptr();
+    CHECK(array != NULL);
+    seen_arr_push_str(array, text(""));
+    seen_arr_set_str(array, 0, view);
+
+    // The C-call thunk's view storage is dead as soon as the call returns.
+    memset(bytes, 'x', 6);
+    SeenString stored = seen_arr_get_str_ptr(array, 0);
+    CHECK(seen_str_len(stored) == 6);
+    CHECK(memcmp(seen_str_ptr(&stored), "inline", 6) == 0);
+    seen_str_release(stored);
+    seen_arr_free(array);
+    CHECK(seen_memory_used_bytes() == base);
+}
+
 // A view (StringBuilder.view()) is non-owning: copying and dropping it is
 // free, keeping it makes an owned copy that outlives the buffer.
 static void test_views(void) {
@@ -308,6 +335,7 @@ static void test_command_and_json_strings(void) {
 int main(void) {
     CHECK(seen_str_rc_mode_active() == 1);
     test_views();
+    test_array_set_owns_views();
     test_command_and_json_strings();
     test_heap_header_and_fast_path();
     test_exact_block_size();
