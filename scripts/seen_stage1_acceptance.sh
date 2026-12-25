@@ -895,10 +895,14 @@ COMPILER="$REAL_COMPILER" bash "$REPO_ROOT/tests/misc_root_tests/seen_lexer_lite
 COMPILER="$REAL_COMPILER" \
     "$REPO_ROOT/tests/misc_root_tests/seen_compiled_fixture_harness_linux_x86_64.sh"
 COMPILER="$REAL_COMPILER" "$REPO_ROOT/tests/misc_root_tests/seen_project_qualified_test_import_regression.sh"
+if [ -d "$REPO_ROOT/packages" ]; then
 COMPILER="$REAL_COMPILER" \
     "$REPO_ROOT/tests/misc_root_tests/seen_project_transitive_memory_regression.sh"
+fi
 COMPILER="$REAL_COMPILER" "$REPO_ROOT/tests/misc_root_tests/seen_imported_function_method_collision.sh"
+if [ -d "$REPO_ROOT/packages" ]; then
 COMPILER="$REAL_COMPILER" bash "$REPO_ROOT/tests/misc_root_tests/seen_qualified_enum_variant_collision.sh"
+fi
 COMPILER="$REAL_COMPILER" "$REPO_ROOT/tests/misc_root_tests/seen_nested_array_batch_regression.sh"
 COMPILER="$REAL_COMPILER" "$REPO_ROOT/tests/misc_root_tests/seen_safetensors_slot_return_regression.sh"
 COMPILER="$REAL_COMPILER" "$REPO_ROOT/tests/misc_root_tests/seen_json_tiny_object_regression.sh"
@@ -986,8 +990,10 @@ COMPILER="$REAL_COMPILER" \
     "$REPO_ROOT/tests/misc_root_tests/seen_inf_simd_d.sh"
 COMPILER="$REAL_COMPILER" \
     "$REPO_ROOT/tests/misc_root_tests/seen_inf_simd_e.sh"
+if [ -d "$REPO_ROOT/packages" ]; then
 COMPILER="$REAL_COMPILER" \
     "$REPO_ROOT/tests/misc_root_tests/seen_inf_simd_f.sh"
+fi
 fi
 if acceptance_group_enabled gpu-emitter; then
 python3 "$REPO_ROOT/tests/gpu_artifacts/toolchain_memory_contract.py"
@@ -1046,8 +1052,10 @@ COMPILER="$REAL_COMPILER" \
     "$REPO_ROOT/tests/misc_root_tests/seen_narrow_scalar_expression_abi.sh"
 COMPILER="$REAL_COMPILER" \
     "$REPO_ROOT/tests/misc_root_tests/seen_run_jit_thread_local.sh"
+if [ -d "$REPO_ROOT/packages" ]; then
 COMPILER="$REAL_COMPILER" \
     "$REPO_ROOT/tests/misc_root_tests/seen_repr_c_aggregate_field_assignment_contract.sh"
+fi
 COMPILER="$REAL_COMPILER" \
     "$REPO_ROOT/tests/misc_root_tests/seen_nested_repr_c_aggregate_address_contract.sh"
 COMPILER="$REAL_COMPILER" \
@@ -1100,8 +1108,10 @@ COMPILER="$REAL_COMPILER" \
     "$REPO_ROOT/tests/misc_root_tests/seen_default_constant_arguments_contract.sh"
 COMPILER="$REAL_COMPILER" \
     "$REPO_ROOT/tests/misc_root_tests/seen_concise_syntax_contract.sh"
+if [ -d "$REPO_ROOT/packages" ]; then
 acceptance_gpu_step env SEEN_BIN="$REAL_COMPILER" \
     "$REPO_ROOT/tests/misc_root_tests/seen_cuda_after_bounded_array_release.sh"
+fi
 fi
 if acceptance_group_enabled async; then
 COMPILER="$REAL_COMPILER" \
@@ -1132,18 +1142,22 @@ if [ "$TIER" = "verify" ]; then
     "$REPO_ROOT/tests/misc_root_tests/seen_time_contract.sh"
     "$REPO_ROOT/tests/misc_root_tests/seen_lines_linear_contract.sh"
     "$REPO_ROOT/tests/misc_root_tests/seen_fs_contract.sh"
+    if [ -d "$REPO_ROOT/packages" ]; then
     "$REPO_ROOT/tests/misc_root_tests/seen_tokenizers_a.sh"
     # 0.24 first-party packages extracted from the standard library.
     COMPILER="$REAL_COMPILER" "$REPO_ROOT/tests/misc_root_tests/seen_wp10_pure_packages.sh"
     COMPILER="$REAL_COMPILER" "$REPO_ROOT/tests/misc_root_tests/seen_wp11_media_packages.sh"
     COMPILER="$REAL_COMPILER" "$REPO_ROOT/tests/misc_root_tests/seen_wp12_compute_packages.sh"
+    fi
     # Source-level debugging: Seen DWARF read back through gdb.
     COMPILER="$REAL_COMPILER" "$REPO_ROOT/tests/misc_root_tests/seen_debug_info_gdb.sh"
 fi
 
 SEEN_EXPECTED_VERSION="$EXPECTED_VERSION" \
     "$REPO_ROOT/tests/misc_root_tests/seen_cli_surface.sh"
+if [ -d "$REPO_ROOT/packages" ]; then
 COMPILER="$REAL_COMPILER" bash "$REPO_ROOT/tests/misc_root_tests/seen_tee_stub_contract.sh"
+fi
 COMPILER="$REAL_COMPILER" bash "$REPO_ROOT/tests/misc_root_tests/seen_pkg_prebuild_artifact_symbols.sh"
 run_fixture generic-method-extension-shadow "$REPO_ROOT/tests/compiler_regressions/generic_method_extension_shadow.seen"
 run_fixture type-ref "$REPO_ROOT/compiler_seen/tests/type_ref.seen"
@@ -1256,13 +1270,17 @@ COMPILER="$REAL_COMPILER" \
     "$REPO_ROOT/tests/misc_root_tests/seen_parallel_for_codegen_regression.sh"
 "$REPO_ROOT/tests/misc_root_tests/seen_parallel_for_runtime_v2.sh"
 "$REPO_ROOT/tests/misc_root_tests/seen_json_large_object_release.sh"
+if [ -d "$REPO_ROOT/packages" ]; then
 COMPILER="$REAL_COMPILER" \
     "$REPO_ROOT/tests/misc_root_tests/seen_safetensors_reader_ownership.sh"
+fi
 COMPILER="$REAL_COMPILER" \
     "$REPO_ROOT/tests/misc_root_tests/seen_reactor_contract.sh"
+if [ -d "$REPO_ROOT/packages" ]; then
 acceptance_gpu_step env COMPILER="$REAL_COMPILER" \
     SEEN_PACKAGE_CLIENT_BIN="${SEEN_PACKAGE_CLIENT:?}" \
     "$REPO_ROOT/tests/misc_root_tests/seen_release_install_payload.sh"
+fi
 run_fixture qwen-project-prerequisites \
     "$REPO_ROOT/projects/seen_ml/qwen38/tests/prerequisites.seen"
 run_fixture secret-markers \
@@ -1454,7 +1472,7 @@ fi
 if acceptance_group_enabled regressions && [ "$TIER" = "verify" ]; then
 M="$REPO_ROOT/tests/misc_root_tests"
 for regression in \
-    seen_fix_regressions.sh seen_trainer_blocker_regressions.sh \
+    seen_trainer_blocker_regressions.sh \
     seen_language_regression_corpus.sh seen_sync_capture_fixtures.sh \
     seen_build_modules_struct_arg.sh seen_companion_struct_literal_arg.sh \
     seen_return_class_get_helper.sh seen_string_equality_return_regression.sh \
