@@ -13,7 +13,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	seenarchive "github.com/codeyousef/seen/tools/seen-pkg/internal/archive"
+	seenarchive "github.com/SeenLang/SeenLang/tools/seen-pkg/internal/archive"
 )
 
 func packageArchive(t *testing.T) (string, string) {

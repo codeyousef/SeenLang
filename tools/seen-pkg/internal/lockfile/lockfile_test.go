@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/codeyousef/seen/tools/seen-pkg/internal/model"
+	"github.com/SeenLang/SeenLang/tools/seen-pkg/internal/model"
 )
 
 const testOrigin = "https://seen.dev.yousef.codes/packages"

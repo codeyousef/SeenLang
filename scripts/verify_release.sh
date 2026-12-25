@@ -69,7 +69,7 @@ else
     [[ "$MANIFEST_VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?$ ]] ||
         die "manifest version cannot form an exact certificate identity"
     ESCAPED_VERSION="${MANIFEST_VERSION//./\\.}"
-    EXPECTED_CERT_IDENTITY="^https://github\\.com/codeyousef/SeenLang/\\.github/workflows/release\\.yml@refs/tags/v${ESCAPED_VERSION}\$"
+    EXPECTED_CERT_IDENTITY="^https://github\\.com/SeenLang/SeenLang/\\.github/workflows/release\\.yml@refs/tags/v${ESCAPED_VERSION}\$"
     [[ "$MANIFEST_SIGNER_MODE" == "keyless" ]] ||
         die "certificate verification requires a keyless manifest"
     [[ "$MANIFEST_SIGNER_IDENTITY" == "$EXPECTED_CERT_IDENTITY" ]] ||

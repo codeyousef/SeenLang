@@ -5,7 +5,7 @@ import * as path from 'path';
 import * as https from 'https';
 import * as http from 'http';
 
-const GITHUB_REPO = 'codeyousef/seenlang';
+const GITHUB_REPO = 'SeenLang/SeenLang';
 const BINARY_NAME = process.platform === 'win32' ? 'seen.exe' : 'seen';
 
 interface GitHubRelease {

@@ -19,7 +19,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/codeyousef/seen/tools/seen-pkg/internal/model"
+	"github.com/SeenLang/SeenLang/tools/seen-pkg/internal/model"
 )
 
 func TestPublishUsesAuthenticatedContractFlowAndLeavesPublicReleaseQuarantined(t *testing.T) {

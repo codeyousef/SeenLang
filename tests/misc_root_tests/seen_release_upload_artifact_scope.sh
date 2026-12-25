@@ -130,7 +130,7 @@ while [[ $# -gt 0 ]]; do
         --manifest) manifest="$2"; shift 2 ;;
         --artifact) artifacts+=("${2#*=}"); shift 2 ;;
         --signer-identity)
-            [[ "$2" == '^https://github\.com/codeyousef/SeenLang/\.github/workflows/release\.yml@refs/tags/v0\.10\.1$' ]] || exit 1
+            [[ "$2" == '^https://github\.com/SeenLang/SeenLang/\.github/workflows/release\.yml@refs/tags/v0\.10\.1$' ]] || exit 1
             shift 2
             ;;
         --signer-issuer)
@@ -189,7 +189,7 @@ case "${1:-}" in
     remote)
         [[ "${2:-}" == "get-url" && "${3:-}" == "origin" ]] || exit 2
         case "${GIT_REMOTE_URL_MODE:-canonical}" in
-            canonical) printf 'https://github.com/codeyousef/SeenLang.git\n' ;;
+            canonical) printf 'https://github.com/SeenLang/SeenLang.git\n' ;;
             mismatch) printf 'https://github.com/fork/SeenLang.git\n' ;;
             *) exit 2 ;;
         esac
@@ -354,7 +354,7 @@ assert_release_args() {
             echo "gh release create requested asset replacement" >&2
             exit 1
         fi
-        if [[ "$arg" == "--repo" && "${args[$((index + 1))]:-}" == "codeyousef/SeenLang" ]]; then
+        if [[ "$arg" == "--repo" && "${args[$((index + 1))]:-}" == "SeenLang/SeenLang" ]]; then
             saw_repo=1
         fi
         [[ "$arg" == "--verify-tag" ]] && saw_verify_tag=1
@@ -638,8 +638,8 @@ run_dry_run_case
 run_release_case exact
 run_release_preflight_rejection existing 'ordinary publishing never modifies existing releases or assets'
 run_release_preflight_rejection error 'Could not prove that release v0.10.1 is absent'
-run_repository_rejection fork/SeenLang canonical 'GITHUB_REPOSITORY must identify codeyousef/SeenLang'
-run_repository_rejection codeyousef/SeenLang mismatch 'origin does not identify expected repository codeyousef/SeenLang'
+run_repository_rejection fork/SeenLang canonical 'GITHUB_REPOSITORY must identify SeenLang/SeenLang'
+run_repository_rejection SeenLang/SeenLang mismatch 'origin does not identify expected repository SeenLang/SeenLang'
 run_rejected_tag_case absent annotated 'remote tag v0.10.1 is missing or ambiguous'
 run_rejected_tag_case object-mismatch annotated 'differs from local tag object'
 run_rejected_tag_case commit-mismatch annotated 'peels to 3333333333333333333333333333333333333333'

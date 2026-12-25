@@ -10,14 +10,14 @@ import (
 	"sort"
 	"strings"
 
-	seenarchive "github.com/codeyousef/seen/tools/seen-pkg/internal/archive"
-	"github.com/codeyousef/seen/tools/seen-pkg/internal/cache"
-	"github.com/codeyousef/seen/tools/seen-pkg/internal/lockfile"
-	"github.com/codeyousef/seen/tools/seen-pkg/internal/manifest"
-	"github.com/codeyousef/seen/tools/seen-pkg/internal/model"
-	"github.com/codeyousef/seen/tools/seen-pkg/internal/resolver"
-	"github.com/codeyousef/seen/tools/seen-pkg/internal/transport"
-	"github.com/codeyousef/seen/tools/seen-pkg/internal/tuf"
+	seenarchive "github.com/SeenLang/SeenLang/tools/seen-pkg/internal/archive"
+	"github.com/SeenLang/SeenLang/tools/seen-pkg/internal/cache"
+	"github.com/SeenLang/SeenLang/tools/seen-pkg/internal/lockfile"
+	"github.com/SeenLang/SeenLang/tools/seen-pkg/internal/manifest"
+	"github.com/SeenLang/SeenLang/tools/seen-pkg/internal/model"
+	"github.com/SeenLang/SeenLang/tools/seen-pkg/internal/resolver"
+	"github.com/SeenLang/SeenLang/tools/seen-pkg/internal/transport"
+	"github.com/SeenLang/SeenLang/tools/seen-pkg/internal/tuf"
 )
 
 type ProductionBackend struct {

@@ -352,7 +352,7 @@ Multi-language support:
   English, Arabic, Spanish, Russian, Chinese, Japanese.
   Language files are in share\seen\languages\.
 
-For more info: https://github.com/codeyousef/SeenLang
+For more info: https://github.com/SeenLang/SeenLang
 README_EOF
 
 # --- LICENSE ---

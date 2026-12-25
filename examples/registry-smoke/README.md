@@ -18,7 +18,7 @@ seen pkg publish examples/registry-smoke \
   --source-ref refs/tags/registry-smoke-v0.1.1 \
   --source-commit <full-commit-id> \
   --license-spdx MIT \
-  --repository https://github.com/codeyousef/SeenLang
+  --repository https://github.com/SeenLang/SeenLang
 ```
 
 Do not edit, rebuild, or repack this version after publishing it. Bump the

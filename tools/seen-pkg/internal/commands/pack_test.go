@@ -7,9 +7,9 @@ import (
 	"strings"
 	"testing"
 
-	seenarchive "github.com/codeyousef/seen/tools/seen-pkg/internal/archive"
-	"github.com/codeyousef/seen/tools/seen-pkg/internal/manifest"
-	"github.com/codeyousef/seen/tools/seen-pkg/internal/model"
+	seenarchive "github.com/SeenLang/SeenLang/tools/seen-pkg/internal/archive"
+	"github.com/SeenLang/SeenLang/tools/seen-pkg/internal/manifest"
+	"github.com/SeenLang/SeenLang/tools/seen-pkg/internal/model"
 )
 
 func TestRegistrySmokeFixtureIsFreshAndSourceProofReady(t *testing.T) {
@@ -27,7 +27,7 @@ func TestRegistrySmokeFixtureIsFreshAndSourceProofReady(t *testing.T) {
 	}
 	project, _ := document["project"].(map[string]any)
 	if parsed.Project.Version != "0.1.1" || project["license"] != "MIT" ||
-		project["repository"] != "https://github.com/codeyousef/SeenLang" {
+		project["repository"] != "https://github.com/SeenLang/SeenLang" {
 		t.Fatalf("unexpected smoke project binding: %+v", project)
 	}
 	if parsed.Package == nil || parsed.Package.Identity != "seen/registry-smoke" ||

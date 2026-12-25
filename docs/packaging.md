@@ -444,7 +444,7 @@ Release publication is create-only. Before building, the uploader requires an
 existing annotated local tag, the identical annotated tag object on `origin`,
 and both the peeled tag and current `origin/main` to equal the release commit.
 The checked `origin`, workflow repository, and release mutation target must all
-identify `codeyousef/SeenLang`.
+identify `SeenLang/SeenLang`.
 The tag-triggered workflow is the only tag publisher; the uploader never
 creates or pushes tags. An existing GitHub release, an existing asset set, an
 ambiguous absence check, or a concurrent create causes the upload to fail

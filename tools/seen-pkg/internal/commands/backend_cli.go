@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/codeyousef/seen/tools/seen-pkg/internal/model"
+	"github.com/SeenLang/SeenLang/tools/seen-pkg/internal/model"
 )
 
 func (backend *ProductionBackend) add(arguments []string, streams Streams) error {

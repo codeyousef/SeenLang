@@ -214,7 +214,7 @@ GOTMPDIR="$PACKAGE_CACHE_ROOT/tmp"
 export GOCACHE GOMODCACHE GOPATH GOTMPDIR
 
 module_version="$(awk '$1 == "module" { print $2; exit }' "$PACKAGE_DIR/go.mod")"
-if [[ "$module_version" != "github.com/codeyousef/seen/tools/seen-pkg" ]]; then
+if [[ "$module_version" != "github.com/SeenLang/SeenLang/tools/seen-pkg" ]]; then
     echo "Error: unexpected package-client module identity: $module_version" >&2
     exit 1
 fi

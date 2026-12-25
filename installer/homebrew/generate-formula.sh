@@ -12,7 +12,7 @@ LINUX_X64_URL=""
 LINUX_ARM64_URL=""
 TEMPLATE_FILE="seen-lang.rb"
 OUTPUT_FILE=""
-GITHUB_REPO="codeyousef/SeenLang"
+GITHUB_REPO="SeenLang/SeenLang"
 VERBOSE=false
 
 # Colors

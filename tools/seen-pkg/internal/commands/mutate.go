@@ -7,10 +7,10 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/codeyousef/seen/tools/seen-pkg/internal/atomicfile"
-	"github.com/codeyousef/seen/tools/seen-pkg/internal/manifest"
-	"github.com/codeyousef/seen/tools/seen-pkg/internal/model"
-	"github.com/codeyousef/seen/tools/seen-pkg/internal/semver"
+	"github.com/SeenLang/SeenLang/tools/seen-pkg/internal/atomicfile"
+	"github.com/SeenLang/SeenLang/tools/seen-pkg/internal/manifest"
+	"github.com/SeenLang/SeenLang/tools/seen-pkg/internal/model"
+	"github.com/SeenLang/SeenLang/tools/seen-pkg/internal/semver"
 )
 
 func AddDependency(filename string, dependency model.Dependency) error {

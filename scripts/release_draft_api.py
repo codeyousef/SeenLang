@@ -18,7 +18,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-REPOSITORY = "codeyousef/SeenLang"
+REPOSITORY = "SeenLang/SeenLang"
 API = f"https://api.github.com/repos/{REPOSITORY}/releases"
 UPLOAD = f"https://uploads.github.com/repos/{REPOSITORY}/releases"
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}\Z")

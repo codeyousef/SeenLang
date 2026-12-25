@@ -64,7 +64,7 @@ SIGN_MODE="${SEEN_RELEASE_SIGN_MODE:-}"
 DRY_RUN="${SEEN_RELEASE_DRY_RUN:-0}"
 SIGN_IDENTITY="${SEEN_RELEASE_SIGN_IDENTITY:-}"
 SIGN_ISSUER="${SEEN_RELEASE_SIGN_ISSUER:-https://token.actions.githubusercontent.com}"
-RELEASE_REPOSITORY="${GITHUB_REPOSITORY:-codeyousef/SeenLang}"
+RELEASE_REPOSITORY="${GITHUB_REPOSITORY:-SeenLang/SeenLang}"
 RELEASE_DRAFT_ID="${SEEN_RELEASE_DRAFT_ID:-}"
 
 die() {
@@ -76,7 +76,7 @@ if ! [[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-
     die "Release version is not a supported semantic version: $VERSION"
 fi
 ESCAPED_VERSION="${VERSION//./\\.}"
-EXPECTED_SIGN_IDENTITY="^https://github\\.com/codeyousef/SeenLang/\\.github/workflows/release\\.yml@refs/tags/v${ESCAPED_VERSION}\$"
+EXPECTED_SIGN_IDENTITY="^https://github\\.com/SeenLang/SeenLang/\\.github/workflows/release\\.yml@refs/tags/v${ESCAPED_VERSION}\$"
 if [[ -z "$SIGN_IDENTITY" ]]; then
     SIGN_IDENTITY="$EXPECTED_SIGN_IDENTITY"
 fi
@@ -84,8 +84,8 @@ fi
     die "SEEN_RELEASE_SIGN_IDENTITY must be the exact anchored release.yml tag identity"
 [[ "$SIGN_ISSUER" == "https://token.actions.githubusercontent.com" ]] ||
     die "SEEN_RELEASE_SIGN_ISSUER must be the GitHub Actions OIDC issuer"
-[[ "$RELEASE_REPOSITORY" == "codeyousef/SeenLang" ]] ||
-    die "GITHUB_REPOSITORY must identify codeyousef/SeenLang"
+[[ "$RELEASE_REPOSITORY" == "SeenLang/SeenLang" ]] ||
+    die "GITHUB_REPOSITORY must identify SeenLang/SeenLang"
 
 assert_release_absent() {
     local probe status
@@ -608,7 +608,7 @@ NOTES="## Seen Language $VERSION
 
 **Linux:**
 \`\`\`bash
-curl -sSL https://github.com/codeyousef/SeenLang/releases/download/$TAG/seen-${VERSION}-linux-x64.tar.gz | tar xz
+curl -sSL https://github.com/SeenLang/SeenLang/releases/download/$TAG/seen-${VERSION}-linux-x64.tar.gz | tar xz
 cd seen-${VERSION}-linux-x64
 pkexec ./install.sh
 \`\`\`
@@ -700,4 +700,4 @@ fi
 
 echo ""
 echo "=== Done! ==="
-echo "Release: https://github.com/codeyousef/SeenLang/releases/tag/$TAG"
+echo "Release: https://github.com/SeenLang/SeenLang/releases/tag/$TAG"

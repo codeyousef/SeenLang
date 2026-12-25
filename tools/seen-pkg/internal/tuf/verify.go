@@ -17,7 +17,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/codeyousef/seen/tools/seen-pkg/internal/semver"
+	"github.com/SeenLang/SeenLang/tools/seen-pkg/internal/semver"
 )
 
 var (

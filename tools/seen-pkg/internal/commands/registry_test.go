@@ -12,9 +12,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/codeyousef/seen/tools/seen-pkg/internal/model"
-	"github.com/codeyousef/seen/tools/seen-pkg/internal/resolver"
-	"github.com/codeyousef/seen/tools/seen-pkg/internal/tuf"
+	"github.com/SeenLang/SeenLang/tools/seen-pkg/internal/model"
+	"github.com/SeenLang/SeenLang/tools/seen-pkg/internal/resolver"
+	"github.com/SeenLang/SeenLang/tools/seen-pkg/internal/tuf"
 )
 
 func TestWritePrivateAtomicReplacesExistingMetadata(t *testing.T) {

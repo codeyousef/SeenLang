@@ -14,7 +14,7 @@ import (
 func includedPackage(t *testing.T, root, name, identity, version, dependencies string) {
 	t.Helper()
 	writeTestFile(t, filepath.Join(root, "Seen.toml"), "manifest-version = 1\n\n[project]\nname = \""+name+"\"\nversion = \""+version+
-		"\"\nlanguage = \"en\"\nmodules = [\"src/mod.seen\"]\nlicense = \"MIT\"\nrepository = \"https://github.com/codeyousef/SeenLang\"\n\n"+
+		"\"\nlanguage = \"en\"\nmodules = [\"src/mod.seen\"]\nlicense = \"MIT\"\nrepository = \"https://github.com/SeenLang/SeenLang\"\n\n"+
 		"[package]\nidentity = \""+identity+"\"\nvisibility = \"public\"\ninclude = [\"src/**/*.seen\", \"LICENSE\"]\nassets = []\ncapabilities = []\n\n"+
 		"[dependencies]\n"+dependencies)
 	writeTestFile(t, filepath.Join(root, "src", "mod.seen"), "pub fun value() r: Int { return 1 }\n")

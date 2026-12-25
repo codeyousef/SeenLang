@@ -20,7 +20,7 @@
 
 !define PRODUCT_NAME "Seen Language"
 !define PRODUCT_PUBLISHER "Seen Language Team"
-!define PRODUCT_WEB_SITE "https://github.com/codeyousef/SeenLang"
+!define PRODUCT_WEB_SITE "https://github.com/SeenLang/SeenLang"
 !define UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\SeenLanguage"
 !define REG_KEY "Software\SeenLanguage"
 !define ENV_KEY "SYSTEM\CurrentControlSet\Control\Session Manager\Environment"

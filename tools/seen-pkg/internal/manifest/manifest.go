@@ -13,8 +13,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/codeyousef/seen/tools/seen-pkg/internal/model"
-	"github.com/codeyousef/seen/tools/seen-pkg/internal/semver"
+	"github.com/SeenLang/SeenLang/tools/seen-pkg/internal/model"
+	"github.com/SeenLang/SeenLang/tools/seen-pkg/internal/semver"
 	"github.com/pelletier/go-toml/v2"
 )
 

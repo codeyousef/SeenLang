@@ -14,10 +14,10 @@ import (
 	"strings"
 	"time"
 
-	seenarchive "github.com/codeyousef/seen/tools/seen-pkg/internal/archive"
-	"github.com/codeyousef/seen/tools/seen-pkg/internal/atomicfile"
-	"github.com/codeyousef/seen/tools/seen-pkg/internal/manifest"
-	"github.com/codeyousef/seen/tools/seen-pkg/internal/model"
+	seenarchive "github.com/SeenLang/SeenLang/tools/seen-pkg/internal/archive"
+	"github.com/SeenLang/SeenLang/tools/seen-pkg/internal/atomicfile"
+	"github.com/SeenLang/SeenLang/tools/seen-pkg/internal/manifest"
+	"github.com/SeenLang/SeenLang/tools/seen-pkg/internal/model"
 )
 
 type PackResult struct {

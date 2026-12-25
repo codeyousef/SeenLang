@@ -11,7 +11,7 @@ param(
     [string]$WindowsArm64Hash = "",
     [string]$TemplateFile = "seen-lang.json",
     [string]$OutputFile = "",
-    [string]$GitHubRepo = "codeyousef/SeenLang",
+    [string]$GitHubRepo = "SeenLang/SeenLang",
     [switch]$Verbose = $false
 )
 
@@ -65,7 +65,7 @@ function Show-Help {
     Write-Host "  -WindowsArm64Hash HASH   Windows ARM64 SHA256 hash"
     Write-Host "  -TemplateFile FILE       Template manifest file (default: seen-lang.json)"
     Write-Host "  -OutputFile FILE         Output manifest file (default: auto-generated)"
-    Write-Host "  -GitHubRepo REPO         GitHub repository (default: codeyousef/SeenLang)"
+    Write-Host "  -GitHubRepo REPO         GitHub repository (default: SeenLang/SeenLang)"
     Write-Host "  -Verbose                 Enable verbose output"
     Write-Host ""
     Write-Host "If URLs/hashes are not provided, they will be auto-generated from GitHub releases."

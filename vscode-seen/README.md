@@ -5,7 +5,7 @@
 <h1 align="center">Seen Language for Visual Studio Code</h1>
 
 <p align="center">
-  Official extension for the <a href="https://github.com/codeyousef/seenlang">Seen programming language</a> -- syntax highlighting, LSP, debugging, and multi-language keyword support.
+  Official extension for the <a href="https://github.com/SeenLang/SeenLang">Seen programming language</a> -- syntax highlighting, LSP, debugging, and multi-language keyword support.
 </p>
 
 ---
@@ -27,7 +27,7 @@
 ## Quick Start
 
 1. Install the extension (search "Seen Language" in the marketplace, or install from `.vsix`)
-2. Install the [Seen compiler](https://github.com/codeyousef/seenlang) (syntax highlighting works without it)
+2. Install the [Seen compiler](https://github.com/SeenLang/SeenLang) (syntax highlighting works without it)
 3. Open a `.seen` file and start coding
 
 ## Commands
@@ -144,4 +144,4 @@ code --install-extension seen-*.vsix
 
 MIT -- see [LICENSE](LICENSE).
 
-**Source**: [github.com/codeyousef/seenlang](https://github.com/codeyousef/seenlang)
+**Source**: [github.com/SeenLang/SeenLang](https://github.com/SeenLang/SeenLang)

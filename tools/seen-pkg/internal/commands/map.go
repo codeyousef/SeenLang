@@ -8,9 +8,9 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/codeyousef/seen/tools/seen-pkg/internal/atomicfile"
-	"github.com/codeyousef/seen/tools/seen-pkg/internal/model"
-	"github.com/codeyousef/seen/tools/seen-pkg/internal/semver"
+	"github.com/SeenLang/SeenLang/tools/seen-pkg/internal/atomicfile"
+	"github.com/SeenLang/SeenLang/tools/seen-pkg/internal/model"
+	"github.com/SeenLang/SeenLang/tools/seen-pkg/internal/semver"
 )
 
 // Package-map v2 is internal to the version-coupled compiler/client pair.

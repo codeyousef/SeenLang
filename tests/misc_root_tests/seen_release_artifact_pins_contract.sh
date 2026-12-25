@@ -80,7 +80,7 @@ if PATH="$WORK/bin:$PATH" "$ROOT/scripts/verify_release.sh" --key "$WORK/test.pu
 mkdir -p "$WORK/keyless"
 for role in compiler runtime stdlib package-client; do printf 'keyless-%s\n' "$role" >"$WORK/keyless/$role"; done
 printf '%s\n' 'staged-mac-and-windows-archive-digests' > "$WORK/keyless/SHA256SUMS"
-EXACT_IDENTITY='^https://github\.com/codeyousef/SeenLang/\.github/workflows/release\.yml@refs/tags/v0\.10\.1$'
+EXACT_IDENTITY='^https://github\.com/SeenLang/SeenLang/\.github/workflows/release\.yml@refs/tags/v0\.10\.1$'
 EXACT_ISSUER='https://token.actions.githubusercontent.com'
 if PATH="$WORK/bin:$PATH" "$ROOT/scripts/sign_release.sh" --keyless \
     --version 0.10.1 --source-commit "$(printf '1%.0s' {1..40})" \

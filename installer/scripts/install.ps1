@@ -145,7 +145,7 @@ function Get-SeenRelease {
         [string]$TempDir
     )
     
-    $baseUrl = "https://github.com/codeyousef/SeenLang/releases"
+    $baseUrl = "https://github.com/SeenLang/SeenLang/releases"
     $filename = "seen-$Version-windows-$Architecture.zip"
     
     if ($Version -eq "latest") {

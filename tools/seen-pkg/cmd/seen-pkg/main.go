@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/codeyousef/seen/tools/seen-pkg/internal/commands"
+	"github.com/SeenLang/SeenLang/tools/seen-pkg/internal/commands"
 )
 
 func main() {

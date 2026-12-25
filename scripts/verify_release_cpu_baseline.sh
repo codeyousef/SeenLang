@@ -60,7 +60,7 @@ go_package_client_has_compatible_baseline() {
     local level=""
 
     [[ "$(basename "$bin")" == "seen-pkg" ]] || return 1
-    grep -aFq $'path\tgithub.com/codeyousef/seen/tools/seen-pkg/cmd/seen-pkg' "$bin" || return 1
+    grep -aFq $'path\tgithub.com/SeenLang/SeenLang/tools/seen-pkg/cmd/seen-pkg' "$bin" || return 1
     grep -aFq $'build\tCGO_ENABLED=0' "$bin" || return 1
     grep -aFq $'build\tGOARCH=amd64' "$bin" || return 1
     grep -aFq $'build\tGOOS=linux' "$bin" || return 1

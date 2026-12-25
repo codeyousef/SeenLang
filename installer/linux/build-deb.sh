@@ -313,8 +313,8 @@ Essential: no
 Installed-Size: $size_kb
 Maintainer: Seen Language Team <team@seen-lang.org>
 Homepage: https://seen-lang.org
-Vcs-Git: https://github.com/codeyousef/SeenLang.git
-Vcs-Browser: https://github.com/codeyousef/SeenLang
+Vcs-Git: https://github.com/SeenLang/SeenLang.git
+Vcs-Browser: https://github.com/SeenLang/SeenLang
 Depends: libc6 (>= 2.28), libgcc-s1 (>= 3.0), libstdc++6 (>= 5.2), llvm-20 | llvm-19 | llvm (>= 1:19), clang-20 | clang-19 | clang (>= 1:19), lld-20 | lld-19 | lld (>= 1:19)
 Suggests: build-essential, gcc
 Description: High-performance systems programming language
@@ -575,7 +575,7 @@ Shared data files
 Full documentation at: https://docs.seen-lang.org
 
 .SH BUGS
-Report bugs at: https://github.com/codeyousef/SeenLang/issues
+Report bugs at: https://github.com/SeenLang/SeenLang/issues
 
 .SH AUTHORS
 Seen Language Team <team@seen-lang.org>
@@ -609,7 +609,7 @@ create_copyright_file() {
 Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
 Upstream-Name: Seen Language
 Upstream-Contact: Seen Language Team <team@seen-lang.org>
-Source: https://github.com/codeyousef/SeenLang
+Source: https://github.com/SeenLang/SeenLang
 
 Files: *
 Copyright: $(date +%Y) Seen Language Team

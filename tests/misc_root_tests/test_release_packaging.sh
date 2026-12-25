@@ -86,7 +86,7 @@ if [[ "${1:-}" == "--expect-version" && "${2:-}" == "$VERSION" && "${3:-}" == "v
 fi
 echo "fake seen package client"
 PKG_EOF
-printf '# path\tgithub.com/codeyousef/seen/tools/seen-pkg/cmd/seen-pkg\n' >> "$FAKE_PACKAGE_CLIENT"
+printf '# path\tgithub.com/SeenLang/SeenLang/tools/seen-pkg/cmd/seen-pkg\n' >> "$FAKE_PACKAGE_CLIENT"
 printf '# build\tCGO_ENABLED=0\n' >> "$FAKE_PACKAGE_CLIENT"
 printf '# build\tGOARCH=amd64\n' >> "$FAKE_PACKAGE_CLIENT"
 printf '# build\tGOOS=linux\n' >> "$FAKE_PACKAGE_CLIENT"

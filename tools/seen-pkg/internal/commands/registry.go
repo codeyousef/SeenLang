@@ -18,11 +18,11 @@ import (
 	"sync"
 	"time"
 
-	"github.com/codeyousef/seen/tools/seen-pkg/internal/atomicfile"
-	"github.com/codeyousef/seen/tools/seen-pkg/internal/model"
-	"github.com/codeyousef/seen/tools/seen-pkg/internal/resolver"
-	"github.com/codeyousef/seen/tools/seen-pkg/internal/transport"
-	"github.com/codeyousef/seen/tools/seen-pkg/internal/tuf"
+	"github.com/SeenLang/SeenLang/tools/seen-pkg/internal/atomicfile"
+	"github.com/SeenLang/SeenLang/tools/seen-pkg/internal/model"
+	"github.com/SeenLang/SeenLang/tools/seen-pkg/internal/resolver"
+	"github.com/SeenLang/SeenLang/tools/seen-pkg/internal/transport"
+	"github.com/SeenLang/SeenLang/tools/seen-pkg/internal/tuf"
 )
 
 const maxMetadataBytes int64 = 4 * 1024 * 1024

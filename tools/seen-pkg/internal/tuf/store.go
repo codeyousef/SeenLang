@@ -11,7 +11,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/codeyousef/seen/tools/seen-pkg/internal/atomicfile"
+	"github.com/SeenLang/SeenLang/tools/seen-pkg/internal/atomicfile"
 )
 
 // TrustedState is committed only after a complete metadata transaction.

@@ -19,18 +19,18 @@ input_dir="$(cd "$input_dir" && pwd -P)"
 }
 source "$script_dir/release_tag_policy.sh"
 commit="$(git -C "$root_dir" rev-parse HEAD)"
-seen_release_verify_published_tag "$root_dir" "$tag" "$commit" codeyousef/SeenLang
+seen_release_verify_published_tag "$root_dir" "$tag" "$commit" SeenLang/SeenLang
 if [[ ! -e "$input_dir/seen-$version-platform-inputs.json" ]]; then
     python3 "$script_dir/release_platform_inputs.py" create --root "$root_dir" \
         --version "$version" --input-dir "$input_dir"
 fi
 python3 "$script_dir/release_platform_inputs.py" verify --root "$root_dir" \
     --version "$version" --input-dir "$input_dir"
-if gh release view "$tag" --repo codeyousef/SeenLang >/dev/null 2>&1; then
+if gh release view "$tag" --repo SeenLang/SeenLang >/dev/null 2>&1; then
     echo 'release already exists; refusing to alter it' >&2
     exit 1
 fi
-gh release create "$tag" --repo codeyousef/SeenLang --verify-tag --draft \
+gh release create "$tag" --repo SeenLang/SeenLang --verify-tag --draft \
     --title "Seen Language $version" \
     --notes "Three-platform inputs staged for exact-commit signing and publication; not yet released." \
     "$input_dir/seen-$version-macos-arm64.tar.gz" \
@@ -38,11 +38,11 @@ gh release create "$tag" --repo codeyousef/SeenLang --verify-tag --draft \
     "$input_dir/Seen-$version-windows-x64-setup.exe" \
     "$input_dir/seen-$version-linux-x86_64-toolchain.tar.gz" \
     "$input_dir/seen-$version-platform-inputs.json"
-[[ "$(gh release view "$tag" --repo codeyousef/SeenLang --json isDraft --jq .isDraft)" == true ]] || {
+[[ "$(gh release view "$tag" --repo SeenLang/SeenLang --json isDraft --jq .isDraft)" == true ]] || {
     echo 'staged release is not a draft' >&2
     exit 1
 }
-release_id="$(gh api 'repos/codeyousef/SeenLang/releases?per_page=100' \
+release_id="$(gh api 'repos/SeenLang/SeenLang/releases?per_page=100' \
     --jq ".[] | select(.tag_name == \"$tag\" and .draft == true) | .id")" || {
     echo 'could not resolve the numeric staged draft release ID' >&2
     exit 1

@@ -14,9 +14,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/codeyousef/seen/tools/seen-pkg/internal/atomicfile"
-	"github.com/codeyousef/seen/tools/seen-pkg/internal/manifest"
-	"github.com/codeyousef/seen/tools/seen-pkg/internal/model"
+	"github.com/SeenLang/SeenLang/tools/seen-pkg/internal/atomicfile"
+	"github.com/SeenLang/SeenLang/tools/seen-pkg/internal/manifest"
+	"github.com/SeenLang/SeenLang/tools/seen-pkg/internal/model"
 	"github.com/pelletier/go-toml/v2"
 )
 

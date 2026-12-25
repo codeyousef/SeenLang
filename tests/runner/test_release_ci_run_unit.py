@@ -18,7 +18,7 @@ release_ci = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(release_ci)
 
 COMMIT = "a" * 40
-REPOSITORY = "codeyousef/SeenLang"
+REPOSITORY = "SeenLang/SeenLang"
 MAIN_TAG = "v0.22.9"
 MAINTENANCE_TAG = "v0.22.11"
 
@@ -29,7 +29,7 @@ def run(**changes):
         "event": "push",
         "head_branch": "main",
         "head_sha": COMMIT,
-        "html_url": "https://github.com/codeyousef/SeenLang/actions/runs/42",
+        "html_url": "https://github.com/SeenLang/SeenLang/actions/runs/42",
         "id": 42,
         "name": "CI",
         "path": ".github/workflows/ci.yml",

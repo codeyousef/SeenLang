@@ -10,9 +10,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/codeyousef/seen/tools/seen-pkg/internal/cache"
-	"github.com/codeyousef/seen/tools/seen-pkg/internal/lockfile"
-	"github.com/codeyousef/seen/tools/seen-pkg/internal/model"
+	"github.com/SeenLang/SeenLang/tools/seen-pkg/internal/cache"
+	"github.com/SeenLang/SeenLang/tools/seen-pkg/internal/lockfile"
+	"github.com/SeenLang/SeenLang/tools/seen-pkg/internal/model"
 )
 
 func writeTestFile(t *testing.T, name, content string) {

@@ -159,7 +159,7 @@ download_release() {
     local arch="$3"
     local temp_dir="$4"
     
-    local base_url="https://github.com/codeyousef/SeenLang/releases"
+    local base_url="https://github.com/SeenLang/SeenLang/releases"
     local filename="seen-${version}-${os}-${arch}.tar.gz"
     
     if [ "$version" = "latest" ]; then

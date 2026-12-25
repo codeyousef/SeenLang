@@ -1,4 +1,4 @@
-module github.com/codeyousef/seen/tools/seen-pkg
+module github.com/SeenLang/SeenLang/tools/seen-pkg
 
 go 1.26
 

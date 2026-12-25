@@ -15,8 +15,8 @@ fail() {
 
 [[ "${GITHUB_REPOSITORY:-}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] ||
     fail "GITHUB_REPOSITORY is invalid"
-[ "${GITHUB_REPOSITORY:-}" = "codeyousef/SeenLang" ] ||
-    fail "release verification is restricted to codeyousef/SeenLang"
+[ "${GITHUB_REPOSITORY:-}" = "SeenLang/SeenLang" ] ||
+    fail "release verification is restricted to SeenLang/SeenLang"
 [[ "${GITHUB_SHA:-}" =~ ^[0-9a-f]{40}$ ]] || fail "GITHUB_SHA is invalid"
 [[ "${GITHUB_REF_TYPE:-}" == "tag" && "${GITHUB_REF_NAME:-}" == v* ]] ||
     fail "release verification requires a version tag"

@@ -59,7 +59,7 @@ if ! [[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-
 fi
 if [[ "$MODE" == "keyless" ]]; then
     ESCAPED_VERSION="${VERSION//./\\.}"
-    EXPECTED_IDENTITY="^https://github\\.com/codeyousef/SeenLang/\\.github/workflows/release\\.yml@refs/tags/v${ESCAPED_VERSION}\$"
+    EXPECTED_IDENTITY="^https://github\\.com/SeenLang/SeenLang/\\.github/workflows/release\\.yml@refs/tags/v${ESCAPED_VERSION}\$"
     [[ "$IDENTITY" == "$EXPECTED_IDENTITY" ]] ||
         die "keyless signer identity must be the exact anchored release.yml tag identity"
     [[ "$ISSUER" == "https://token.actions.githubusercontent.com" ]] ||
