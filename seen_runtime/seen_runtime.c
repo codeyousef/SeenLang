@@ -7377,11 +7377,23 @@ void println_cstr(const char* s) {
     printf("%s\n", s);
 }
 
-// Every byte of the text, a NUL included.
+// Every byte of the text, a NUL included. Lock the stream across the payload
+// and trailing newline so concurrent threads (e.g. parallel_for) never
+// interleave a line's body with another thread's newline.
 static void seen_write_text(FILE* stream, SeenString s, int newline) {
     size_t length = (size_t)seen_str_len(s);
+#ifdef _WIN32
+    _lock_file(stream);
+#else
+    flockfile(stream);
+#endif
     if (length) fwrite(seen_str_ptr(&s), 1, length, stream);
     if (newline) fputc('\n', stream);
+#ifdef _WIN32
+    _unlock_file(stream);
+#else
+    funlockfile(stream);
+#endif
 }
 
 void println_str(SeenString s) {
