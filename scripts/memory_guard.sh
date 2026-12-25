@@ -1292,7 +1292,7 @@ trap 'echo "memory_guard[$LABEL]: stopping command; the supervisor received SIGT
 trap 'echo "memory_guard[$LABEL]: stopping command; the supervisor received SIGINT" >&2; terminate_guarded_command 143; exit 143' INT
 
 ready_attempt=0
-while [ ! -s "$ready_file" ] && kill -0 "$child_pid" 2>/dev/null && [ "$ready_attempt" -lt 100 ]; do
+while [ ! -s "$ready_file" ] && kill -0 "$child_pid" 2>/dev/null && [ "$ready_attempt" -lt 200 ]; do
     sleep 0.01
     ready_attempt=$((ready_attempt + 1))
 done

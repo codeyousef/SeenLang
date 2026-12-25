@@ -114,6 +114,7 @@ assert_staged_draft() {
         --expected-name "seen-$VERSION-macos-arm64.tar.gz" \
         --expected-name "seen-$VERSION-windows-x64.zip" \
         --expected-name "Seen-$VERSION-windows-x64-setup.exe" \
+        --expected-name "seen-$VERSION-linux-x86_64-toolchain.tar.gz" \
         --expected-name "seen-$VERSION-platform-inputs.json" ||
         die "Could not inspect the exact staged release $TAG"
     python3 "$SCRIPT_DIR/release_platform_inputs.py" verify --root "$ROOT_DIR" \
@@ -637,7 +638,8 @@ if [[ "$THREE_PLATFORMS" == 1 ]]; then
         case "$(basename "$artifact")" in
             "seen-$VERSION-macos-arm64.tar.gz"|\
             "seen-$VERSION-windows-x64.zip"|\
-            "Seen-$VERSION-windows-x64-setup.exe") continue ;;
+            "Seen-$VERSION-windows-x64-setup.exe"|\
+            "seen-$VERSION-linux-x86_64-toolchain.tar.gz") continue ;;
         esac
         UPLOAD_ARTIFACTS+=("$artifact")
     done
@@ -655,6 +657,7 @@ if [[ "$THREE_PLATFORMS" == 1 ]]; then
     expected_names+=("seen-$VERSION-macos-arm64.tar.gz")
     expected_names+=("seen-$VERSION-windows-x64.zip")
     expected_names+=("Seen-$VERSION-windows-x64-setup.exe")
+    expected_names+=("seen-$VERSION-linux-x86_64-toolchain.tar.gz")
     for artifact in "${RELEASE_ARTIFACTS[@]}"; do
         expected_names+=("$(basename "$artifact")")
     done
@@ -672,13 +675,17 @@ if [[ "$THREE_PLATFORMS" == 1 ]]; then
         die "draft release asset set differs from the complete required set"
     cmp -- "$PLATFORM_INPUT_DIR/seen-$VERSION-platform-inputs.json" \
         "$audit_dir/seen-$VERSION-platform-inputs.json" || die "draft provenance manifest changed"
+    cmp -- "$PLATFORM_INPUT_DIR/seen-$VERSION-linux-x86_64-toolchain.tar.gz" \
+        "$audit_dir/seen-$VERSION-linux-x86_64-toolchain.tar.gz" || die "draft Linux toolchain changed"
     for artifact in "${RELEASE_ARTIFACTS[@]}"; do
         cmp -- "$artifact" "$audit_dir/$(basename "$artifact")" ||
             die "draft asset changed: $(basename "$artifact")"
     done
     python3 "$SCRIPT_DIR/release_draft_api.py" publish \
         --version "$VERSION" --release-id "$RELEASE_DRAFT_ID" \
-        "${audit_args[@]}" --title "Seen Language $VERSION" \
+        "${audit_args[@]}" \
+        --drop-asset "seen-$VERSION-linux-x86_64-toolchain.tar.gz" \
+        --title "Seen Language $VERSION" \
         --notes "$NOTES" $PRERELEASE_FLAG ||
         die "Could not publish the fully audited three-platform draft"
 else

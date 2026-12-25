@@ -36,6 +36,7 @@ gh release create "$tag" --repo codeyousef/SeenLang --verify-tag --draft \
     "$input_dir/seen-$version-macos-arm64.tar.gz" \
     "$input_dir/seen-$version-windows-x64.zip" \
     "$input_dir/Seen-$version-windows-x64-setup.exe" \
+    "$input_dir/seen-$version-linux-x86_64-toolchain.tar.gz" \
     "$input_dir/seen-$version-platform-inputs.json"
 [[ "$(gh release view "$tag" --repo codeyousef/SeenLang --json isDraft --jq .isDraft)" == true ]] || {
     echo 'staged release is not a draft' >&2

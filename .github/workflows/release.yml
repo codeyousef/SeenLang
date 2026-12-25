@@ -94,8 +94,10 @@ jobs:
           [[ "$RELEASE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           [[ "$GITHUB_REF_TYPE" == tag ]]
           [[ "$GITHUB_REF_NAME" == "v$RELEASE_VERSION" ]]
-      - name: Verify successful authorized-source certification
-        run: scripts/verify_release_ci_run.sh
+      - name: Verify published tag policy
+        run: |
+          source scripts/release_tag_policy.sh
+          seen_release_verify_published_tag "$PWD" "$GITHUB_REF_NAME" "$GITHUB_SHA" "$GITHUB_REPOSITORY"
       - name: Set up pinned Go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
         with:
@@ -107,10 +109,18 @@ jobs:
           cosign-release: 'v3.1.3'
       - name: Provision required isolation and search tools
         run: scripts/provision_ci_host.sh
-      - name: Fetch and verify staged macOS and Windows inputs
+      - name: Fetch and verify staged platform inputs and Linux toolchain
         env:
           RELEASE_VERSION: ${{ inputs.version }}
-        run: scripts/fetch_release_platform_inputs.sh "$RELEASE_VERSION"
+        run: |
+          input_dir="$(scripts/fetch_release_platform_inputs.sh "$RELEASE_VERSION")"
+          source_tree="$(git rev-parse 'HEAD^{tree}')"
+          python3 scripts/release_toolchain_artifact.py install \
+            --archive "$input_dir/seen-${RELEASE_VERSION}-linux-x86_64-toolchain.tar.gz" \
+            --root "$PWD" \
+            --commit "$GITHUB_SHA" \
+            --tree "$source_tree" \
+            --cpu-baseline x86-64
       - name: Build sign and upload release
         env:
           RELEASE_VERSION: ${{ inputs.version }}

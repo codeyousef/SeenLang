@@ -57,8 +57,14 @@ cp -- "$root_dir/target-windows/seen-$version-windows-x64.zip" \
     "$output_dir/"
 SEEN_MACOS_BUILDER="$builder" SEEN_MACOS_OUTPUT_DIR="$output_dir" \
     "$script_dir/build_macos_arm64_release.sh" "$version"
+linux_toolchain="${SEEN_RELEASE_LINUX_TOOLCHAIN:-$root_dir/target/seen-build/release-toolchain.tar.gz}"
+[[ -f "$linux_toolchain" && ! -L "$linux_toolchain" ]] || {
+    echo "Linux release toolchain archive is missing: $linux_toolchain (run prepare_release_toolchain_artifact.sh first)" >&2
+    exit 1
+}
+cp -- "$linux_toolchain" "$output_dir/seen-$version-linux-x86_64-toolchain.tar.gz"
 python3 "$script_dir/release_platform_inputs.py" create --root "$root_dir" \
     --version "$version" --input-dir "$output_dir"
 python3 "$script_dir/release_platform_inputs.py" verify --root "$root_dir" \
     --version "$version" --input-dir "$output_dir"
-echo "PASS: macOS arm64 and Windows x64 release inputs for $(git -C "$root_dir" rev-parse HEAD)"
+echo "PASS: three-platform release inputs (Linux toolchain, macOS arm64, Windows x64) for $(git -C "$root_dir" rev-parse HEAD)"

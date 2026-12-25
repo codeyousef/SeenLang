@@ -26,6 +26,9 @@ class ReleasePlatformInputsTest(unittest.TestCase):
         self.commit = subprocess.check_output(
             ["git", "-C", str(ROOT), "rev-parse", "HEAD"], text=True
         ).strip()
+        self.tree = subprocess.check_output(
+            ["git", "-C", str(ROOT), "rev-parse", "HEAD^{tree}"], text=True
+        ).strip()
         self.make_archives()
 
     def make_archives(self) -> None:
@@ -70,6 +73,33 @@ class ReleasePlatformInputsTest(unittest.TestCase):
                 archive.writestr(windows_root + name, data)
         (self.directory / f"Seen-{VERSION}-windows-x64-setup.exe").write_bytes(
             b"MZinstaller"
+        )
+        toolchain_root = self.directory / "toolchain-src"
+        (toolchain_root / "compiler_seen/target").mkdir(parents=True, exist_ok=True)
+        (toolchain_root / "target/seen-build").mkdir(parents=True, exist_ok=True)
+        linux_compiler = b"\x7fELFcompiler"
+        linux_pkg = b"\x7fELFpkg"
+        compiler_path = toolchain_root / "compiler_seen/target/seen"
+        pkg_path = toolchain_root / "compiler_seen/target/seen-pkg"
+        compiler_path.write_bytes(linux_compiler)
+        pkg_path.write_bytes(linux_pkg)
+        compiler_path.chmod(0o755)
+        pkg_path.chmod(0o755)
+        (toolchain_root / "target/seen-build/full-release.stamp").write_text(
+            "stamp_version=3\n"
+            f"commit={self.commit}\n"
+            f"tree={self.tree}\n"
+            f"compiler_sha256={hashlib.sha256(linux_compiler).hexdigest()}\n"
+            f"package_client_sha256={hashlib.sha256(linux_pkg).hexdigest()}\n"
+            "release_cpu_baseline=x86-64\n",
+            encoding="utf-8",
+        )
+        subprocess.run(
+            ["python3", str(ROOT / "scripts/release_toolchain_artifact.py"),
+             "create", "--root", str(toolchain_root),
+             "--output", str(self.directory / f"seen-{VERSION}-linux-x86_64-toolchain.tar.gz"),
+             "--commit", self.commit, "--tree", self.tree, "--cpu-baseline", "x86-64"],
+            check=True,
         )
 
     def check(self, mode: str) -> subprocess.CompletedProcess[str]:

@@ -13,6 +13,9 @@ import tarfile
 import zipfile
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import release_toolchain_artifact as toolchain_artifact
+
 
 def fail(message: str) -> None:
     raise ValueError(f"release-platform-inputs: {message}")
@@ -32,13 +35,14 @@ def sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def names(version: str) -> tuple[str, str, str]:
+def names(version: str) -> tuple[str, str, str, str]:
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
         fail("invalid version")
     return (
         f"seen-{version}-macos-arm64.tar.gz",
         f"seen-{version}-windows-x64.zip",
         f"Seen-{version}-windows-x64-setup.exe",
+        f"seen-{version}-linux-x86_64-toolchain.tar.gz",
     )
 
 
@@ -63,12 +67,13 @@ def validate_provenance(
         fail(f"{platform} archive provenance does not match its binaries or release")
 
 
-def verify_payloads(directory: Path, version: str, commit: str) -> None:
-    mac_name, windows_name, installer_name = names(version)
+def verify_payloads(directory: Path, version: str, commit: str, tree: str) -> None:
+    mac_name, windows_name, installer_name, linux_toolchain_name = names(version)
     mac_path = directory / mac_name
     windows_path = directory / windows_name
     installer_path = directory / installer_name
-    for path in (mac_path, windows_path, installer_path):
+    linux_toolchain_path = directory / linux_toolchain_name
+    for path in (mac_path, windows_path, installer_path, linux_toolchain_path):
         if not path.is_file() or path.is_symlink() or path.stat().st_size == 0:
             fail(f"missing, empty, or unsafe input: {path.name}")
     mac_root = f"seen-{version}-macos-arm64/"
@@ -134,6 +139,12 @@ def verify_payloads(directory: Path, version: str, commit: str) -> None:
         validate_provenance(provenance, version, commit, "windows-x64", compiler, package_client)
     if installer_path.open("rb").read(2) != b"MZ":
         fail("Windows installer is not a PE executable")
+    try:
+        toolchain_artifact.validate_archive(
+            linux_toolchain_path, commit, tree, "x86-64", None
+        )
+    except toolchain_artifact.ArtifactError as error:
+        fail(f"Linux toolchain archive invalid: {error}")
 
 
 def main() -> None:
@@ -147,7 +158,7 @@ def main() -> None:
     directory = args.input_dir.resolve(strict=True)
     commit = git(root, "HEAD")
     tree = git(root, "HEAD^{tree}")
-    verify_payloads(directory, args.version, commit)
+    verify_payloads(directory, args.version, commit, tree)
     filenames = names(args.version)
     manifest_path = directory / f"seen-{args.version}-platform-inputs.json"
     expected = {

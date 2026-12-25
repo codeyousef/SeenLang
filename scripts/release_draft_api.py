@@ -146,6 +146,7 @@ def initial_names(version: str) -> list[str]:
         f"seen-{version}-macos-arm64.tar.gz",
         f"seen-{version}-windows-x64.zip",
         f"Seen-{version}-windows-x64-setup.exe",
+        f"seen-{version}-linux-x86_64-toolchain.tar.gz",
         f"seen-{version}-platform-inputs.json",
     ]
 
@@ -157,6 +158,7 @@ def main() -> None:
     parser.add_argument("--release-id", required=True, type=int)
     parser.add_argument("--output-dir", type=Path)
     parser.add_argument("--expected-name", action="append", default=[])
+    parser.add_argument("--drop-asset", action="append", default=[])
     parser.add_argument("--file", action="append", type=Path, default=[])
     parser.add_argument("--title")
     parser.add_argument("--notes")
@@ -202,6 +204,15 @@ def main() -> None:
     elif args.mode == "publish":
         if not args.title or not args.notes:
             raise DraftError("publication title and notes are required")
+        for drop_name in args.drop_asset:
+            if drop_name not in indexed:
+                raise DraftError(f"staging asset to drop is absent: {drop_name}")
+            with request("DELETE", f"{API}/assets/{indexed[drop_name]['id']}") as _response:
+                pass
+        if args.drop_asset:
+            indexed = release(args.release_id, args.version)
+            remaining = [name for name in args.expected_name if name not in set(args.drop_asset)]
+            expected_assets(indexed, remaining)
         result = json_request("PATCH", f"{API}/{args.release_id}", {
             "draft": False, "name": args.title, "body": args.notes,
             "prerelease": args.prerelease,

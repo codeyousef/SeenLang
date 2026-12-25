@@ -51,6 +51,11 @@ class DraftTransportTest(unittest.TestCase):
             name = url.split("?name=", 1)[1]
             asset = self.add_asset(len(self.assets) + 1, name, data)
             return io.BytesIO(json.dumps(asset).encode())
+        if method == "DELETE" and url.startswith(f"{draft.API}/assets/"):
+            asset_id = int(url.rsplit("/", 1)[1])
+            self.assets = [asset for asset in self.assets if asset["id"] != asset_id]
+            self.blobs.pop(asset_id, None)
+            return io.BytesIO(b"")
         if method == "PATCH" and url == f"{draft.API}/42":
             self.draft = False
             return io.BytesIO(json.dumps({
@@ -69,7 +74,8 @@ class DraftTransportTest(unittest.TestCase):
         self.run_mode("download-inputs", "--output-dir", str(self.root))
         self.assertEqual(sorted(p.name for p in self.root.iterdir()), sorted(draft.initial_names(self.version)))
         self.assertTrue(all("/tags/" not in url for _, url in self.calls))
-        self.assertTrue(any(url == f"{draft.API}/assets/4" for _, url in self.calls))
+        manifest_id = next(asset["id"] for asset in self.assets if asset["name"].endswith("-platform-inputs.json"))
+        self.assertTrue(any(url == f"{draft.API}/assets/{manifest_id}" for _, url in self.calls))
         with self.assertRaises(draft.DraftError):
             self.run_mode("download-inputs", "--output-dir", str(self.root))
 
@@ -90,8 +96,16 @@ class DraftTransportTest(unittest.TestCase):
         audit.mkdir()
         self.run_mode("download-all", "--output-dir", str(audit), *arguments)
         self.assertEqual((audit / upload.name).read_bytes(), upload.read_bytes())
-        self.run_mode("publish", *arguments, "--title", "Seen Language 0.22.9", "--notes", "Complete")
+        self.run_mode(
+            "publish", *arguments,
+            "--drop-asset", f"seen-{self.version}-linux-x86_64-toolchain.tar.gz",
+            "--title", "Seen Language 0.22.9", "--notes", "Complete",
+        )
         self.assertFalse(self.draft)
+        self.assertNotIn(
+            f"seen-{self.version}-linux-x86_64-toolchain.tar.gz",
+            [asset["name"] for asset in self.assets],
+        )
         with self.assertRaises(draft.DraftError):
             self.run_mode("probe")
 
