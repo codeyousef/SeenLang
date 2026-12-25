@@ -4870,7 +4870,25 @@ else
             CANDIDATE_STAGE3_SMOKE_OK=1
             echo ""
             echo "Step 3: Verifying bootstrap..."
-            require_bootstrap_fixed_point "$STAGE2" "$STAGE3" || exit $?
+            if ! cmp -s -- "$STAGE2" "$STAGE3"; then
+                echo "Stage2 != Stage3 (expected after compiler/version change from frozen Stage1); running S3->S4 fixed-point verification..."
+                mv -f -- "$STAGE3" "$STAGE2"
+                if run_guarded_command_to_log_with_failure_watch "S3->S4" "$STAGE3_TIMEOUT_SECS" "$MAIN_COMPILER_VMEM_KB" /tmp/safe_rebuild_stage4.log \
+                    env -u SEEN_FORK_SERIALIZER_ROOT_PID \
+                    SEEN_PACKAGE_CLIENT="$SOURCE_PACKAGE_CLIENT" \
+                    SEEN_COMPILER_SOURCE_ROOT="$REPO_ROOT" \
+                    LD_PRELOAD="$FORK_SERIALIZER_SO" \
+                    SEEN_FORK_SERIALIZER_TARGET="$STAGE2" \
+                    "$STAGE2" compile "$COMPILER_SOURCE" "$STAGE3" "${STAGE3_COMPILE_FLAGS[@]}" \
+                    && smoke_test_compiler "$STAGE3" "Stage4" "stage4"; then
+                    require_bootstrap_fixed_point "$STAGE2" "$STAGE3" || exit $?
+                else
+                    echo -e "${RED}ERROR: Stage4 fixed-point build or smoke failed.${NC}" >&2
+                    exit 1
+                fi
+            else
+                require_bootstrap_fixed_point "$STAGE2" "$STAGE3" || exit $?
+            fi
             VERIFIED="$STAGE3"
         else
             echo -e "${YELLOW}Stage3 build completed but failed hello-world smoke; trying current-compiler recovery.${NC}"
