@@ -1,6 +1,7 @@
 import bootstrap.frontend.{run_frontend_declarations}
 import codegen.ir_module_function_identity.{prepareModuleFunctionIdentityImpl, resetModuleFunctionIdentitiesImpl}
 import codegen.ir_module_emit.{collectProgramDefinedSymbolsImpl, arrayContainsString, emitCrossModuleFunctionDeclaresImpl, emitCrossModuleFunctionDeclaresIndexedImpl}
+import env.env.{args}
 import str.string.{StringBuilder}
 import codegen.ir_declarations.{emitExternDeclImpl}
 
@@ -46,6 +47,23 @@ fun ownStaticConstantDeclarationFiltering() r: Void {
 }
 
 fun main() r: Int {
+    let argv = args()
+    if argv.length() > 1 and argv[1] == "--mismatch" {
+        // Conflicting runtime ABI declarations abort immediately with
+        // E_EXTERN_SIGNATURE instead of emitting a duplicate LLVM declare.
+        let fourIntParams = Array<String>()
+        fourIntParams.push("i64")
+        fourIntParams.push("i64")
+        fourIntParams.push("i64")
+        fourIntParams.push("i64")
+        let mismatch = StringBuilder.new()
+        mismatch.append(
+            "declare i64 @seen_mapped_new(i64, ptr, i64, i64) nounwind\n")
+        emitExternDeclImpl(mismatch, "seen_mapped_new", "seen_mapped_new",
+            fourIntParams, 4, "i64", 0)
+        return 1
+    }
+
     ownStaticConstantDeclarationFiltering()
     let oneIntParam = Array<String>()
     oneIntParam.push("i64")
@@ -58,20 +76,6 @@ fun main() r: Int {
         "seen_stack_region_new", oneIntParam, 1, "i64", 0)
     externDedupExpect(exact.toString() == exactPrelude,
         "an exact prelude declaration must remain the sole declaration")
-
-    let fourIntParams = Array<String>()
-    fourIntParams.push("i64")
-    fourIntParams.push("i64")
-    fourIntParams.push("i64")
-    fourIntParams.push("i64")
-    let mismatch = StringBuilder.new()
-    mismatch.append(
-        "declare i64 @seen_mapped_new(i64, ptr, i64, i64) nounwind\n")
-    emitExternDeclImpl(mismatch, "seen_mapped_new", "seen_mapped_new",
-        fourIntParams, 4, "i64", 0)
-    externDedupExpect(mismatch.toString().contains(
-        "declare i64 @seen_mapped_new(i64, i64, i64, i64)"),
-        "a conflicting same-name ABI must not be silently suppressed")
 
     let alias = StringBuilder.new()
     alias.append("declare i64 @native_symbol(i64) nounwind\n")

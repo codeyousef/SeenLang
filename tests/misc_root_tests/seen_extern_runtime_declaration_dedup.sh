@@ -111,5 +111,14 @@ run_compiler compile "$MEMORY_FIXTURE" "$TEST_ROOT/memory-program" \
 run_compiler compile "$ABI_FIXTURE" "$TEST_ROOT/abi-program" \
     ${SEEN_CACHE_ARGS[@]+"${SEEN_CACHE_ARGS[@]}"} >/dev/null
 "$TEST_ROOT/abi-program"
+if ( ulimit -c 0; "$TEST_ROOT/abi-program" --mismatch ) >"$TEST_ROOT/mismatch.log" 2>&1; then
+    echo "conflicting runtime extern signature unexpectedly succeeded" >&2
+    exit 1
+fi
+grep -Fq 'error[E_EXTERN_SIGNATURE]' "$TEST_ROOT/mismatch.log" || {
+    cat "$TEST_ROOT/mismatch.log" >&2
+    echo "conflicting runtime extern signature did not report E_EXTERN_SIGNATURE" >&2
+    exit 1
+}
 
 echo "extern runtime declaration deduplication tests passed"

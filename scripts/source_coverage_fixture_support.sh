@@ -22,7 +22,7 @@ seen_source_coverage_tool() (
 seen_verify_source_coverage() {
     local prefix=$1
     shift
-    local profiles=() objects=() sources=()
+    local profiles=() objects=() sources=() thresholds=()
     while [ "$#" -gt 0 ]; do
         case "$1" in
             --fixture)
@@ -32,6 +32,10 @@ seen_verify_source_coverage() {
             --source)
                 [ "$#" -ge 2 ] || return 2
                 sources+=(--source "$2"); shift 2
+                ;;
+            --min-lines|--min-branches)
+                [ "$#" -ge 2 ] || return 2
+                thresholds+=("$1" "$2"); shift 2
                 ;;
             *) echo "invalid source coverage argument: $1" >&2; return 2 ;;
         esac
@@ -52,7 +56,7 @@ seen_verify_source_coverage() {
     fi
     # The checker reports its own shortfall on stderr; stdout stays the summary.
     python3 "$ROOT_DIR/scripts/check_source_coverage_thresholds.py" "$prefix-coverage.json" \
-        "${sources[@]}" >"$prefix-coverage-summary.json" || status=$?
+        "${sources[@]}" ${thresholds[@]+"${thresholds[@]}"} >"$prefix-coverage-summary.json" || status=$?
     if [ "$status" -ne 0 ]; then
         echo "FAIL: source coverage gate for $prefix (summary: $prefix-coverage-summary.json)" >&2
     fi

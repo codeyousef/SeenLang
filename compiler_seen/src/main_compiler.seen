@@ -16971,6 +16971,22 @@ fun sourcesNeedTeeHardwareRuntime(modulePaths: Array<String>) r: Bool {
 // ones (up to a few units in the last place), so loops call them only under
 // --fast-math, in optimized native builds for x86-64 Linux with libmvec.
 var g_vectorMathProbe: Int = -1
+// Not every LLVM build lists LIBMVEC as a vector library, and an optimizer
+// that does not rejects the whole module when it sees the flag. -1 unknown,
+// 0 rejected, 1 accepted by the optimizer in use.
+var g_optLibmvecProbe: Int = -1
+fun optAcceptsLibmvecVectorLibrary(optTool: String) r: Bool {
+    if g_optLibmvecProbe >= 0 { return g_optLibmvecProbe == 1 }
+    g_optLibmvecProbe = 0
+    if optTool == "" { return false }
+    let probe: CommandResult = runCommand(mainCompilerShellQuote(optTool) +
+        " -vector-library=LIBMVEC -passes=verify -disable-output /dev/null 2>&1")
+    // The option is rejected at parse time, before any input is read.
+    if commandWasSuccessful(probe) and not probe.output.contains("vector-library") {
+        g_optLibmvecProbe = 1
+    }
+    return g_optLibmvecProbe == 1
+}
 fun vectorMathLibraryEnabled(target: String) r: Bool {
     if g_fastMathCli != 1 or g_fastMode == 1 { return false }
     if target != "" and target != "linux-x86_64" { return false }
@@ -17485,7 +17501,8 @@ fun compileOptimizeModulesPhase(
         // its unrolling and the later ThinLTO SLP pass see real vector costs.
         var moduleOptCpuFlag = moduleOptCpuOption(targetCpu, simdPolicy,
             normalizedCrossTarget)
-        if simdPolicy != "none" and vectorMathLibraryEnabled(normalizedCrossTarget) {
+        if simdPolicy != "none" and vectorMathLibraryEnabled(normalizedCrossTarget) and
+            optAcceptsLibmvecVectorLibrary(llvmOptScriptTool) {
             moduleOptCpuFlag = moduleOptCpuFlag + " -vector-library=LIBMVEC"
         }
         var moduleDefaultPipeline = "default"

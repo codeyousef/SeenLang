@@ -1617,6 +1617,17 @@ fun localArgumentIsReadOnly(env: LocalTypeEnv, registry: SemanticDeclarationRegi
     return slot >= 0 and slot < letters.length() and letters.byteAt(slot) == 98
 }
 
+fun localArgumentIsRef(env: LocalTypeEnv, registry: SemanticDeclarationRegistry, declarationIndex: Int,
+    parameterIndex: Int) r: Bool {
+    if declarationIndex < 0 { return false }
+    let kind = registry.kinds[declarationIndex]
+    if kind != "Function" and kind != "Method" { return false }
+    let entry = env.signatureEntry(registry, declarationIndex)
+    let letters = env.signatureCache.texts[entry]
+    let slot = parameterIndex + registry.callableReceiverOffset(declarationIndex)
+    return slot >= 0 and slot < letters.length() and letters.byteAt(slot) == 114
+}
+
 // Infer all occurrences of a callable's type parameters from the complete
 // TypeRef shape. Distinct nominal containers and inconsistent occurrences
 // never supply a guessed return type.
@@ -4269,6 +4280,15 @@ fun localFunctionValueParameter(env: LocalTypeEnv, registry: SemanticDeclaration
     parameter.ownership = ""
     let spelled = parameter.canonicalIdentity()
     return if spelled == "Unknown" { "" } else { spelled }
+}
+
+fun localFunctionValueParameterIsRef(env: LocalTypeEnv, registry: SemanticDeclarationRegistry,
+    valueType: String, index: Int) r: Bool {
+    let signature = parseTypeRef(localFunctionValueSignature(env, registry, valueType), 0, 0, "")
+    defer { signature.free() }
+    if not signature.valid or signature.kind != "function" or
+        index + 1 >= signature.arguments.length() { return false }
+    return signature.arguments[index].ownership == "ref"
 }
 
 fun localExpectedArgumentTypeInContext(env: LocalTypeEnv, registry: SemanticDeclarationRegistry,
@@ -7468,6 +7488,8 @@ fun localWalkExpected(resolver: LocalTypeResolver, registry: SemanticDeclaration
     g_localDistinctArgumentWalk = false
     let callArgument = g_localCallArgumentWalk
     g_localCallArgumentWalk = false
+    let refPlace = g_localRefPlaceWalk
+    g_localRefPlaceWalk = false
     let mayBeNull = g_localNullableExpected
     g_localNullableExpected = false
     var slot = g_localNullableSlot
@@ -7483,7 +7505,9 @@ fun localWalkExpected(resolver: LocalTypeResolver, registry: SemanticDeclaration
         localTakeFromOption(resolver, registry, expression, expected,
             argumentOfDeclared or branchValue or slot == 2, line, column)
     }
-    if expected != "" and not resolver.replaying { localConvertNumber(resolver.env, registry, expression, expected) }
+    if expected != "" and not resolver.replaying and not refPlace {
+        localConvertNumber(resolver.env, registry, expression, expected)
+    }
     if slot != 0 and not resolver.replaying {
         // `m["a"]` is the lookup it stands for.
         if expression.kind == "IndexAccess" and expression.operands.length() > 1 {
@@ -9070,6 +9094,7 @@ var g_localDistinctArgumentWalk: Bool = false
 // Set for one localWalkExpected of any call argument: the call judges it
 // (E_ARGUMENT_TYPE, or E_VALUE_TYPE when the callee has no declaration row).
 var g_localCallArgumentWalk: Bool = false
+var g_localRefPlaceWalk: Bool = false
 
 fun localFunctionItemSourceSpelling(expression: ParserExpressionNode) r: String {
     if expression.kind == "Call" { return "C:" + expression.callee }
@@ -9563,11 +9588,37 @@ fun localWalkExpressionBody(resolver: LocalTypeResolver, registry: SemanticDecla
                 if target < 0 {
                     let stores = kind == "Call" or localNativeMethodKeepsArgument(expression.callee)
                     if expected != "" and stores { g_localNullableSlot = 2 }
+                    if kind == "Call" {
+                        let calleeBinding = resolver.env.lookupIndex(expression.callee)
+                        if calleeBinding >= 0 and localFunctionValueParameterIsRef(
+                            resolver.env, registry, resolver.env.types[calleeBinding], i) {
+                            g_localRefPlaceWalk = true
+                        }
+                    } else if kind == "MethodCall" {
+                        let receiver = localReceiverType(resolver.env, registry, expression)
+                        if resolver.env.receiverKind == 0 {
+                            if expression.callee == "invoke" {
+                                g_localRefPlaceWalk = localFunctionValueParameterIsRef(
+                                    resolver.env, registry, receiver, i)
+                            } else {
+                                let field = localFieldType(resolver.env, registry, receiver, expression.callee)
+                                if field != "" and localFunctionValueParameterIsRef(
+                                    resolver.env, registry, field, i) {
+                                    g_localRefPlaceWalk = true
+                                }
+                            }
+                        }
+                    }
                 } else if registry.hasDecorator(registry.canonicalNames[target], ownershipOperationDecorator()) {
                     // take(place) and replace(place, v) work on the place itself.
                     g_localNullableSlot = 0
-                } else if localArgumentTransfers(resolver.env, registry, target, i) {
-                    g_localNullableSlot = if expected != "" { 2 } else { 1 }
+                } else {
+                    if localArgumentIsRef(resolver.env, registry, target, i) {
+                        g_localRefPlaceWalk = true
+                    }
+                    if localArgumentTransfers(resolver.env, registry, target, i) {
+                        g_localNullableSlot = if expected != "" { 2 } else { 1 }
+                    }
                 }
             }
             g_localCallArgumentWalk = isCall
@@ -9805,6 +9856,7 @@ fun localWalkBlockStatements(resolver: LocalTypeResolver, registry: SemanticDecl
                 identity = localResolveLocalSpelling(resolver.env, registry, typeName,
                     statement.variableType.isNullable)
                 g_localNullableSlot = 1
+                if statement.bindingKind == "ref" { g_localRefPlaceWalk = true }
                 localWalkExpected(resolver, registry, statement.initializer, identity, line, column)
             } else {
                 g_localLastClosureSignature = ""
