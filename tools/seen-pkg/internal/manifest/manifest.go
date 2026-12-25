@@ -98,9 +98,6 @@ func ParseWithOptions(content []byte, options Options) (*model.Manifest, error) 
 		if _, present := document["dependencies"]; !present {
 			return nil, fmt.Errorf("[dependencies] is required by the strict manifest v1 contract")
 		}
-		if raw.Native != nil && len(raw.Native.Dependencies) != 0 {
-			return nil, fmt.Errorf("[native.dependencies] must be empty in the strict manifest v1 contract")
-		}
 	}
 	if raw.Project.Name == "" || raw.Project.Version == "" {
 		return nil, fmt.Errorf("[project] name and version are required")

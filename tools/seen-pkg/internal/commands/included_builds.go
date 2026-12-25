@@ -82,7 +82,7 @@ func loadIncludedBuilds(projectRoot string) (map[string]includedBuild, error) {
 			if info, err := os.Stat(manifestPath); err != nil || !info.Mode().IsRegular() {
 				continue
 			}
-			parsed, err := manifest.Load(manifestPath, manifest.Options{DefaultRegistryOrigin: "https://seen.dev.yousef.codes/packages"})
+			parsed, err := manifest.Load(manifestPath, manifest.Options{DefaultRegistryOrigin: "https://seen.yousef.codes/packages"})
 			if err != nil {
 				return nil, fmt.Errorf("included build %s: %w", match, err)
 			}

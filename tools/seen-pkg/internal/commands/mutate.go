@@ -34,7 +34,7 @@ func AddDependency(filename string, dependency model.Dependency) error {
 	if err != nil {
 		return err
 	}
-	if _, err := manifest.ParseWithOptions(updated, manifest.Options{DefaultRegistryOrigin: "https://seen.dev.yousef.codes/packages"}); err != nil {
+	if _, err := manifest.ParseWithOptions(updated, manifest.Options{DefaultRegistryOrigin: "https://seen.yousef.codes/packages"}); err != nil {
 		return fmt.Errorf("updated manifest would be invalid: %w", err)
 	}
 	return writeManifestAtomic(filename, updated, mode)
@@ -62,7 +62,7 @@ func RemoveDependency(filename, alias string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := manifest.ParseWithOptions(updated, manifest.Options{DefaultRegistryOrigin: "https://seen.dev.yousef.codes/packages"}); err != nil {
+	if _, err := manifest.ParseWithOptions(updated, manifest.Options{DefaultRegistryOrigin: "https://seen.yousef.codes/packages"}); err != nil {
 		return fmt.Errorf("updated manifest would be invalid: %w", err)
 	}
 	return writeManifestAtomic(filename, updated, mode)
@@ -80,7 +80,7 @@ func readMutableManifest(filename string) ([]byte, os.FileMode, *model.Manifest,
 	if err != nil {
 		return nil, 0, nil, err
 	}
-	parsed, err := manifest.ParseWithOptions(content, manifest.Options{DefaultRegistryOrigin: "https://seen.dev.yousef.codes/packages"})
+	parsed, err := manifest.ParseWithOptions(content, manifest.Options{DefaultRegistryOrigin: "https://seen.yousef.codes/packages"})
 	if err != nil {
 		return nil, 0, nil, err
 	}

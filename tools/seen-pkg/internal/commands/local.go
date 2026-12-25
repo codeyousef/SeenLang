@@ -125,7 +125,7 @@ func (materializer *localMaterializer) addPathEdge(sourceBase, requesterView str
 		if err := requireNonemptyRegularFile(manifestPath); err != nil {
 			return "", fmt.Errorf("path %s does not contain a usable Seen.toml: %w", sourceRoot, err)
 		}
-		parsed, err := manifest.Load(manifestPath, manifest.Options{DefaultRegistryOrigin: "https://seen.dev.yousef.codes/packages"})
+		parsed, err := manifest.Load(manifestPath, manifest.Options{DefaultRegistryOrigin: "https://seen.yousef.codes/packages"})
 		if err != nil {
 			return "", fmt.Errorf("validate local package manifest: %w", err)
 		}

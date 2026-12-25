@@ -213,7 +213,7 @@ func (backend *ProductionBackend) resolve(ctx context.Context, command string, a
 	if err != nil {
 		return err
 	}
-	parsed, err := manifest.Load(manifestPath, manifest.Options{DefaultRegistryOrigin: "https://seen.dev.yousef.codes/packages"})
+	parsed, err := manifest.Load(manifestPath, manifest.Options{DefaultRegistryOrigin: "https://seen.yousef.codes/packages"})
 	if err != nil {
 		return err
 	}

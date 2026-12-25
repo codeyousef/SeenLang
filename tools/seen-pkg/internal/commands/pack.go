@@ -42,7 +42,7 @@ func packWithForbiddenFile(ctx context.Context, projectRoot, outputPath string, 
 		return PackResult{}, err
 	}
 	manifestPath := filepath.Join(root, "Seen.toml")
-	parsed, err := manifest.Load(manifestPath, manifest.Options{DefaultRegistryOrigin: "https://seen.dev.yousef.codes/packages", RequireManifestV1: true})
+	parsed, err := manifest.Load(manifestPath, manifest.Options{DefaultRegistryOrigin: "https://seen.yousef.codes/packages", RequireManifestV1: true})
 	if err != nil {
 		return PackResult{}, err
 	}
@@ -248,7 +248,7 @@ func (binder *packageBinder) BindManifest(raw []byte, paths []string) error {
 	if binder.expectedRaw != nil && !bytesEqual(raw, binder.expectedRaw) {
 		return fmt.Errorf("archive Seen.toml bytes differ from reserved manifest")
 	}
-	parsed, err := manifest.ParseWithOptions(raw, manifest.Options{DefaultRegistryOrigin: "https://seen.dev.yousef.codes/packages", RequireManifestV1: true})
+	parsed, err := manifest.ParseWithOptions(raw, manifest.Options{DefaultRegistryOrigin: "https://seen.yousef.codes/packages", RequireManifestV1: true})
 	if err != nil {
 		return err
 	}

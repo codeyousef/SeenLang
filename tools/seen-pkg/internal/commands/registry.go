@@ -32,6 +32,11 @@ const seenDevelopmentTrustedRootSHA256 = "bd7987e88034bf219594c75dee0d51eb60a3fb
 //go:embed trust/seen-dev-root.json
 var seenDevelopmentTrustedRoot string
 
+const seenProductionTrustedRootSHA256 = "f05e52266fbe56f24727eff6541cdbc6508f2275b21d1dd0fc3667a0dcca9d1e"
+
+//go:embed trust/seen-prod-root.json
+var seenProductionTrustedRoot string
+
 type registrySpec struct {
 	Alias                    string
 	Origin                   string
@@ -255,6 +260,8 @@ func defaultRegistrySpec(alias, origin string) (registrySpec, error) {
 	case "https://seen.yousef.codes/packages":
 		spec.Environment = "production"
 		spec.RepositoryID = "seen-prod-registry-v1"
+		spec.BuiltinTrustedRoot = seenProductionTrustedRoot
+		spec.BuiltinTrustedRootSHA256 = seenProductionTrustedRootSHA256
 	}
 	return spec, nil
 }

@@ -23,7 +23,7 @@ import (
 )
 
 const (
-	defaultPublishOrigin      = "https://seen.dev.yousef.codes/packages"
+	defaultPublishOrigin      = "https://seen.yousef.codes/packages"
 	defaultSourceForge        = "github"
 	maxAPIResponseBytes       = 4 * 1024 * 1024
 	maxPublishTokenFileBytes  = 4096
