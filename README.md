@@ -11,7 +11,7 @@
 <p align="center">
   Seen is a self-hosted systems language with LLVM code generation, deterministic
   region memory safety, a built-in language server, and first-class source
-  keywords in English, Arabic, Spanish, Russian, Chinese, and Japanese.
+  keywords in English, Arabic, Spanish, Russian, Chinese, Japanese, and Filipino.
 </p>
 
 <p align="center">
@@ -26,16 +26,16 @@
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT"></a>
-  <a href="docs/cli-reference.md"><img src="https://img.shields.io/badge/release-0.24.0-2f855a.svg" alt="Seen 0.24.0"></a>
+  <a href="docs/cli-reference.md"><img src="https://img.shields.io/badge/release-0.24.1-2f855a.svg" alt="Seen 0.24.1"></a>
   <a href="docs/targets.md"><img src="https://img.shields.io/badge/backend-LLVM-5f43b2.svg" alt="LLVM backend"></a>
   <a href="docs/bootstrap.md"><img src="https://img.shields.io/badge/compiler-self--hosted-brightgreen.svg" alt="Self-hosted compiler"></a>
-  <a href="docs/multilingual.md"><img src="https://img.shields.io/badge/languages-6-orange.svg" alt="6 keyword languages"></a>
+  <a href="docs/multilingual.md"><img src="https://img.shields.io/badge/languages-7-orange.svg" alt="7 keyword languages"></a>
   <a href="https://x.com/Yousefenius"><img src="https://img.shields.io/badge/X-@Yousefenius-000000.svg?logo=x&logoColor=white" alt="Follow @Yousefenius on X"></a>
 </p>
 
 ---
 
-Current release: **0.24.0**.
+Current release: **0.24.1**.
 
 ## Benchmarks
 
@@ -157,6 +157,7 @@ language = "ar"
 | Russian | `ru` | `функция` | `пусть` | `вернуть` | `печать` | `главная` |
 | Chinese | `zh` | `函数` | `让` | `返回` | `打印` | `主函数` |
 | Japanese | `ja` | `関数` | `定数` | `戻る` | `表示` | `メイン` |
+| Filipino | `fil` | `gawain` | `hayaan` | `ibalik` | `ilimbag` | `pangunahin` |
 
 Full translation tables live in [docs/multilingual.md](docs/multilingual.md).
 
@@ -184,36 +185,33 @@ bootstrap notes live in [docs/bootstrap.md](docs/bootstrap.md).
 
 ## Packages
 
-Seen 0.23.0 development retains the package dependency contract published in
-0.22.11: dependencies declared in `Seen.toml` resolve to the complete verified
-graph in `Seen.lock` version 2:
+Dependencies declared in `Seen.toml` resolve to a complete, TUF-verified graph
+in `Seen.lock` version 2 against the live production registry at
+[seen.yousef.codes/packages](https://seen.yousef.codes/packages) (the default
+registry in `seen-pkg` 0.24.1+, with an embedded production trust root):
 
 ```toml
 manifest-version = 1
 
-[registries]
-default = "https://seen.dev.yousef.codes/packages"
-
 [dependencies]
-calc = { package = "alice/mathx", version = "^1.2.0", allow = ["file"] }
+seen_mem = { package = "seen/mem", version = "^0.1.0", allow = ["ffi", "unsafe"] }
 
 [package-grants]
-"alice/mathx" = ["file"]
+"seen/mem" = ["ffi", "unsafe"]
 ```
 
-Use `seen pkg fetch` for normal resolution, `--locked` to require an unchanged
-lock, `--offline` to prohibit network access, or `--frozen` for both. Package
-metadata and archives must verify against a pinned registry trust root; the
-official development root is embedded, while custom registries still need an
-out-of-band root and digest. Downloads are bounded and packages are exposed
-through immutable, content-addressed storage and project-local read-only views.
+Use `seen pkg update` / `seen pkg fetch` for normal resolution, `--locked` to
+require an unchanged lock, `--offline` to prohibit network access, or
+`--frozen` for both. Package metadata and archives verify against the pinned
+production TUF trust root (custom registries require an out-of-band root and
+digest). Downloads are bounded and exposed through immutable, content-addressed
+storage and project-local read-only views.
 
-The development URL above serves public signed TUF metadata and catalog reads.
-Authorized internal `seen pkg publish` submissions are accepted, but releases
-remain `lifecycle=delayed`, `availability=unavailable`, and excluded from
-catalog, resolution, and download until promotion work lands. Hosted login,
-private packages, yanking, and reporting remain inactive. The production
-registry is not deployed and has no embedded trust root. See
+First-party packages (`seen/audio`, `seen/compute`, `seen/cuda`, `seen/ecs`,
+`seen/facade`, `seen/render`, `seen/sdl3`, `seen/vdom`, `seen/vk`, `seen/voxel`,
+`seen/window`, and 20 more) live in standalone repositories under the
+[SeenLang](https://github.com/SeenLang) organization and are published on
+[seen.yousef.codes/packages](https://seen.yousef.codes/packages). See
 [docs/packaging.md](docs/packaging.md) for the complete workflow and security
 model.
 
@@ -273,8 +271,8 @@ fun vector_total() r: Float {
 
 - **Self-hosted compiler**: the compiler is written in Seen and verified through
   staged bootstrap.
-- **Six keyword languages**: source can use English, Arabic, Spanish, Russian,
-  Chinese, or Japanese keywords and selected standard-library aliases.
+- **Seven keyword languages**: source can use English, Arabic, Spanish, Russian,
+  Chinese, Japanese, or Filipino keywords and selected standard-library aliases.
 - **LLVM native code generation**: release LTO, target selection, PIC object
   output, package artifact linking, PGO controls, and sanitizer flags.
 - **Region-oriented runtime APIs**: regions, arenas, allocation-budget tracking,
@@ -336,7 +334,7 @@ See [docs/tooling.md](docs/tooling.md) for editor setup and diagnostics.
 ## Benchmark Gates
 
 Seen keeps small, capped performance gates for the compiler, stdlib, runtime,
-release LTO, and packages. Current 0.23.0 development coverage includes:
+release LTO, and packages. Current 0.24 coverage includes:
 
 | Suite | Maintained Gate Coverage |
 |-------|--------------------------|
@@ -367,7 +365,8 @@ SeenLang/
 |-- bootstrap/         frozen bootstrap compiler and verification assets
 |-- seen_std/          standard library written in Seen
 |-- seen_runtime/      C runtime support
-|-- languages/         six TOML keyword and stdlib alias packs
+|-- languages/         seven TOML keyword and stdlib alias packs
+|-- tools/seen-pkg/    TUF-verified package manager sidecar
 |-- vscode-seen/       official VS Code extension
 |-- benchmarks/        production and comparison benchmark suites
 |-- installer/         platform installer assets
