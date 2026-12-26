@@ -1,6 +1,7 @@
 // Determinism checker for Seen Language.
 // Validates deterministic annotations and nondeterministic usage.
 
+import io.file.{readText}
 import parser.real_parser.{parserGlobalType}
 import parser.real_parser.{ProgramNode, FunctionNode, StatementNode, ParserExpressionNode, BlockNode, ClassNode}
 import parser.real_parser.{conventionDecoratorValue, genericParameterCount, genericParameterNameAt}
@@ -313,6 +314,40 @@ fun determinismKnownDeterministicBuiltin(name: String) r: Bool {
     }
     return false
 }
+fun determinismSpaces(count: Int) r: String {
+    var result = ""
+    var i = 0
+    while i < count {
+        result = result + " "
+        i = i + 1
+    }
+    return result
+}
+
+fun determinismSourceLine(filePath: String, lineNumber: Int) r: String {
+    if filePath == "" or filePath == "<unknown>" or lineNumber < 1 { return "" }
+    let source = readText(filePath)
+    if source == "" { return "" }
+    let lines = source.split("\n")
+    if lineNumber > lines.length() { return "" }
+    return lines[lineNumber - 1]
+}
+
+fun determinismFileLink(file: String, line: Int, column: Int) r: String {
+    if file == "" or file == "<unknown>" { return "" }
+    var ln = line
+    if ln < 1 { ln = 1 }
+    var col = column
+    if col < 1 { col = 1 }
+    if file.startsWith("/") {
+        return "file://" + file + ":" + ln.toString() + ":" + col.toString()
+    }
+    if file.length() >= 2 and file.substring(1, 2) == ":" {
+        return "file:///" + file.replace("\\", "/") + ":" + ln.toString() + ":" + col.toString()
+    }
+    return ""
+}
+
 fun printDeterminismErrors(result: DeterminismCheckResult) r: Void {
     if result.hasErrors() {
         var i = 0
@@ -325,21 +360,40 @@ fun printDeterminismErrors(result: DeterminismCheckResult) r: Void {
             if code != "" {
                 var file = err.getFile()
                 if file == "" { file = "<unknown>" }
+                let lineNum = err.getLine()
+                let colNum = err.getColumn()
+                let lineStr = lineNum.toString()
+                let colStr = colNum.toString()
                 println("error[" + code + "]: " + msg)
-                println("  --> " + file + ":" + err.getLine().toString() +
-                    ":" + err.getColumn().toString())
+                println("  --> " + file + ":" + lineStr + ":" + colStr)
+                let srcLine = determinismSourceLine(file, lineNum)
+                var prefix = "  "
+                if srcLine != "" {
+                    let gutterPad = determinismSpaces(lineStr.length() + 1)
+                    prefix = gutterPad
+                    var caretPad = colNum - 1
+                    if caretPad < 0 { caretPad = 0 }
+                    println(gutterPad + "|")
+                    println(" " + lineStr + " | " + srcLine)
+                    println(gutterPad + "| " + determinismSpaces(caretPad) + "^")
+                }
                 if funcName != "" {
-                    println("  = declaration: " + funcName)
+                    println(prefix + "= declaration: " + funcName)
                 }
                 if err.getEffectPath() != "" {
-                    println("  = effect path: " + err.getEffectPath())
+                    println(prefix + "= effect path: " + err.getEffectPath())
                 }
                 if called != "" {
-                    println("  = facility: " + called)
+                    println(prefix + "= facility: " + called)
                 }
                 if err.getSuggestion() != "" {
-                    println("  = help: " + err.getSuggestion())
+                    println(prefix + "= help: " + err.getSuggestion())
                 }
+                let link = determinismFileLink(file, lineNum, colNum)
+                if link != "" {
+                    println(prefix + "= link: " + link)
+                }
+                println("")
             } else {
                 var errStr: String = "Determinism Error: " + msg
                 if funcName.length() > 0 {

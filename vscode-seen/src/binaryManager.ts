@@ -4,6 +4,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as https from 'https';
 import * as http from 'http';
+import * as cp from 'child_process';
 
 const GITHUB_REPO = 'SeenLang/SeenLang';
 const BINARY_NAME = process.platform === 'win32' ? 'seen.exe' : 'seen';
@@ -18,14 +19,17 @@ interface GitHubRelease {
 
 export class BinaryManager {
     private context: vscode.ExtensionContext;
+    private storageDir: string;
+    private toolchainDir: string;
     private binaryPath: string;
     private versionPath: string;
 
     constructor(context: vscode.ExtensionContext) {
         this.context = context;
-        const storageDir = context.globalStorageUri.fsPath;
-        this.binaryPath = path.join(storageDir, BINARY_NAME);
-        this.versionPath = path.join(storageDir, 'version.txt');
+        this.storageDir = context.globalStorageUri.fsPath;
+        this.toolchainDir = path.join(this.storageDir, 'toolchain');
+        this.binaryPath = path.join(this.toolchainDir, 'bin', BINARY_NAME);
+        this.versionPath = path.join(this.storageDir, 'version.txt');
     }
 
     /**
@@ -52,11 +56,11 @@ export class BinaryManager {
      * Force update the compiler binary to the latest version
      */
     async forceUpdate(): Promise<void> {
-        // Remove existing binary if present
+        // Remove existing toolchain if present
         try {
-            await fs.promises.unlink(this.binaryPath);
+            await fs.promises.rm(this.toolchainDir, { recursive: true, force: true });
         } catch {
-            // File may not exist, that's fine
+            // Directory may not exist, that's fine
         }
 
         await this.downloadBinary();
@@ -121,24 +125,21 @@ export class BinaryManager {
         const platform = process.platform;
         const arch = process.arch as string;
 
-        // Map Node.js platform/arch to our binary naming convention
+        // Map Node.js platform/arch to Seen release archive naming
         if (platform === 'linux' && arch === 'x64') {
             return 'linux-x64';
         }
         if (platform === 'linux' && arch === 'arm64') {
             return 'linux-arm64';
         }
-        if (platform === 'linux' && arch === 'riscv64') {
-            return 'linux-riscv64';
+        if (platform === 'darwin' && arch === 'arm64') {
+            return 'macos-arm64';
         }
         if (platform === 'darwin' && arch === 'x64') {
-            return 'darwin-x64';
-        }
-        if (platform === 'darwin' && arch === 'arm64') {
-            return 'darwin-arm64';
+            return 'macos-x64';
         }
         if (platform === 'win32' && arch === 'x64') {
-            return 'win32-x64';
+            return 'windows-x64';
         }
 
         throw new Error(
@@ -191,29 +192,47 @@ export class BinaryManager {
 
     private async downloadBinary(): Promise<void> {
         const platformId = this.getPlatformId();
+        const isWindows = process.platform === 'win32';
+        const archiveExt = isWindows ? '.zip' : '.tar.gz';
 
         await vscode.window.withProgress({
             location: vscode.ProgressLocation.Notification,
-            title: "Downloading Seen compiler...",
+            title: "Downloading Seen toolchain...",
             cancellable: false
         }, async (progress) => {
+            const archivePath = path.join(this.storageDir, `seen-${platformId}${archiveExt}`);
             try {
                 progress.report({ message: 'Fetching release info...' });
                 const release = await this.getLatestRelease();
+                const version = release.tag_name.replace(/^v/, '');
 
-                // Find the asset for our platform
-                const assetName = `seen-${platformId}`;
-                const asset = release.assets.find(a => a.name === assetName || a.name === `${assetName}.exe`);
+                // Prefer full release archives (seen-<ver>-<platform>.tar.gz / .zip)
+                const archiveName = `seen-${version}-${platformId}${archiveExt}`;
+                const archiveAsset = release.assets.find(a => a.name === archiveName);
+                const legacyAsset = release.assets.find(
+                    a => a.name === `seen-${platformId}` || a.name === `seen-${platformId}.exe`
+                );
+                const asset = archiveAsset ?? legacyAsset;
 
                 if (!asset) {
                     throw new Error(
-                        `No binary found for ${platformId} in release ${release.tag_name}. ` +
-                        `Available assets: ${release.assets.map(a => a.name).join(', ')}`
+                        `No release asset found for ${platformId} in release ${release.tag_name}. ` +
+                        `Expected ${archiveName}. Available assets: ${release.assets.map(a => a.name).join(', ')}`
                     );
                 }
 
-                progress.report({ message: `Downloading ${release.tag_name}...` });
-                await this.downloadFile(asset.browser_download_url, this.binaryPath, progress);
+                await fs.promises.rm(this.toolchainDir, { recursive: true, force: true });
+                await fs.promises.mkdir(path.join(this.toolchainDir, 'bin'), { recursive: true });
+
+                progress.report({ message: `Downloading ${asset.name}...` });
+                if (archiveAsset) {
+                    await this.downloadFile(asset.browser_download_url, archivePath, progress);
+                    progress.report({ message: 'Extracting toolchain...' });
+                    await this.extractArchive(archivePath, this.toolchainDir, isWindows);
+                    await fs.promises.unlink(archivePath).catch(() => {});
+                } else {
+                    await this.downloadFile(asset.browser_download_url, this.binaryPath, progress);
+                }
 
                 progress.report({ message: 'Setting permissions...' });
                 await this.makeExecutable();
@@ -223,17 +242,33 @@ export class BinaryManager {
 
                 progress.report({ message: 'Done!' });
             } catch (error) {
-                // Clean up partial download on error
-                try {
-                    await fs.promises.unlink(this.binaryPath);
-                } catch {
-                    // Ignore cleanup errors
-                }
+                await fs.promises.unlink(archivePath).catch(() => {});
+                await fs.promises.rm(this.toolchainDir, { recursive: true, force: true }).catch(() => {});
                 throw error;
             }
         });
 
-        vscode.window.showInformationMessage('Seen compiler downloaded successfully!');
+        vscode.window.showInformationMessage('Seen toolchain downloaded successfully!');
+    }
+
+    private extractArchive(archivePath: string, destDir: string, isWindows: boolean): Promise<void> {
+        return new Promise((resolve, reject) => {
+            const cmd = isWindows ? 'powershell.exe' : 'tar';
+            const args = isWindows
+                ? ['-NoProfile', '-Command', `Expand-Archive -Path '${archivePath}' -DestinationPath '${destDir}' -Force`]
+                : ['-xzf', archivePath, '--strip-components=1', '-C', destDir];
+            const proc = cp.spawn(cmd, args);
+            let stderr = '';
+            proc.stderr.on('data', d => { stderr += d.toString(); });
+            proc.on('error', reject);
+            proc.on('close', code => {
+                if (code === 0) {
+                    resolve();
+                } else {
+                    reject(new Error(`Failed to extract ${path.basename(archivePath)}: ${stderr}`));
+                }
+            });
+        });
     }
 
     private async downloadFile(

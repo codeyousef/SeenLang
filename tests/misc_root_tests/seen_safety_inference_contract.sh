@@ -171,7 +171,7 @@ for fixture in "$FIXTURES"/invalid/*.seen; do
             fail "$name: driver exit $status, expected a rejection"; }
         grep -Fq "error[$code]" "$log" || {
             sed -n '1,20p' "$log" >&2; fail "$name: expected $code"; }
-        grep -q '^  help: ' "$log" || fail "$name: no suggested fix"
+        grep -Eq '^  +(= )?help: ' "$log" || fail "$name: no suggested fix"
     fi
 done
 

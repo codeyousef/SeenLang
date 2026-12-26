@@ -49,6 +49,8 @@ import lexer.lexer.{SeenLexer}
 import lexer.language_pack.{resolveLanguagesRoot}
 import parser.real_parser.{RealParser, ProgramNode}
 import bootstrap.frontend.{run_frontend, FrontendDiagnostic, parseDiagBaseMessage, parseDiagCode, parseDiagSuggestion, parseDiagNote, parseDiagEndColumn}
+import typechecker.semantic_registry.{SemanticDeclarationRegistry, SemanticDiagnostic}
+import typechecker.lexical_semantic.{collectLexicalSemanticModule, checkLexicalSemanticModule, checkPrimitiveTypeNames, checkMissingReturnModule}
 import io.file.{readTextChecked, exists}
 import str.string.{StringBuilder}
 
@@ -1103,11 +1105,36 @@ class SeenLspServer {
     }
 
     fun handleDidSave(msg: LspMessage) r: Void {
-        // Re-analyze on save
         if msg.params == null {
             return
         }
-        // Just trigger re-analysis of the document
+        let paramsJson = msg.params.unwrap()
+        let tdOpt = paramsJson.get("textDocument")
+        if tdOpt == null {
+            return
+        }
+        let td = tdOpt.unwrap()
+        let uriOpt = td.get("uri")
+        if uriOpt == null {
+            return
+        }
+        let uri = uriOpt.unwrap().getString()
+        if uri == "" {
+            return
+        }
+        let docOpt = this.getDocument(uri)
+        if docOpt != null {
+            let doc = docOpt.unwrap()
+            this.analyzeDocument(uri, doc.content)
+        } else {
+            let localPath = this.uriToPath(uri)
+            if localPath != "" and exists(localPath) {
+                let textRes = readTextChecked(localPath)
+                if textRes.success {
+                    this.analyzeDocument(uri, textRes.content)
+                }
+            }
+        }
     }
 
     ///
@@ -1988,6 +2015,51 @@ class SeenLspServer {
             i = i + 1
         }
 
+        // Run semantic/type/ownership/borrow checks when syntax is clean.
+        if not result.hasErrors() {
+            var filePath = this.uriToPath(uri)
+            if filePath == "" { filePath = uri }
+            var hasImports = false
+            var itemIdx = 0
+            while itemIdx < result.program.items.length() {
+                if result.program.items[itemIdx].itemType == "Import" {
+                    hasImports = true
+                    break
+                }
+                itemIdx = itemIdx + 1
+            }
+            if not hasImports {
+                let registry = SemanticDeclarationRegistry.new()
+                let collected = collectLexicalSemanticModule(result.program, "__lsp_module", filePath, registry)
+                var ci = 0
+                while ci < collected.diagnostics.length() {
+                    diagnostics.push(this.convertSemanticDiagnostic(collected.diagnostics[ci], content))
+                    ci = ci + 1
+                }
+                if collected.success {
+                    let checked = checkLexicalSemanticModule(result.program, "__lsp_module", filePath, registry)
+                    var si2 = 0
+                    while si2 < checked.diagnostics.length() {
+                        diagnostics.push(this.convertSemanticDiagnostic(checked.diagnostics[si2], content))
+                        si2 = si2 + 1
+                    }
+                }
+            } else {
+                let primDiags = checkPrimitiveTypeNames(result.program, filePath)
+                var pi = 0
+                while pi < primDiags.length() {
+                    diagnostics.push(this.convertSemanticDiagnostic(primDiags[pi], content))
+                    pi = pi + 1
+                }
+                let retDiags = checkMissingReturnModule(result.program, filePath)
+                var ri = 0
+                while ri < retDiags.length() {
+                    diagnostics.push(this.convertSemanticDiagnostic(retDiags[ri], content))
+                    ri = ri + 1
+                }
+            }
+        }
+
         // Update stored diagnostics for this URI
         var foundIdx = -1
         var si = 0
@@ -2006,6 +2078,33 @@ class SeenLspServer {
 
         let params = PublishDiagnosticsParams_new(uri, diagnostics)
         this.rpc.sendNotification("textDocument/publishDiagnostics", params.toJson())
+    }
+
+    fun convertSemanticDiagnostic(diag: SemanticDiagnostic, content: String) r: Diagnostic {
+        var startLine = diag.location.line - 1
+        if startLine < 0 { startLine = 0 }
+        var startChar = diag.location.column - 1
+        if startChar < 0 { startChar = 0 }
+        let lineText = this.getLineContent(content, startLine)
+        var endChar = startChar + 1
+        if lineText.length() > startChar {
+            var trimmedLen = lineText.length()
+            while trimmedLen > startChar {
+                let ch = lineText.substring(trimmedLen - 1, trimmedLen)
+                if ch == " " or ch == "\t" or ch == "\r" {
+                    trimmedLen = trimmedLen - 1
+                } else {
+                    break
+                }
+            }
+            if trimmedLen > startChar {
+                endChar = trimmedLen
+            }
+        }
+        let range = Range_new(LspPosition_new(startLine, startChar), LspPosition_new(startLine, endChar))
+        let result = Diagnostic_new(range, DIAGNOSTIC_ERROR, diag.message)
+        result.code = diag.code
+        return result
     }
 
     fun convertDiagnostic(diag: FrontendDiagnostic) r: Diagnostic {

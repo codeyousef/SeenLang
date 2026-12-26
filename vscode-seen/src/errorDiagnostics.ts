@@ -220,11 +220,11 @@ export class SeenDiagnosticProvider {
 
         // Rust-style format: "error: message" then "  --> file:line:col"
         const rustErrorRegex = /^(error|warning):\s*(.+)$/;
-        // New format: "error[E001]: message"
-        const legacyErrorRegex = /^(error|warning)\[([A-Z0-9]+)\]:\s*(.+)$/;
-        const locationRegex = /^\s*-->\s*(.+):(\d+):(\d+)$/;
+        // Structured format: "error[E_VALUE_TYPE]: message" or "error[E001]: message"
+        const legacyErrorRegex = /^(error|warning)\[([A-Z0-9_]+)\]:\s*(.+)$/;
+        const locationRegex = /^\s*-->\s*(?:file:\/\/\/?)?(.+):(\d+):(\d+)$/;
         // Caret span: lines like "   |     ^^^^"
-        const caretRegex = /^\s*\|\s*(\s*\^+)\s*$/;
+        const caretRegex = /^\s*\|\s(\s*)(\^+)\s*$/;
 
         let currentError: Partial<SeenError> | null = null;
 
@@ -272,12 +272,15 @@ export class SeenDiagnosticProvider {
                 };
             }
 
-            // Parse caret span to determine error length
+            // Parse caret span to determine exact error column and length
             const caretMatch = line.match(caretRegex);
             if (caretMatch && currentError && currentError.location) {
-                const carets = caretMatch[1];
-                const caretCount = (carets.match(/\^/g) || []).length;
-                if (caretCount > 1) {
+                const leadingSpaces = caretMatch[1].length;
+                const caretCount = caretMatch[2].length;
+                if (leadingSpaces >= 0) {
+                    currentError.location.column = leadingSpaces + 1;
+                }
+                if (caretCount >= 1) {
                     currentError.location.length = caretCount;
                 }
             }

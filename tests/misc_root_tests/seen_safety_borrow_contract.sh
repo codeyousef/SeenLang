@@ -147,12 +147,13 @@ for fixture in "$FIXTURES"/invalid/*.seen; do
             fail "$name: unexpected extra diagnostic $extra"
     done
     block="$(awk -v code="error[$code]" '
-        index($0, code) == 1 { on = 1 }
+        index($0, code) == 1 { on = 1; seen_arrow = 0 }
+        on && /^$/ && seen_arrow { exit }
         on { print }
-        on && /^  -->/ { exit }' "$log")"
-    notes="$(printf '%s\n' "$block" | grep -c '^  note: ' || true)"
+        on && /^  -->/ { seen_arrow = 1 }' "$log")"
+    notes="$(printf '%s\n' "$block" | grep -Ec '^  +(= )?note: ' || true)"
     [ "$notes" -ge 2 ] || fail "$name: diagnostic does not name both uses"
-    printf '%s\n' "$block" | grep -q '^  help: ' ||
+    printf '%s\n' "$block" | grep -Eq '^  +(= )?help: ' ||
         fail "$name: diagnostic suggests no fix"
     printf '%s\n' "$block" | grep -Eq 'line [0-9]+, column [0-9]+' ||
         fail "$name: diagnostic gives no source position"

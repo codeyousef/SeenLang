@@ -21064,16 +21064,181 @@ fun checkCommandWithProfile(inputFile: String, profile: String, language: String
     return 0
 }
 
+fun diagnosticFileLink(file: String, line: Int, column: Int) r: String {
+    if file == "" or file == "<unknown>" { return "" }
+    var col = column
+    if col < 1 { col = 1 }
+    var ln = line
+    if ln < 1 { ln = 1 }
+    if file.startsWith("/") {
+        return "file://" + file + ":" + ln.toString() + ":" + col.toString()
+    }
+    if file.length() >= 2 and file.substring(1, 2) == ":" {
+        return "file:///" + file.replace("\\", "/") + ":" + ln.toString() + ":" + col.toString()
+    }
+    return ""
+}
+
+fun diagnosticIsIdentChar(ch: String) r: Bool {
+    if ch.length() != 1 { return false }
+    let c = ch.charCodeAt(0)
+    if c >= 97 and c <= 122 { return true }
+    if c >= 65 and c <= 90 { return true }
+    if c >= 48 and c <= 57 { return true }
+    if c == 95 { return true }
+    return false
+}
+
+fun diagnosticFindQuotedTokenPos(sourceLine: String, startFrom: Int, message: String) r: Array<Int> {
+    var result = Array<Int>()
+    var pos = 0
+    while pos < message.length() {
+        let q1 = message.indexOf("'", pos)
+        if q1 < 0 { break }
+        let q2 = message.indexOf("'", q1 + 1)
+        if q2 < 0 { break }
+        let token = message.substring(q1 + 1, q2)
+        pos = q2 + 1
+        if token.length() >= 1 and token.length() <= 64 {
+            var searchPos = startFrom
+            if searchPos < 0 { searchPos = 0 }
+            while searchPos < sourceLine.length() {
+                let found = sourceLine.indexOf(token, searchPos)
+                if found < 0 { break }
+                let startsIdent = diagnosticIsIdentChar(token.substring(0, 1))
+                let endsIdent = diagnosticIsIdentChar(token.substring(token.length() - 1, token.length()))
+                var leftOk = true
+                if startsIdent and found > 0 {
+                    if diagnosticIsIdentChar(sourceLine.substring(found - 1, found)) {
+                        leftOk = false
+                    }
+                }
+                var rightOk = true
+                let afterPos = found + token.length()
+                if endsIdent and afterPos < sourceLine.length() {
+                    if diagnosticIsIdentChar(sourceLine.substring(afterPos, afterPos + 1)) {
+                        rightOk = false
+                    }
+                }
+                if leftOk and rightOk {
+                    result.push(found)
+                    result.push(token.length())
+                    return result
+                }
+                searchPos = found + 1
+            }
+        }
+    }
+    return result
+}
+
+fun diagnosticComputeCaretSpan(sourceLine: String, column: Int, message: String) r: Array<Int> {
+    var startIdx = column - 1
+    if startIdx < 0 { startIdx = 0 }
+    if startIdx > sourceLine.length() { startIdx = sourceLine.length() }
+
+    let quoted = diagnosticFindQuotedTokenPos(sourceLine, startIdx, message)
+    if quoted.length() == 2 {
+        return quoted
+    }
+
+    var trimmedEnd = sourceLine.length()
+    while trimmedEnd > startIdx {
+        let tail = sourceLine.substring(trimmedEnd - 1, trimmedEnd)
+        if tail == " " or tail == "\t" or tail == "\r" {
+            trimmedEnd = trimmedEnd - 1
+        } else {
+            break
+        }
+    }
+
+    var spanLen = 1
+    if startIdx < trimmedEnd {
+        let rest = sourceLine.substring(startIdx, trimmedEnd)
+        if rest.startsWith("let ") or rest.startsWith("var ") or
+            rest.startsWith("return ") or rest.startsWith("if ") or
+            rest.startsWith("while ") or rest.startsWith("for ") {
+            spanLen = trimmedEnd - startIdx
+        } else if diagnosticIsIdentChar(sourceLine.substring(startIdx, startIdx + 1)) {
+            var endIdx = startIdx + 1
+            while endIdx < trimmedEnd and diagnosticIsIdentChar(sourceLine.substring(endIdx, endIdx + 1)) {
+                endIdx = endIdx + 1
+            }
+            spanLen = endIdx - startIdx
+        } else {
+            spanLen = trimmedEnd - startIdx
+        }
+    }
+    if spanLen < 1 { spanLen = 1 }
+
+    var span = Array<Int>()
+    span.push(startIdx)
+    span.push(spanLen)
+    return span
+}
+
 fun printLexicalSemanticDiagnostics(result: LexicalSemanticResult) r: Void {
     var index = 0
     while index < result.diagnostics.length() {
         let diagnostic = result.diagnostics[index]
         var file = diagnostic.location.file
         if file == "" { file = "<unknown>" }
-        println("error[" + diagnostic.code + "]: " + diagnostic.message)
-        println("  --> " + file + ":" +
-            diagnostic.location.line.toString() + ":" +
-            diagnostic.location.column.toString())
+        let lineNum = diagnostic.location.line
+        let colNum = diagnostic.location.column
+        let msgLines = diagnostic.message.split("\n")
+        var headline = diagnostic.message
+        if msgLines.length() > 0 {
+            headline = msgLines[0]
+        }
+
+        println("error[" + diagnostic.code + "]: " + headline)
+        let lineStr = lineNum.toString()
+        let colStr = colNum.toString()
+        println("  --> " + file + ":" + lineStr + ":" + colStr)
+
+        let fileLink = diagnosticFileLink(file, lineNum, colNum)
+        var renderedSnippet = false
+        if lineNum > 0 and file != "<unknown>" {
+            let sourceLine = getSourceLine(file, lineNum)
+            if sourceLine != "" {
+                renderedSnippet = true
+                let gutterWidth = lineStr.length()
+                let gutterPad = makeSpaces(gutterWidth + 1)
+                let span = diagnosticComputeCaretSpan(sourceLine, colNum, headline)
+                let caretPad = span[0]
+                let caretLen = span[1]
+
+                println(gutterPad + "|")
+                println(" " + lineStr + " | " + sourceLine)
+                println(gutterPad + "| " + makeSpaces(caretPad) + makeCarets(caretLen))
+
+                var mi = 1
+                while mi < msgLines.length() {
+                    let detail = msgLines[mi].trim()
+                    if detail != "" {
+                        println(gutterPad + "= " + detail)
+                    }
+                    mi = mi + 1
+                }
+                if fileLink != "" {
+                    println(gutterPad + "= link: " + fileLink)
+                }
+            }
+        }
+        if not renderedSnippet {
+            var mi = 1
+            while mi < msgLines.length() {
+                let detail = msgLines[mi].trim()
+                if detail != "" {
+                    println("  = " + detail)
+                }
+                mi = mi + 1
+            }
+            if fileLink != "" {
+                println("  = link: " + fileLink)
+            }
+        }
+        println("")
         index = index + 1
     }
 }
@@ -21107,6 +21272,7 @@ fun printFrontendDiagnostics(frontend: FrontendResult) r: Void {
         var lineStr = diag.line.toString()
         var colStr = diag.column.toString()
         println("  " + colorCyan("-->") + " " + diag.file + ":" + lineStr + ":" + colStr)
+        let fileLink = diagnosticFileLink(diag.file, diag.line, diag.column)
 
         if diag.line > 0 {
             var sourceLine = getSourceLine(diag.file, diag.line)
@@ -21134,6 +21300,11 @@ fun printFrontendDiagnostics(frontend: FrontendResult) r: Void {
                     println(makeSpaces(gutterWidth + 1) + colorBlue("|"))
                     println(makeSpaces(gutterWidth + 1) + colorCyan("= " + note))
                 }
+                if fileLink != "" {
+                    println(makeSpaces(gutterWidth + 1) + colorCyan("= link: " + fileLink))
+                }
+            } else if fileLink != "" {
+                println("  " + colorCyan("= link: " + fileLink))
             }
         } else {
             if suggestion != "" {
@@ -21141,6 +21312,9 @@ fun printFrontendDiagnostics(frontend: FrontendResult) r: Void {
             }
             if note != "" {
                 println("  " + colorCyan("= " + note))
+            }
+            if fileLink != "" {
+                println("  " + colorCyan("= link: " + fileLink))
             }
         }
 
