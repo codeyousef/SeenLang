@@ -5,6 +5,12 @@ All notable changes to the Seen VS Code extension will be documented in this fil
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.0] - 2026-12-26
+
+### Fixed
+- Diagnostic parser now recognizes Seen 0.24+ error codes containing underscores (e.g. `E_VALUE_TYPE`, `E_BINDING_UNKNOWN`, `E_BORROW_CONFLICT`), `file://` URIs, and exact caret column/span highlighting.
+- Toolchain auto-downloader now fetches and extracts the three-platform release archives (`seen-<ver>-{linux-x64,macos-arm64}.tar.gz`, `seen-<ver>-windows-x64.zip`) from `SeenLang/SeenLang`.
+
 ## [1.6.0] - 2026-05-18
 
 ### Added

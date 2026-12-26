@@ -26,7 +26,7 @@
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT"></a>
-  <a href="docs/cli-reference.md"><img src="https://img.shields.io/badge/release-0.24.1-2f855a.svg" alt="Seen 0.24.1"></a>
+  <a href="docs/cli-reference.md"><img src="https://img.shields.io/badge/release-0.24.2-2f855a.svg" alt="Seen 0.24.2"></a>
   <a href="docs/targets.md"><img src="https://img.shields.io/badge/backend-LLVM-5f43b2.svg" alt="LLVM backend"></a>
   <a href="docs/bootstrap.md"><img src="https://img.shields.io/badge/compiler-self--hosted-brightgreen.svg" alt="Self-hosted compiler"></a>
   <a href="docs/multilingual.md"><img src="https://img.shields.io/badge/languages-7-orange.svg" alt="7 keyword languages"></a>
@@ -35,7 +35,7 @@
 
 ---
 
-Current release: **0.24.1**.
+Current release: **0.24.2**.
 
 ## Benchmarks
 
