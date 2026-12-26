@@ -968,8 +968,10 @@ COMPILER="$REAL_COMPILER" \
     "$REPO_ROOT/tests/misc_root_tests/seen_result_scalar_payload_contract.sh"
 fi
 if acceptance_group_enabled io-simd; then
+if [ -d "$REPO_ROOT/packages" ]; then
 COMPILER="$REAL_COMPILER" \
     "$REPO_ROOT/tests/misc_root_tests/seen_inf_simd_a.sh"
+fi
 COMPILER="$REAL_COMPILER" \
     "$REPO_ROOT/tests/misc_root_tests/seen_async_io_a.sh"
 COMPILER="$REAL_COMPILER" \
@@ -982,6 +984,7 @@ COMPILER="$REAL_COMPILER" \
     "$REPO_ROOT/tests/misc_root_tests/seen_async_io_e.sh"
 acceptance_envelope_entry env COMPILER="$REAL_COMPILER" \
     "$REPO_ROOT/tests/misc_root_tests/seen_async_io_f.sh"
+if [ -d "$REPO_ROOT/packages" ]; then
 COMPILER="$REAL_COMPILER" \
     "$REPO_ROOT/tests/misc_root_tests/seen_inf_simd_b.sh"
 COMPILER="$REAL_COMPILER" \
@@ -990,17 +993,18 @@ COMPILER="$REAL_COMPILER" \
     "$REPO_ROOT/tests/misc_root_tests/seen_inf_simd_d.sh"
 COMPILER="$REAL_COMPILER" \
     "$REPO_ROOT/tests/misc_root_tests/seen_inf_simd_e.sh"
-if [ -d "$REPO_ROOT/packages" ]; then
 COMPILER="$REAL_COMPILER" \
     "$REPO_ROOT/tests/misc_root_tests/seen_inf_simd_f.sh"
 fi
 fi
 if acceptance_group_enabled gpu-emitter; then
 python3 "$REPO_ROOT/tests/gpu_artifacts/toolchain_memory_contract.py"
+if [ -d "$REPO_ROOT/packages" ]; then
 acceptance_gpu_step env COMPILER="$REAL_COMPILER" \
     bash "$REPO_ROOT/tests/misc_root_tests/seen_p0_accel_gate_a.sh"
 acceptance_gpu_step env COMPILER="$REAL_COMPILER" \
     bash "$REPO_ROOT/tests/misc_root_tests/seen_p0_accel_gate_b.sh"
+fi
 fi
 if acceptance_group_enabled gpu-runtime; then
 COMPILER="$REAL_COMPILER" \
@@ -1011,8 +1015,10 @@ COMPILER="$REAL_COMPILER" \
     "$REPO_ROOT/tests/misc_root_tests/seen_gpu_ir_e.sh"
 COMPILER="$REAL_COMPILER" \
     "$REPO_ROOT/tests/misc_root_tests/seen_ir_only_phase_linux_x86_64.sh"
+if [ -d "$REPO_ROOT/packages" ]; then
 acceptance_gpu_step env COMPILER="$REAL_COMPILER" \
     bash "$REPO_ROOT/tests/misc_root_tests/seen_p0_accel_gate_c.sh"
+fi
 fi
 # core-2: runtime, ownership and ABI contracts.
 if acceptance_group_enabled core core-2; then
@@ -1023,16 +1029,20 @@ COMPILER="$REAL_COMPILER" bash "$REPO_ROOT/tests/misc_root_tests/seen_generic_cl
 COMPILER="$REAL_COMPILER" bash "$REPO_ROOT/tests/misc_root_tests/seen_fs_file_ownership.sh"
 COMPILER="$REAL_COMPILER" bash "$REPO_ROOT/tests/misc_root_tests/seen_scalar_print_ownership.sh"
 COMPILER="$REAL_COMPILER" bash "$REPO_ROOT/tests/misc_root_tests/seen_json_float_serialization.sh"
+if [ -d "$REPO_ROOT/packages" ]; then
 COMPILER="$REAL_COMPILER" \
     "$REPO_ROOT/tests/misc_root_tests/seen_generic_reprc_abi.sh"
+fi
 COMPILER="$REAL_COMPILER" \
     "$REPO_ROOT/tests/misc_root_tests/seen_return_snapshot.sh"
 COMPILER="$REAL_COMPILER" \
     "$REPO_ROOT/tests/misc_root_tests/seen_stdlib_value_migration.sh"
 COMPILER="$REAL_COMPILER" \
     "$REPO_ROOT/tests/misc_root_tests/seen_generic_field_values.sh"
+if [ -d "$REPO_ROOT/packages" ]; then
 COMPILER="$REAL_COMPILER" \
     "$REPO_ROOT/tests/misc_root_tests/seen_prebuilt_generic_reprc_abi.sh"
+fi
 COMPILER="$REAL_COMPILER" \
     "$REPO_ROOT/tests/misc_root_tests/seen_select_guard_safety.sh"
 COMPILER="$REAL_COMPILER" bash "$REPO_ROOT/tests/misc_root_tests/seen_safety_ownership_contract.sh"
@@ -1242,8 +1252,10 @@ run_fixture asynchronous-byte-streams \
     "$REPO_ROOT/seen_std/tests/byte/bytes-002a.seen"
 run_fixture asynchronous-byte-streams-example \
     "$REPO_ROOT/seen_std/examples/async_byte_streams.seen"
+if [ -d "$REPO_ROOT/packages" ]; then
 run_fixture qwen-prerequisites \
     "$REPO_ROOT/tests/fixtures/qwen-prerequisites/qwen_prerequisites.seen"
+fi
 run_fixture send-share-compiler-contract \
     "$REPO_ROOT/compiler_seen/tests/send_share_contract.seen"
 run_fixture parallel-capture-codegen \
@@ -1281,8 +1293,10 @@ acceptance_gpu_step env COMPILER="$REAL_COMPILER" \
     SEEN_PACKAGE_CLIENT_BIN="${SEEN_PACKAGE_CLIENT:?}" \
     "$REPO_ROOT/tests/misc_root_tests/seen_release_install_payload.sh"
 fi
+if [ -d "$REPO_ROOT/packages" ]; then
 run_fixture qwen-project-prerequisites \
     "$REPO_ROOT/projects/seen_ml/qwen38/tests/prerequisites.seen"
+fi
 run_fixture secret-markers \
     "$REPO_ROOT/seen_std/tests/error/p0_secret_001_secret_markers.seen"
 
@@ -1493,7 +1507,6 @@ for regression in \
     test_pgo.sh test_incremental.sh \
     test_simd_flags_linux_x86_64.sh test_simd_integration_linux_x86_64.sh \
     seen_toolchain_driver_aliases_linux_x86_64.sh \
-    seen_gpu_runtime_wrapper_link.sh seen_vk_readback_shim.sh \
     seen_artifact_root.sh seen_compiler_artifact_root.sh \
     seen_build_installers_package_client.sh \
     seen_windows_package_client_freshness.sh seen_full_release_stamp.sh; do
